@@ -1,7 +1,9 @@
-//! jkble: JK-BMS Bluetooth client (JK02). The CLI; the window comes later.
+//! jkble: JK-BMS Bluetooth client (JK02). With no arguments the window (`gui`), else the CLI.
 //!
 //! Every command but `scan` and `keys` connects: a scan, the one device NAME names, the link, the
 //! session on a driver thread; its events are read here.
+
+mod gui;
 
 use jkble::bt::{self, Found};
 use jkble::csv;
@@ -17,6 +19,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "usage:
+  jkble                               the window: devices, readings, settings, charts
   jkble scan                          the JK-BMS devices in range: name, RSSI, id
   jkble keys                          every field key and command
   jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
@@ -98,6 +101,10 @@ fn die(msg: &str) -> ! {
 }
 
 fn main() {
+    if std::env::args().len() == 1 {
+        gui::run();
+        return;
+    }
     let a = parse_args(std::env::args().skip(1)).unwrap_or_else(|e| die(&e));
     if a.flags.contains("-h") || a.flags.contains("--help") {
         println!("{USAGE}");

@@ -242,6 +242,25 @@ mod socket {
     pub struct AttLink {
         fd: OwnedFd,
         h: Handles,
+        /// How long a request of the connect sequence waits for its answer.
+        wait: Duration,
+    }
+
+    /// The steps after the socket's connect: MTU 517, discovery, notifications on.
+    fn handshake(fd: OwnedFd, wait: Duration) -> io::Result<AttLink> {
+        let none = Handles { write: 0, write_cmd: true, notify: 0, cccd: 0 };
+        let mut link = AttLink { fd, h: none, wait };
+        // Any answer will do: an Error Response leaves the MTU at 23, where a request fits.
+        let m = MTU.to_le_bytes();
+        link.ask(&[0x02, m[0], m[1]])?;
+        link.h = discover(|pdu| link.ask(pdu))?;
+        let c = link.h.cccd.to_le_bytes();
+        let rsp = link.ask(&[0x12, c[0], c[1], 0x01, 0x00])?;
+        if rsp != [0x13] {
+            let e = format!("enabling notifications: answer {rsp:02X?}");
+            return Err(io::Error::other(e));
+        }
+        Ok(link)
     }
 
     impl AttLink {
@@ -268,26 +287,14 @@ mod socket {
             check(unsafe { libc::bind(fd.as_raw_fd(), (&raw const any).cast(), len) })?;
             // SAFETY: as above, for `peer`.
             check(unsafe { libc::connect(fd.as_raw_fd(), (&raw const peer).cast(), len) })?;
-            let none = Handles { write: 0, write_cmd: true, notify: 0, cccd: 0 };
-            let mut link = AttLink { fd, h: none };
-            // Any answer will do: an Error Response leaves the MTU at 23, where a request fits.
-            let m = MTU.to_le_bytes();
-            link.ask(&[0x02, m[0], m[1]])?;
-            link.h = discover(|pdu| link.ask(pdu))?;
-            let c = link.h.cccd.to_le_bytes();
-            let rsp = link.ask(&[0x12, c[0], c[1], 0x01, 0x00])?;
-            if rsp != [0x13] {
-                let e = format!("enabling notifications: answer {rsp:02X?}");
-                return Err(io::Error::other(e));
-            }
-            Ok(link)
+            handshake(fd, ANSWER)
         }
 
         /// Sends a request and waits for its answer: the response (opcode + 1) or an Error
         /// Response to it. Anything else that comes meanwhile is dropped.
         fn ask(&mut self, pdu: &[u8]) -> io::Result<Vec<u8>> {
             self.write(pdu)?;
-            let until = Instant::now() + ANSWER;
+            let until = Instant::now() + self.wait;
             while let Some(rsp) = self.read(until)? {
                 let answer = matches!(rsp[..], [op, ..] if op == pdu[0] + 1)
                     || matches!(rsp[..], [0x01, op, ..] if op == pdu[0]);
@@ -295,7 +302,7 @@ mod socket {
                     return Ok(rsp);
                 }
             }
-            let e = format!("no answer to ATT request 0x{:02X} in {} s", pdu[0], ANSWER.as_secs());
+            let e = format!("no answer to ATT request 0x{:02X} in {:?}", pdu[0], self.wait);
             Err(io::Error::new(io::ErrorKind::TimedOut, e))
         }
 
@@ -310,10 +317,12 @@ mod socket {
         fn read(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
             let fd = self.fd.as_raw_fd();
             loop {
-                let left = until.saturating_duration_since(Instant::now()).as_millis();
+                // In ms, rounded up: a wait never ends before `until`.
+                let left = until.saturating_duration_since(Instant::now()).as_micros();
+                let ms = left.div_ceil(1000).min(i32::MAX as u128) as i32;
                 let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
                 // SAFETY: one valid pollfd for the duration of the call.
-                let n = unsafe { libc::poll(&mut p, 1, left.min(i32::MAX as u128) as i32) };
+                let n = unsafe { libc::poll(&mut p, 1, ms) };
                 if n == 0 {
                     return Ok(None);
                 }
@@ -354,6 +363,121 @@ mod socket {
             Ok(None)
         }
     }
+
+    /// The connect sequence over a local socket pair, with a fake BMS on the other end.
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::att::tests::{BENCH, BENCH_DISCOVERY, hex};
+        use std::fs::File;
+        use std::io::{Read, Write};
+        use std::thread::{self, JoinHandle};
+
+        /// A connected pair that keeps message boundaries, as the L2CAP socket does.
+        fn pair() -> (OwnedFd, OwnedFd) {
+            let mut fds = [0; 2];
+            let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+            // SAFETY: `fds` has room for the two descriptors socketpair(2) writes.
+            let r = unsafe { libc::socketpair(libc::AF_UNIX, kind, 0, fds.as_mut_ptr()) };
+            assert_eq!(r, 0, "socketpair: {}", io::Error::last_os_error());
+            // SAFETY: both are fresh descriptors that nothing else owns.
+            unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) }
+        }
+
+        /// Our requests of the bench handshake, in order.
+        fn bench_requests() -> Vec<Vec<u8>> {
+            let mut q = vec![hex("02 05 02")];
+            q.extend(BENCH_DISCOVERY.iter().map(|(q, _)| hex(q)));
+            q.push(hex("12 0B 00 01 00"));
+            q
+        }
+
+        /// Plays the bench BMS on `fd`: answers our n-th PDU with the bench's n-th answer, each
+        /// time after its own MTU and Read By Group Type requests and an indication (all must
+        /// stay unanswered); after the last answer, a notification on another handle, then one
+        /// on ours. Returns every PDU it received, once the other end closes.
+        fn bench_bms(fd: OwnedFd) -> JoinHandle<Vec<Vec<u8>>> {
+            let mut answers = vec![hex("03 00 02")];
+            answers.extend(BENCH_DISCOVERY.iter().map(|(_, a)| hex(a)));
+            answers.push(hex("13"));
+            let own = [hex("02 00 02"), hex("10 01 00 FF FF 00 28"), hex("1D 0C 00 01")];
+            let after = [hex("1B 0C 00 01 02"), hex("1B 0A 00 AA 55")];
+            thread::spawn(move || {
+                let mut f = File::from(fd);
+                let (mut got, mut buf) = (Vec::new(), [0u8; 1024]);
+                while let Ok(n @ 1..) = f.read(&mut buf) {
+                    got.push(buf[..n].to_vec());
+                    let Some(a) = answers.get(got.len() - 1) else { continue };
+                    let last = got.len() == answers.len();
+                    for m in own.iter().chain([a]).chain(after.iter().filter(|_| last)) {
+                        let _ = f.write_all(m);
+                    }
+                }
+                got
+            })
+        }
+
+        #[test]
+        fn handshake_finds_bench_handles() {
+            let (ours, theirs) = pair();
+            let bms = bench_bms(theirs);
+            let mut link = handshake(ours, ANSWER).unwrap();
+            assert_eq!(link.h, BENCH);
+            // The notification on 0x0C is dropped; ours comes through.
+            assert_eq!(link.recv(ANSWER).unwrap(), Some(vec![0xAA, 0x55]));
+            drop(link);
+            bms.join().unwrap();
+        }
+
+        #[test]
+        fn handshake_answers_no_bms_request() {
+            let (ours, theirs) = pair();
+            let bms = bench_bms(theirs);
+            drop(handshake(ours, ANSWER).unwrap());
+            // Exactly our requests: no MTU response (03), Error Response (01), Read By Group
+            // Type response (11) or confirmation (1E) went back to the BMS.
+            assert_eq!(bms.join().unwrap(), bench_requests());
+        }
+
+        #[test]
+        fn handshake_times_out() {
+            let (ours, theirs) = pair();
+            // Never answers; sends its own MTU request every 20 ms for a second instead.
+            let bms = thread::spawn(move || {
+                let mut f = File::from(theirs);
+                let _ = f.read(&mut [0u8; 64]);
+                for _ in 0..50 {
+                    if f.write_all(&[0x02, 0x00, 0x02]).is_err() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(20));
+                }
+            });
+            let t0 = Instant::now();
+            let Err(e) = handshake(ours, Duration::from_millis(200)) else { panic!("connected") };
+            let took = t0.elapsed();
+            assert_eq!(e.kind(), io::ErrorKind::TimedOut, "{e}");
+            // One deadline: the PDUs dropped meanwhile do not push it back.
+            let ok = took >= Duration::from_millis(200) && took < Duration::from_millis(800);
+            assert!(ok, "{took:?}");
+            bms.join().unwrap();
+        }
+
+        #[test]
+        fn handshake_dead_peer() {
+            let (ours, theirs) = pair();
+            // Reads our MTU request, then hangs up without an answer.
+            let bms = thread::spawn(move || {
+                let _ = File::from(theirs).read(&mut [0u8; 64]);
+            });
+            let t0 = Instant::now();
+            let Err(e) = handshake(ours, ANSWER) else { panic!("connected") };
+            assert_eq!(e.kind(), io::ErrorKind::ConnectionAborted, "{e}");
+            // At once, not after the 5 s timeout.
+            assert!(t0.elapsed() < Duration::from_secs(2), "{:?}", t0.elapsed());
+            bms.join().unwrap();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -362,7 +486,7 @@ mod tests {
     use std::collections::VecDeque;
 
     /// Space-separated hex bytes.
-    fn hex(s: &str) -> Vec<u8> {
+    pub(super) fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()
     }
 
@@ -523,22 +647,25 @@ mod tests {
         }
     }
 
-    const BENCH: Handles = Handles { write: 10, write_cmd: true, notify: 10, cccd: 11 };
+    pub(super) const BENCH: Handles = Handles { write: 10, write_cmd: true, notify: 10, cccd: 11 };
+
+    /// The bench module's discovery, (request, answer); services and characteristics each come
+    /// in two responses.
+    pub(super) const BENCH_DISCOVERY: [(&str, &str); 7] = [
+        ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18  08 00 11 00 E0 FF"),
+        ("10 12 00 FF FF 00 28", "11 06  12 00 1A 00 59 FE"),
+        // Attribute Not Found: the normal end of the list.
+        ("10 1B 00 FF FF 00 28", "01 10 1B 00 0A"),
+        ("08 08 00 11 00 03 28", "09 07  09 00 14 0A 00 E1 FF  0C 00 18 0D 00 E2 FF"),
+        ("08 0D 00 11 00 03 28", "09 07  0F 00 08 10 00 E3 FF"),
+        ("08 10 00 11 00 03 28", "01 08 10 00 0A"),
+        // From after the notify value to before the next declaration (FFE2's, 0x0C).
+        ("04 0B 00 0B 00", "05 01  0B 00 02 29"),
+    ];
 
     #[test]
     fn discover_the_bench_module() {
-        let h = discover(server(&[
-            ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18  08 00 11 00 E0 FF"),
-            ("10 12 00 FF FF 00 28", "11 06  12 00 1A 00 59 FE"),
-            // Attribute Not Found: the normal end of the list.
-            ("10 1B 00 FF FF 00 28", "01 10 1B 00 0A"),
-            ("08 08 00 11 00 03 28", "09 07  09 00 14 0A 00 E1 FF  0C 00 18 0D 00 E2 FF"),
-            ("08 0D 00 11 00 03 28", "09 07  0F 00 08 10 00 E3 FF"),
-            ("08 10 00 11 00 03 28", "01 08 10 00 0A"),
-            // From after the notify value to before the next declaration (FFE2's, 0x0C).
-            ("04 0B 00 0B 00", "05 01  0B 00 02 29"),
-        ]));
-        assert_eq!(h.unwrap(), BENCH);
+        assert_eq!(discover(server(&BENCH_DISCOVERY)).unwrap(), BENCH);
     }
 
     #[test]

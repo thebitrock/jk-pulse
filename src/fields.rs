@@ -234,16 +234,28 @@ impl Field {
                 with_unit(self.scale, self.unit)
             ));
         }
-        if self.write.as_ref().is_some_and(|w| w.enc == Enc::Flag) && n != 0.0 && n != 1.0 {
-            return Err(format!("{}: a switch takes 0 or 1", self.key));
-        }
+        self.switch_ok(n)?;
         Ok(Value::Num(n))
     }
 
+    /// A switch (a `Bit` field, or a `Flag` write such as a MOS enable) takes only 0 or 1,
+    /// whatever its encoding.
+    fn switch_ok(&self, n: f64) -> Result<(), String> {
+        let switch = matches!(self.kind, Bit { .. })
+            || self.write.as_ref().is_some_and(|w| w.enc == Enc::Flag);
+        if switch && n != 0.0 && n != 1.0 {
+            return Err(format!("{}: a switch takes 0 or 1", self.key));
+        }
+        Ok(())
+    }
+
     /// The write request for `v` (in shown units). Never clamps: a value outside the range is
-    /// sent as typed (see `warnings`).
+    /// sent as typed (see `warnings`); a value no step or switch can hold is refused.
     pub fn request(&self, v: &Value) -> Result<Request, String> {
         let w = self.write.as_ref().ok_or_else(|| format!("{} is read only", self.key))?;
+        if let &Value::Num(n) = v {
+            self.switch_ok(n)?;
+        }
         encode(w.code, w.enc, v, self.scale)
     }
 
@@ -1541,6 +1553,13 @@ mod tests {
         assert!(f.parse("0.5").is_err() && f.parse("2").is_err());
         assert_eq!(f.parse("1").unwrap(), Value::Num(1.0));
         assert_eq!(f.parse("0").unwrap(), Value::Num(0.0));
+        // Every switch, whatever its encoding: the port switch (one byte) and a MOS enable (u32).
+        for k in ["heating", "port_switch", "charge_mos_enable"] {
+            let f = field(k).unwrap();
+            assert!(f.parse("2").is_err(), "{k}");
+            assert!(f.request(&Value::Num(2.0)).is_err(), "{k}");
+            assert!(f.request(&Value::Num(1.0)).is_ok(), "{k}");
+        }
     }
 
     #[test]

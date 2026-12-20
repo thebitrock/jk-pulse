@@ -234,8 +234,9 @@ impl App {
         let f = ctx.cumulative_frame_nr();
         let (k, t) = ((f / N) as usize, f % N);
         ctx.request_repaint();
-        if f == N - 1 {
-            eprintln!("system theme: {:?}", ctx.system_theme());
+        if f == 0 {
+            // What a plain start shows, before the walk sets its own.
+            eprintln!("theme at start: {:?}", ctx.options(|o| o.theme_preference));
         }
         if k > min {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);

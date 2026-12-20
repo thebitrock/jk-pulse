@@ -159,7 +159,7 @@ pub fn setup_fonts(ctx: &egui::Context) {
 }
 
 /// The light and dark visuals of the palettes, the mock-up's spacing; light or dark follows
-/// the system.
+/// the system (on Linux the desktop portal's answer, else eframe's detection).
 pub fn setup_style(ctx: &egui::Context) {
     for (theme, p) in [(Theme::Light, light()), (Theme::Dark, dark())] {
         let mut v = match theme {
@@ -175,7 +175,55 @@ pub fn setup_style(ctx: &egui::Context) {
     }
     // egui 0.38's default is 4: the mock-up was made with 0.37's 3.
     ctx.all_styles_mut(|s| s.spacing.item_spacing = vec2(8.0, 3.0));
-    ctx.set_theme(egui::ThemePreference::System);
+    let pref = egui::ThemePreference::System;
+    #[cfg(target_os = "linux")]
+    let pref = theme_from_portal(portal_color_scheme()).map_or(pref, Into::into);
+    ctx.set_theme(pref);
+}
+
+/// The desktop's light or dark from the XDG portal's `color-scheme`: 1 prefers dark, 2 light,
+/// 0 (no preference) or no answer leaves it to eframe.
+#[cfg(target_os = "linux")]
+fn theme_from_portal(v: Option<u32>) -> Option<Theme> {
+    match v? {
+        1 => Some(Theme::Dark),
+        2 => Some(Theme::Light),
+        _ => None,
+    }
+}
+
+/// The XDG desktop portal's `org.freedesktop.appearance` `color-scheme` over the session bus,
+/// read once at start: winit reports no system theme on GNOME / Wayland. Gives up within
+/// 500 ms in all (a missing or hung portal); `ReadOne` first, else the older `Read`, whose
+/// value is wrapped in one more variant (`as_u64` unwraps both).
+#[cfg(target_os = "linux")]
+fn portal_color_scheme() -> Option<u32> {
+    use dbus::arg::{RefArg, Variant};
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_millis(500);
+    let conn = dbus::blocking::Connection::new_session().ok()?;
+    let read = |method: &str| {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(None);
+        }
+        let desktop = "org.freedesktop.portal.Desktop";
+        let proxy = conn.with_proxy(desktop, "/org/freedesktop/portal/desktop", left);
+        let args = ("org.freedesktop.appearance", "color-scheme");
+        let r: Result<(Variant<Box<dyn RefArg>>,), _> =
+            proxy.method_call("org.freedesktop.portal.Settings", method, args);
+        match r {
+            Ok((v,)) => Ok(v.as_u64().and_then(|n| u32::try_from(n).ok())),
+            Err(e) => Err(e.name().map(str::to_string)),
+        }
+    };
+    match read("ReadOne") {
+        Ok(v) => v,
+        Err(Some(e)) if e == "org.freedesktop.DBus.Error.UnknownMethod" => {
+            read("Read").ok().flatten()
+        }
+        Err(_) => None,
+    }
 }
 
 /// A card: radius 12, a 1 px border, 16 px inside, the full width.
@@ -257,4 +305,18 @@ pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: 
         .corner_radius((h / 2.0) as u8)
         .min_size(vec2(0.0, h));
     ui.add(b).clicked()
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn theme_from_portal_values() {
+        assert_eq!(theme_from_portal(Some(1)), Some(Theme::Dark));
+        assert_eq!(theme_from_portal(Some(2)), Some(Theme::Light));
+        assert_eq!(theme_from_portal(Some(0)), None);
+        assert_eq!(theme_from_portal(Some(7)), None);
+        assert_eq!(theme_from_portal(None), None);
+    }
 }

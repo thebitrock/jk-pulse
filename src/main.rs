@@ -6,6 +6,7 @@
 use jkble::bt::{self, Found};
 use jkble::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
 use jkble::frame::{AckStatus, Frame, Request};
+use jkble::guard::{Missing, guard_ok, list, named, pick, service_ok};
 use jkble::link::{DeviceEvent, drive};
 use jkble::session::Event;
 use std::collections::{HashMap, HashSet};
@@ -132,48 +133,11 @@ fn scan() -> Result<(), String> {
     Ok(())
 }
 
-/// The devices seen, one per line: name, RSSI, id.
-fn list(found: &[Found]) -> String {
-    if found.is_empty() {
-        return "  (none)".into();
-    }
-    let line = |f: &Found| {
-        let name = if f.name.is_empty() { "(no name)" } else { &f.name };
-        let rssi = f.rssi.map_or("?".into(), |r| r.to_string());
-        format!("  {name:<20} {rssi:>4} dBm  {}", f.id)
-    };
-    found.iter().map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// Whether `f` is the device `name` names: its advertised name, or its id in any case.
-fn named(f: &Found, name: &str) -> bool {
-    f.name == name || f.id.eq_ignore_ascii_case(name)
-}
-
 /// Whether the scan before a connect can stop: once the device `name` names is heard, for a
 /// command that only reads. A second device with the same name, heard later, is then missed
 /// (`pick` can refuse only what it sees), so a command that writes listens to the end.
 fn heard(found: &[Found], name: &str, writes: bool) -> bool {
     !writes && found.iter().any(|f| named(f, name))
-}
-
-/// The device whose advertised name or id is exactly `name`. None or several: refused, with
-/// every device seen listed (never a guess between two batteries).
-pub fn pick<'a>(found: &'a [Found], name: &str) -> Result<&'a Found, String> {
-    // An unset shell variable must not pick a device whose name the scan missed.
-    if name.is_empty() {
-        return Err("NAME is empty".into());
-    }
-    let hits: Vec<&Found> = found.iter().filter(|f| named(f, name)).collect();
-    match hits.as_slice() {
-        [one] => Ok(*one),
-        [] => Err(format!("no device named {name:?}; seen:\n{}", list(found))),
-        _ => Err(format!(
-            "{} devices match {name:?}: give the id instead; seen:\n{}",
-            hits.len(),
-            list(found)
-        )),
-    }
 }
 
 fn keys() {
@@ -402,36 +366,21 @@ impl Dev {
     }
 }
 
-/// Whether the flags given allow writing `f`: a Careful field, or any write with a warning,
-/// needs `--confirm KEY`; a Service field needs `--service` with the device's advertised name.
-fn guard_ok(
-    f: &Field,
-    warnings: &[String],
-    confirm: Option<&str>,
-    service: Option<&str>,
-    name: &str,
-) -> Result<(), String> {
-    let w = f.write.as_ref().ok_or_else(|| format!("{} is read only", f.key))?;
-    let careful = matches!(w.guard, Guard::Careful { .. });
-    if (careful || !warnings.is_empty()) && confirm != Some(f.key) {
-        let why = if careful { "a Careful field" } else { "a write with a warning" };
-        return Err(format!("not sent: {why} needs --confirm {}", f.key));
+/// What a write still needs, in the CLI's words: the flag that gives it.
+fn needs(m: Missing, key: &str, name: &str) -> String {
+    match m {
+        Missing::ReadOnly => format!("{key} is read only"),
+        Missing::Confirm { careful: true } => {
+            format!("not sent: a Careful field needs --confirm {key}")
+        }
+        Missing::Confirm { careful: false } => {
+            format!("not sent: a write with a warning needs --confirm {key}")
+        }
+        Missing::Name => format!("not sent: a Service action needs the name: --service {name:?}"),
+        Missing::NoName => {
+            "not sent: this device advertises no name to confirm a Service action".into()
+        }
     }
-    if w.guard == Guard::Service {
-        service_ok(service, name)?;
-    }
-    Ok(())
-}
-
-/// A Service action needs `--service` with the device's advertised name.
-fn service_ok(service: Option<&str>, name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        return Err("not sent: this device advertises no name to confirm a Service action".into());
-    }
-    if service != Some(name) {
-        return Err(format!("not sent: a Service action needs the name: --service {name:?}"));
-    }
-    Ok(())
 }
 
 /// A typed value as `show` prints one: with its unit, a passcode masked.
@@ -488,7 +437,8 @@ fn set(
     for x in &warnings {
         println!("warning: {x}");
     }
-    guard_ok(f, &warnings, confirm, service, &d.found.name)?;
+    let name = &d.found.name;
+    guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, key, name))?;
     d.send(req, Some((f, &v)))
 }
 
@@ -523,7 +473,8 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
     if !c.verified {
         println!("note: this command has not been tried on a device yet");
     }
-    service_ok(service, &d.found.name)?;
+    let name = &d.found.name;
+    service_ok(service, name).map_err(|m| needs(m, key, name))?;
     d.send(request()?, None)
 }
 
@@ -719,23 +670,6 @@ mod tests {
     }
 
     #[test]
-    fn pick_refuses_ambiguous_name() {
-        let seen = [dev("JK-01", "id-1"), dev("JK-01", "id-2"), dev("JK-02", "id-3")];
-        // Two devices with that name: refused, and every device seen is listed.
-        let e = pick(&seen, "JK-01").unwrap_err();
-        assert!(["id-1", "id-2", "id-3"].iter().all(|id| e.contains(id)), "{e}");
-        // A prefix is no name.
-        let e = pick(&seen, "JK").unwrap_err();
-        assert!(["id-1", "id-2", "id-3"].iter().all(|id| e.contains(id)), "{e}");
-        // An exact name, or an id.
-        assert_eq!(pick(&seen, "JK-02"), Ok(&seen[2]));
-        assert_eq!(pick(&seen, "id-2"), Ok(&seen[1]));
-        assert!(pick(&[], "JK-01").is_err());
-        // An empty NAME (an unset shell variable) never picks a device that has no name.
-        assert!(pick(&[dev("", "id-4")], "").is_err());
-    }
-
-    #[test]
     fn scan_stops_when_the_name_is_heard() {
         let seen = [dev("JK-01", "AA:BB:CC:00:00:01"), dev("JK-02", "AA:BB:CC:00:00:02")];
         // Nothing heard yet, or only other batteries: keep scanning.
@@ -772,29 +706,14 @@ mod tests {
     }
 
     #[test]
-    fn confirm_rules() {
-        let f = |k| field(k).unwrap();
-        let none: &[String] = &[];
-        // Careful: only `--confirm KEY` will do.
-        assert!(guard_ok(f("cell_count"), none, None, None, "JK-01").is_err());
-        assert!(guard_ok(f("cell_count"), none, Some("cell_ovp"), None, "JK-01").is_err());
-        assert!(guard_ok(f("cell_count"), none, Some("cell_count"), None, "JK-01").is_ok());
-        // Normal: free without a warning, `--confirm KEY` with one.
+    fn missing_flags_are_named() {
+        let careful = needs(Missing::Confirm { careful: true }, "cell_count", "JK-01");
+        assert!(careful.ends_with("a Careful field needs --confirm cell_count"), "{careful}");
         let k = "balance_trigger_delta";
-        assert!(guard_ok(f(k), none, None, None, "JK-01").is_ok());
-        let warn = ["0.001 V is outside the range 0.003 to 0.998 V".to_string()];
-        assert!(guard_ok(f(k), &warn, None, None, "JK-01").is_err());
-        assert!(guard_ok(f(k), &warn, Some(k), None, "JK-01").is_ok());
-        // Service: `--service` with the advertised name; `--confirm` is no substitute.
-        let k = "emergency_duration";
-        assert!(guard_ok(f(k), none, None, None, "JK-01").is_err());
-        assert!(guard_ok(f(k), none, Some(k), None, "JK-01").is_err());
-        assert!(guard_ok(f(k), none, None, Some("JK-02"), "JK-01").is_err());
-        assert!(guard_ok(f(k), none, None, Some("JK-01"), "JK-01").is_ok());
-        // A Service field with a warning needs both; a device with no name cannot be confirmed.
-        assert!(guard_ok(f(k), &warn, None, Some("JK-01"), "JK-01").is_err());
-        assert!(guard_ok(f(k), &warn, Some(k), Some("JK-01"), "JK-01").is_ok());
-        assert!(guard_ok(f(k), none, None, Some(""), "").is_err());
+        let warned = needs(Missing::Confirm { careful: false }, k, "JK-01");
+        assert!(warned.ends_with("a write with a warning needs --confirm balance_trigger_delta"));
+        let service = needs(Missing::Name, "restart", "JK-01");
+        assert!(service.ends_with("--service \"JK-01\""), "{service}");
     }
 
     fn telemetry() -> [u8; 300] {

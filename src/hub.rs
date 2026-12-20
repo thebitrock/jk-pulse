@@ -1,0 +1,851 @@
+//! The BMSes the window is connected to. One thread per device opens its link, runs plan 1's
+//! `drive` and reconnects when the link drops; `poll` takes in what came (the last frame of each
+//! type, a 2-hour history of the main readings, the answer to the window's last write) and never
+//! waits.
+
+use crate::bt::Found;
+use crate::csv;
+use crate::fields::{Value, field};
+use crate::frame::{AckStatus, Frame, Request};
+use crate::link::{DeviceEvent, Link, drive};
+use crate::session::Event;
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{self, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Opens a link to a BMS a scan found (production: `bt::open`).
+pub type Opener = Arc<dyn Fn(&Found) -> io::Result<Box<dyn Link>> + Send + Sync>;
+
+/// The wait before the next connect after the first failure in a row, the second, then every
+/// later one. A session that got Ready starts the count again.
+const BACKOFF: [Duration; 3] =
+    [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
+/// How far back `Device::history` goes.
+const HISTORY: Duration = Duration::from_secs(2 * 3600);
+/// Why a session ended: `drive` does not say whether the link dropped or went silent for 20 s.
+const LOST: &str = "the link dropped or went silent";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinkState {
+    Connecting,
+    /// The link is open; the device info and the settings are being read.
+    Handshake,
+    /// Requests may go.
+    Ready,
+    /// The link dropped or did not open; the next connect starts at `retry_at`.
+    Lost { reason: String, retry_at: Instant },
+}
+
+/// The window's last write to a device, and what became of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteState {
+    /// Waiting for its answer.
+    Sent { code: u8 },
+    /// `certain` false: the answer may be an earlier request's (see `session::Event::Ack`).
+    Answered { code: u8, status: AckStatus, certain: bool },
+    /// No answer in 3 s; the session reads the settings back.
+    NoAnswer { code: u8 },
+    /// The link dropped first: what the BMS did with it is unknown (read it back).
+    Lost { code: u8 },
+}
+
+/// The readings `Device::history` keeps, in the order of `Sample::v`.
+pub const HISTORY_KEYS: [&str; 8] = [
+    "pack_voltage",
+    "pack_current",
+    "pack_power",
+    "soc",
+    "cell_delta",
+    "mos_temperature",
+    "temperature_1",
+    "temperature_2",
+];
+
+/// The `HISTORY_KEYS` readings of one telemetry frame, in their units; NaN for an absent sensor.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sample {
+    pub t: Instant,
+    pub v: [f32; HISTORY_KEYS.len()],
+}
+
+/// The readings of telemetry frame `t`, taken at `at`.
+fn sample(t: &[u8; 300], at: Instant) -> Sample {
+    let v = HISTORY_KEYS.map(|k| {
+        let f = field(k).expect("history keys are in the table");
+        match f.read(t) {
+            // "NA" is an absent sensor: never −200 °C on a chart.
+            Value::Num(n) if f.show(t, false) != "NA" => n as f32,
+            _ => f32::NAN,
+        }
+    });
+    Sample { t: at, v }
+}
+
+/// What a device's thread tells the hub, in order.
+enum Msg {
+    State(LinkState),
+    /// A link is open: its requests go here.
+    Opened(Sender<Request>),
+    /// An event and when it came: the window may not poll for a while (minimized), and a
+    /// sample's or a CSV row's time is the frame's, not the poll's.
+    Event(DeviceEvent, Instant, SystemTime),
+}
+
+/// A BMS the window connected to.
+pub struct Device {
+    pub found: Found,
+    pub state: LinkState,
+    /// The last frame of each type (0x01, 0x02, 0x03); kept while the link is down.
+    pub settings: Option<Frame>,
+    pub telemetry: Option<Frame>,
+    pub info: Option<Frame>,
+    /// A sample per telemetry frame, the last 2 hours, oldest first.
+    pub history: VecDeque<Sample>,
+    pub write: Option<WriteState>,
+    /// Frames stored so far.
+    pub frames_seen: u64,
+    /// Why the CSV recording stopped by itself (a failed write).
+    pub csv_error: Option<String>,
+    /// The last request `send` took (the screenshots' demo device answers none).
+    #[cfg(any(test, debug_assertions))]
+    pub last_sent: Option<Request>,
+    msgs: Receiver<Msg>,
+    /// The open link's requests; `None` between links.
+    requests: Option<Sender<Request>>,
+    /// The thread's stop flag and handle; `None` for the demo device.
+    worker: Option<(Arc<AtomicBool>, Thread)>,
+    csv: Option<(PathBuf, File)>,
+}
+
+impl Device {
+    fn new(found: Found, state: LinkState, msgs: Receiver<Msg>) -> Device {
+        Device {
+            found,
+            state,
+            settings: None,
+            telemetry: None,
+            info: None,
+            history: VecDeque::new(),
+            write: None,
+            frames_seen: 0,
+            csv_error: None,
+            #[cfg(any(test, debug_assertions))]
+            last_sent: None,
+            msgs,
+            requests: None,
+            worker: None,
+            csv: None,
+        }
+    }
+
+    /// The CSV file being written.
+    pub fn recording(&self) -> Option<&Path> {
+        self.csv.as_ref().map(|(p, _)| p.as_path())
+    }
+
+    fn take(&mut self, m: Msg) {
+        match m {
+            Msg::State(s) => {
+                if let LinkState::Lost { .. } = s {
+                    self.requests = None;
+                    // Whatever `drive` said was in flight: the write may still have been queued.
+                    if let Some(WriteState::Sent { code }) = self.write {
+                        self.write = Some(WriteState::Lost { code });
+                    }
+                }
+                self.state = s;
+            }
+            Msg::Opened(tx) => {
+                self.requests = Some(tx);
+                self.state = LinkState::Handshake;
+            }
+            Msg::Event(DeviceEvent::Session(e), at, wall) => match e {
+                Event::Frame(f) => self.frame(f, at, wall),
+                Event::Ready => self.state = LinkState::Ready,
+                Event::Ack { code, status, certain } => {
+                    self.answer(code, WriteState::Answered { code, status, certain })
+                }
+                Event::NoAnswer { code } => self.answer(code, WriteState::NoAnswer { code }),
+                // `drive` ends the session on it; the thread's Lost follows.
+                Event::Silent => {}
+            },
+            // The thread's Lost follows, with the wait.
+            Msg::Event(DeviceEvent::Lost { .. }, ..) => {}
+        }
+    }
+
+    /// `w` answers the window's write if it is the one sent: the acks of the session's own reads
+    /// (the handshake, a read-back) are no write's.
+    fn answer(&mut self, code: u8, w: WriteState) {
+        if self.write == Some(WriteState::Sent { code }) {
+            self.write = Some(w);
+        }
+    }
+
+    fn frame(&mut self, f: Frame, at: Instant, wall: SystemTime) {
+        if f[4] == 2 {
+            self.history.push_back(sample(&f, at));
+            self.row(&f, wall);
+        }
+        let slot = match f[4] {
+            1 => &mut self.settings,
+            2 => &mut self.telemetry,
+            3 => &mut self.info,
+            _ => return,
+        };
+        *slot = Some(f);
+        self.frames_seen += 1;
+    }
+
+    /// A CSV row of telemetry `t`, if recording. A failed write stops the recording, and says so.
+    fn row(&mut self, t: &[u8; 300], wall: SystemTime) {
+        let Some((_, file)) = &mut self.csv else { return };
+        let unix = wall.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        if let Err(e) = writeln!(file, "{}", csv::row(unix, t)) {
+            self.csv_error = Some(e.to_string());
+            self.csv = None;
+        }
+    }
+}
+
+/// Stops the device's thread without waiting for it (the window never waits): its link closes
+/// within `drive`'s 100-ms poll, or once an open in progress returns.
+impl Drop for Device {
+    fn drop(&mut self) {
+        if let Some((stop, thread)) = &self.worker {
+            stop.store(true, Relaxed);
+            thread.unpark();
+        }
+    }
+}
+
+/// Every BMS the window connected to. `poll` it often (every frame): nothing here waits.
+///
+/// The hub never writes to a link itself: a request goes into the channel the device's `drive`
+/// reads, so the session keeps its rules (one request in flight, the hold after an answer that
+/// may be another's, a write read back before the next request). A `Link::send` from here would
+/// go around all three.
+pub struct Hub {
+    pub devices: Vec<Device>,
+    opener: Opener,
+    backoff: [Duration; 3],
+    /// How far back the history goes.
+    keep: Duration,
+}
+
+impl Hub {
+    pub fn new(opener: Opener) -> Hub {
+        Hub::with_timing(opener, BACKOFF, HISTORY)
+    }
+
+    /// `new` with other waits and history (tests).
+    fn with_timing(opener: Opener, backoff: [Duration; 3], keep: Duration) -> Hub {
+        Hub { devices: Vec::new(), opener, backoff, keep }
+    }
+
+    /// One Ready device with these frames and no thread, for the window's screenshots: `send`
+    /// takes a request (see `last_sent`), nothing answers it.
+    #[cfg(any(test, debug_assertions))]
+    pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
+        let mut d = Device::new(found, LinkState::Ready, channel().1);
+        (d.settings, d.telemetry, d.info) = (Some(settings), Some(telemetry), Some(info));
+        d.frames_seen = 3;
+        let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
+        Hub { devices: vec![d], ..Hub::new(opener) }
+    }
+
+    /// Starts a thread that connects to `f` and keeps it connected (open, `drive`, then after a
+    /// drop a wait of 3 s, 10 s, then 30 s each time, the count reset by a Ready) until
+    /// `disconnect`. Returns the device's index; a device in the list already keeps its own.
+    pub fn connect(&mut self, f: Found) -> usize {
+        if let Some(i) = self.devices.iter().position(|d| d.found.id == f.id) {
+            return i;
+        }
+        // ponytail: unbounded while nobody polls (~0.8 KB/s per device): the window keeps
+        // polling while minimized, or this needs a bound.
+        let (tx, msgs) = channel();
+        let stop = Arc::new(AtomicBool::new(false));
+        let (found, open, flag) = (f.clone(), self.opener.clone(), stop.clone());
+        let waits = self.backoff;
+        let t = thread::spawn(move || run(found, open, tx, flag, waits));
+        let mut d = Device::new(f, LinkState::Connecting, msgs);
+        d.worker = Some((stop, t.thread().clone()));
+        self.devices.push(d);
+        self.devices.len() - 1
+    }
+
+    /// Stops device `i`'s thread (its link closes) and takes it out of the list: the devices
+    /// after it move down by one.
+    pub fn disconnect(&mut self, i: usize) {
+        if i < self.devices.len() {
+            self.devices.remove(i);
+        }
+    }
+
+    /// Takes in what the devices' threads sent, and drops history older than 2 hours before
+    /// `now`. Never waits. True when anything changed.
+    pub fn poll(&mut self, now: Instant) -> bool {
+        let (keep, mut changed) = (self.keep, false);
+        for d in &mut self.devices {
+            while let Ok(m) = d.msgs.try_recv() {
+                d.take(m);
+                changed = true;
+            }
+            while d.history.front().is_some_and(|s| now.saturating_duration_since(s.t) > keep) {
+                d.history.pop_front();
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Queues `r` for device `i`'s session. Refused unless the device is Ready and no write of
+    /// the window is still waiting for its answer.
+    pub fn send(&mut self, i: usize, r: Request) -> Result<(), String> {
+        let d = self.devices.get_mut(i).ok_or(format!("no device {i}"))?;
+        if d.state != LinkState::Ready {
+            return Err("the device is not connected".into());
+        }
+        if let Some(WriteState::Sent { code }) = d.write {
+            return Err(format!("0x{code:02X} is still waiting for its answer"));
+        }
+        match &d.requests {
+            Some(tx) => tx.send(r).map_err(|_| LOST.to_string())?,
+            // The demo device: no thread, the request is only noted.
+            #[cfg(any(test, debug_assertions))]
+            None if d.worker.is_none() => {}
+            None => return Err("the device is not connected".into()),
+        }
+        #[cfg(any(test, debug_assertions))]
+        {
+            d.last_sent = Some(r);
+        }
+        d.write = Some(WriteState::Sent { code: r.code() });
+        Ok(())
+    }
+
+    /// Starts device `i`'s CSV recording into a new file at `path` (an existing file is refused,
+    /// never overwritten), or stops it (`None`). A row goes in per telemetry frame.
+    pub fn record(&mut self, i: usize, path: Option<&Path>) -> io::Result<()> {
+        let none = || io::Error::new(io::ErrorKind::NotFound, format!("no device {i}"));
+        let d = self.devices.get_mut(i).ok_or_else(none)?;
+        d.csv = match path {
+            Some(p) => Some((p.to_path_buf(), csv::open_new(p)?)),
+            None => None,
+        };
+        d.csv_error = None;
+        Ok(())
+    }
+}
+
+/// The wait after `fails` failures in a row (0: the first).
+fn step(backoff: &[Duration; 3], fails: usize) -> Duration {
+    backoff[fails.min(backoff.len() - 1)]
+}
+
+/// A device's thread: open, run the session, wait, again; until the device is dropped.
+fn run(
+    found: Found,
+    open: Opener,
+    msgs: Sender<Msg>,
+    stop: Arc<AtomicBool>,
+    waits: [Duration; 3],
+) {
+    let stopped = || stop.load(Relaxed);
+    let mut fails = 0;
+    while !stopped() && msgs.send(Msg::State(LinkState::Connecting)).is_ok() {
+        // ponytail: an open in progress is not cancelled (`bt::open` may take ~30 s); the stop
+        // is seen when it returns. A cancellable opener if a disconnect must free the BMS sooner.
+        let reason = match open(&found) {
+            Err(e) => e.to_string(),
+            Ok(_) if stopped() => return,
+            Ok(link) => {
+                let link = Box::new(Stoppable { link, stop: stop.clone() });
+                let (requests, rx) = channel();
+                let (events, got) = channel();
+                if msgs.send(Msg::Opened(requests)).is_err() {
+                    return;
+                }
+                // `drive` on a thread of its own, so this one sees Ready (it resets the count).
+                thread::scope(|s| {
+                    s.spawn(move || drive(link, rx, events));
+                    for e in got {
+                        if matches!(e, DeviceEvent::Session(Event::Ready)) {
+                            fails = 0;
+                        }
+                        // Nobody listens: the device was dropped, its stop ends `drive`.
+                        let _ = msgs.send(Msg::Event(e, Instant::now(), SystemTime::now()));
+                    }
+                });
+                LOST.into()
+            }
+        };
+        let retry_at = Instant::now() + step(&waits, fails);
+        fails += 1;
+        if msgs.send(Msg::State(LinkState::Lost { reason, retry_at })).is_err() {
+            return;
+        }
+        while !stopped() && Instant::now() < retry_at {
+            thread::park_timeout(retry_at.saturating_duration_since(Instant::now()));
+        }
+    }
+}
+
+/// A device's link that reads as lost once the device is dropped, so `drive` returns within its
+/// poll instead of at the next frame or the 20-s silence.
+struct Stoppable {
+    link: Box<dyn Link>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Link for Stoppable {
+    fn send(&mut self, req: &Request) -> io::Result<()> {
+        self.link.send(req)
+    }
+
+    fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+        if self.stop.load(Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "disconnected"));
+        }
+        self.link.recv(wait)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fields::{Block, byte};
+    use crate::frame::sum8;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
+    const INFO: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-info.bin");
+    const SETTINGS: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-settings.bin");
+    const TELEMETRY: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-telemetry.bin");
+
+    fn found() -> Found {
+        Found { name: "JK-TEST".into(), id: "test-1".into(), rssi: Some(-60), random: false }
+    }
+
+    /// Balance trigger delta 11 mV: a Normal write.
+    fn write() -> Request {
+        field("balance_trigger_delta").unwrap().request(&Value::Num(0.011)).unwrap()
+    }
+
+    /// An ack: accepted.
+    fn ack() -> Vec<u8> {
+        let mut a = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, 0x01, 0x01];
+        a.resize(19, 0);
+        a.push(sum8(&a));
+        a
+    }
+
+    /// What the fake BMS does besides answering the two reads.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Bms {
+        /// Accepts every write.
+        Accepts,
+        /// The link drops at the first write, before its answer.
+        DropsOnWrite,
+        /// The link drops right after the answer to 0x96.
+        DropsAfterReady,
+    }
+
+    /// A BMS as the vectors show it: 0x97 → frame 0x03, ack; 0x96 → frames 0x01 and 0x03, ack,
+    /// then two frames 0x02. A frame comes in two notifications, as the radio cuts it.
+    struct Fake {
+        bms: Bms,
+        pending: VecDeque<Vec<u8>>,
+        lost: bool,
+        /// The codes it was sent.
+        sent: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Fake {
+        fn frames(&mut self, frames: &[&[u8; 300]]) {
+            for f in frames {
+                self.pending.extend([f[..150].to_vec(), f[150..].to_vec()]);
+            }
+        }
+    }
+
+    impl Link for Fake {
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.sent.lock().unwrap().push(req.code());
+            match (req.code(), self.bms) {
+                (0x97, _) => {
+                    self.frames(&[INFO]);
+                    self.pending.push_back(ack());
+                }
+                (0x96, _) => {
+                    self.frames(&[SETTINGS, INFO]);
+                    self.pending.push_back(ack());
+                    self.frames(&[TELEMETRY, TELEMETRY]);
+                    self.lost |= self.bms == Bms::DropsAfterReady;
+                }
+                (_, Bms::DropsOnWrite) => self.lost = true,
+                _ => self.pending.push_back(ack()),
+            }
+            Ok(())
+        }
+
+        fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            if let Some(n) = self.pending.pop_front() {
+                return Ok(Some(n));
+            }
+            if self.lost {
+                return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "link lost"));
+            }
+            thread::sleep(wait.min(Duration::from_millis(5)));
+            Ok(None)
+        }
+    }
+
+    /// The tests' opener: each open takes the next link (or error) the test gave, waiting for
+    /// it; once the rig is dropped, it fails.
+    struct Rig {
+        feed: Sender<io::Result<Fake>>,
+        opens: Arc<AtomicUsize>,
+        /// Each device thread holds a copy until it ends.
+        opener: Opener,
+    }
+
+    fn rig() -> Rig {
+        let (feed, next) = channel::<io::Result<Fake>>();
+        let next = Mutex::new(next);
+        let opens = Arc::new(AtomicUsize::new(0));
+        let n = opens.clone();
+        let opener: Opener = Arc::new(move |_: &Found| {
+            n.fetch_add(1, Relaxed);
+            let got = next.lock().unwrap().recv();
+            let got = got.unwrap_or_else(|_| Err(io::Error::other("no more links")));
+            got.map(|f| Box::new(f) as Box<dyn Link>)
+        });
+        Rig { feed, opens, opener }
+    }
+
+    impl Rig {
+        /// A hub with these waits (ms) and the 2-hour history.
+        fn hub(&self, backoff_ms: [u64; 3]) -> Hub {
+            Hub::with_timing(self.opener.clone(), backoff_ms.map(Duration::from_millis), HISTORY)
+        }
+
+        /// The next open gives a link to a `bms`; the codes it is sent.
+        fn link(&self, bms: Bms) -> Arc<Mutex<Vec<u8>>> {
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let fake = Fake { bms, pending: VecDeque::new(), lost: false, sent: sent.clone() };
+            self.feed.send(Ok(fake)).unwrap();
+            sent
+        }
+
+        /// The next open fails with `why`.
+        fn refuse(&self, why: &str) {
+            self.feed.send(Err(io::Error::other(why.to_string()))).unwrap();
+        }
+
+        /// Drops `hub` and waits for every device thread to end.
+        fn shut(self, hub: Hub) {
+            let Rig { feed, opener, .. } = self;
+            drop(hub);
+            drop(feed); // an open waiting for its link fails
+            assert!(wait(|| Arc::strong_count(&opener) == 1), "a device thread still runs");
+        }
+    }
+
+    /// Calls `done` every 2 ms until it holds, for 5 s at most; whether it held.
+    fn wait(mut done: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done() {
+            if Instant::now() > end {
+                return false;
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+        true
+    }
+
+    /// Polls `hub` until `done` holds of its first device (5 s at most); whether it did.
+    fn until(hub: &mut Hub, done: impl Fn(&Device) -> bool) -> bool {
+        wait(|| {
+            hub.poll(Instant::now());
+            done(&hub.devices[0])
+        })
+    }
+
+    fn frame(b: &[u8; 300]) -> Frame {
+        Frame::from(*b)
+    }
+
+    /// Frame `f`, come at `at`.
+    fn event(f: Frame, at: Instant) -> Msg {
+        Msg::Event(DeviceEvent::Session(Event::Frame(f)), at, SystemTime::now())
+    }
+
+    /// The demo hub, its device's messages given by the test (no thread).
+    fn fed() -> (Hub, Sender<Msg>) {
+        let mut hub = Hub::demo(found(), frame(SETTINGS), frame(TELEMETRY), frame(INFO));
+        let (tx, rx) = channel();
+        hub.devices[0].msgs = rx;
+        (hub, tx)
+    }
+
+    #[test]
+    fn connects_and_gets_ready() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        assert_eq!(hub.connect(found()), 0);
+        assert_eq!(hub.devices[0].state, LinkState::Connecting);
+        assert_eq!(hub.connect(found()), 0, "connected already: the same device");
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready && d.telemetry.is_some()));
+        let d = &hub.devices[0];
+        assert!(d.info.as_deref() == Some(INFO), "info");
+        assert!(d.settings.as_deref() == Some(SETTINGS), "settings");
+        assert!(d.telemetry.as_deref() == Some(TELEMETRY), "telemetry");
+        assert!(!d.history.is_empty());
+        assert_eq!(d.write, None, "the handshake's acks are no write's");
+        assert_eq!((hub.devices.len(), rig.opens.load(Relaxed)), (1, 1));
+        rig.shut(hub);
+    }
+
+    #[test]
+    fn send_refused_until_ready_and_while_pending() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        assert!(hub.send(0, write()).is_err(), "connecting");
+        assert!(hub.send(1, write()).is_err(), "no such device");
+        let sent = rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        assert_eq!(hub.devices[0].write, Some(WriteState::Sent { code }));
+        assert!(hub.send(0, write()).is_err(), "the first is still waiting");
+        assert!(until(&mut hub, |d| !matches!(d.write, Some(WriteState::Sent { .. }))));
+        let n = sent.lock().unwrap().iter().filter(|&&c| c == code).count();
+        assert_eq!(n, 1, "sent once");
+        rig.shut(hub);
+    }
+
+    #[test]
+    fn ack_answers_the_write() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        rig.link(Bms::Accepts);
+        // The handshake's frames: 0x03, 0x01, 0x03, 0x02, 0x02.
+        assert!(until(&mut hub, |d| d.frames_seen == 5));
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        let status = AckStatus::Accepted;
+        let answered = Some(WriteState::Answered { code, status, certain: true });
+        assert!(until(&mut hub, |d| d.write == answered));
+        // The read-back's four frames, its own ack among them: still the write's answer.
+        assert!(until(&mut hub, |d| d.frames_seen == 9));
+        assert_eq!(hub.devices[0].write, answered);
+        rig.shut(hub);
+    }
+
+    #[test]
+    fn lost_link_marks_write_lost_and_retries() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        let first = rig.link(Bms::DropsOnWrite);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        assert!(until(&mut hub, |d| d.write == Some(WriteState::Lost { code })));
+        assert!(matches!(hub.devices[0].state, LinkState::Lost { .. } | LinkState::Connecting));
+        assert!(hub.send(0, write()).is_err(), "not connected");
+        // The thread opens again after the wait; the new link is sent the handshake only.
+        let second = rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        assert_eq!(rig.opens.load(Relaxed), 2);
+        assert_eq!(*first.lock().unwrap(), [0x97, 0x96, code]);
+        assert_eq!(*second.lock().unwrap(), [0x97, 0x96]);
+        // Connected again, the write's result is still unknown.
+        assert_eq!(hub.devices[0].write, Some(WriteState::Lost { code }));
+        rig.shut(hub);
+    }
+
+    /// Waits of 10 ms, 30 ms, then 60 s: two failed opens, a session that got Ready (the count
+    /// starts again), two more failed opens. Only the fourth failure in a row waits 60 s, and
+    /// that wait ends at once on disconnect.
+    #[test]
+    fn back_off_grows_and_ready_resets_it() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 30, 60_000]);
+        rig.refuse("refused 1");
+        rig.refuse("refused 2");
+        rig.link(Bms::DropsAfterReady);
+        rig.refuse("refused 3");
+        rig.refuse("refused 4");
+        hub.connect(found());
+        let last = |d: &Device| {
+            matches!(&d.state, LinkState::Lost { reason, .. } if reason == "refused 4")
+        };
+        assert!(until(&mut hub, last));
+        let LinkState::Lost { retry_at, .. } = hub.devices[0].state else { unreachable!() };
+        assert!(retry_at > Instant::now() + Duration::from_secs(50));
+        assert_eq!(rig.opens.load(Relaxed), 5);
+        assert!(hub.devices[0].settings.is_some(), "the session ran");
+        hub.disconnect(0);
+        assert!(hub.devices.is_empty());
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the 60-s wait goes on");
+        rig.shut(hub);
+    }
+
+    #[test]
+    fn waits_are_3_10_then_30_s_and_history_2_h() {
+        let waits = [0, 1, 2, 3, 10].map(|n| step(&BACKOFF, n).as_secs());
+        assert_eq!(waits, [3, 10, 30, 30, 30]);
+        assert_eq!(HISTORY, Duration::from_secs(2 * 3600));
+    }
+
+    #[test]
+    fn disconnect_stops_the_thread() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        let sent = rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        hub.disconnect(0);
+        assert!(hub.devices.is_empty());
+        // Well before the session's 20-s silence: the link is closed (the fake dropped) and the
+        // thread has ended (it held the opener).
+        assert!(wait(|| Arc::strong_count(&sent) == 1), "the link is still open");
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the thread still runs");
+        assert_eq!(rig.opens.load(Relaxed), 1, "no reconnect");
+        rig.shut(hub);
+    }
+
+    /// Review Focus 5: a frame a minute for 3 hours keeps the last 2 hours, never more.
+    #[test]
+    fn history_is_bounded_to_two_hours() {
+        let (mut hub, tx) = fed();
+        let t0 = Instant::now();
+        let min = |k: u64| t0 + Duration::from_secs(60 * k);
+        let mut most = 0;
+        for k in 0..=180 {
+            tx.send(event(frame(TELEMETRY), min(k))).unwrap();
+            assert!(hub.poll(min(k)));
+            most = most.max(hub.devices[0].history.len());
+        }
+        let h = &hub.devices[0].history;
+        assert_eq!((h.len(), most), (121, 121), "minutes 60 to 180");
+        assert_eq!(h[0].t, min(60));
+        // No frame for two hours: the window moves on all the same.
+        assert!(hub.poll(min(300)));
+        assert_eq!(hub.devices[0].history.len(), 1);
+        // A sample's time is its frame's, not the poll's (a minimized window polls late).
+        tx.send(event(frame(TELEMETRY), min(301))).unwrap();
+        hub.poll(min(302));
+        let h = &hub.devices[0].history;
+        assert_eq!((h.len(), h[0].t), (1, min(301)));
+    }
+
+    #[test]
+    fn sample_holds_the_readings_and_nan_for_no_sensor() {
+        for k in HISTORY_KEYS {
+            assert!(field(k).is_some_and(|f| f.block == Block::Telemetry), "{k}");
+        }
+        let mut t = *TELEMETRY;
+        let f = field("temperature_2").unwrap();
+        let b = byte(f.block, f.addr);
+        t[b..b + 2].copy_from_slice(&(-2000i16).to_le_bytes());
+        let v = sample(&t, Instant::now()).v;
+        let want = [53.229, 0.0, 0.0, 98.0, 0.002, 21.4, 20.0];
+        for (i, w) in want.iter().enumerate() {
+            assert!((v[i] - w).abs() < 1e-4, "{}: {} != {w}", HISTORY_KEYS[i], v[i]);
+        }
+        assert!(v[7].is_nan(), "no sensor: {}", v[7]);
+    }
+
+    #[test]
+    fn frames_by_type_others_ignored() {
+        let (mut hub, tx) = fed();
+        let mut odd = *TELEMETRY;
+        odd[4] = 5;
+        tx.send(event(Frame::from(odd), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        assert_eq!((d.frames_seen, d.history.len()), (3, 0));
+        assert!(d.telemetry.as_deref() == Some(TELEMETRY));
+    }
+
+    #[test]
+    fn records_csv_rows() {
+        let dir = std::env::temp_dir().join(format!("jkble-hub-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture.csv");
+        let (mut hub, tx) = fed();
+        hub.record(0, Some(&path)).unwrap();
+        assert_eq!(hub.devices[0].recording(), Some(path.as_path()));
+        for _ in 0..2 {
+            tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+        }
+        hub.poll(Instant::now());
+        hub.record(0, None).unwrap();
+        assert_eq!(hub.devices[0].recording(), None);
+        tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        let text = std::fs::read_to_string(&path).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "the header and the two rows while recording");
+        assert_eq!(lines[0], csv::header());
+        let values = |r: &str| r.split_once(',').unwrap().1.to_string();
+        let want = values(&csv::row(0.0, TELEMETRY));
+        assert!(lines[1..].iter().all(|r| values(r) == want));
+        // An earlier capture is never overwritten.
+        let e = hub.record(0, Some(&path)).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(hub.devices[0].recording(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Only an answer with the write's code answers it (not the session's own 0x96, e.g. the
+    /// previous write's read-back), once; an answer that may be another's says so.
+    #[test]
+    fn only_the_writes_own_answer_counts() {
+        let (mut hub, tx) = fed();
+        let give = |e: Event| {
+            let m = Msg::Event(DeviceEvent::Session(e), Instant::now(), SystemTime::now());
+            tx.send(m).unwrap()
+        };
+        let (code, ok, refused) = (write().code(), AckStatus::Accepted, AckStatus::OutOfRange);
+        hub.send(0, write()).unwrap();
+        give(Event::Ack { code: 0x96, status: ok, certain: true });
+        give(Event::NoAnswer { code: 0x96 });
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].write, Some(WriteState::Sent { code }));
+        give(Event::Ack { code, status: refused, certain: false });
+        hub.poll(Instant::now());
+        let answered = WriteState::Answered { code, status: refused, certain: false };
+        assert_eq!(hub.devices[0].write, Some(answered));
+        hub.send(0, write()).unwrap();
+        give(Event::NoAnswer { code });
+        give(Event::Ack { code, status: ok, certain: true }); // nothing waits for it now
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].write, Some(WriteState::NoAnswer { code }));
+    }
+
+    #[test]
+    fn demo_is_ready_and_notes_sends() {
+        let mut hub = Hub::demo(found(), frame(SETTINGS), frame(TELEMETRY), frame(INFO));
+        let d = &hub.devices[0];
+        assert_eq!(d.state, LinkState::Ready);
+        assert!(d.settings.as_deref() == Some(SETTINGS) && d.info.as_deref() == Some(INFO));
+        hub.send(0, write()).unwrap();
+        assert_eq!(hub.devices[0].last_sent, Some(write()));
+        assert_eq!(hub.devices[0].write, Some(WriteState::Sent { code: write().code() }));
+        assert!(!hub.poll(Instant::now()), "nothing answers");
+    }
+}

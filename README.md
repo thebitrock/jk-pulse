@@ -3,11 +3,9 @@
 A desktop Bluetooth client for JK-BMS batteries (JK-PB family, the JK02 protocol) on Linux,
 Windows and macOS. A command line now, a window later.
 
-> **Pre-release; verified only as listed below.** It can change a battery's settings. Start with
+> **Pre-release, not verified on a device yet.** It can change a battery's settings. Start with
 > the read-only commands (`scan`, `info`, `watch`, `get`) and keep `set` and `cmd` for a battery
 > you can afford to experiment with. No warranty (MIT license).
-
-Verified on a device: nothing yet (not verified on a device yet).
 
 ## Usage
 
@@ -44,6 +42,8 @@ what they would do and send nothing.
   Bluetooth). The id `scan` shows is a CoreBluetooth UUID, not an address. The binary is not signed
   or notarized: allow it once with `xattr -d com.apple.quarantine jkble`.
 - **Windows:** nothing to note yet. The binary is not signed, so SmartScreen warns.
+
+The Windows and macOS builds are made by CI and have not been run against a BMS yet.
 
 ## Download
 

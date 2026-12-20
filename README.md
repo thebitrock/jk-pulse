@@ -34,7 +34,9 @@ jkble cmd NAME KEY [VALUE] --service NAME
   device or several ends any of them at once. A write is never sent before the link is up, so a
   retry cannot repeat one.
 - The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
-  back is the one written.
+  back is the one written; for `cmd`: the BMS accepted it, and that answer is sure to be the
+  command's (an acknowledgement carries no code, so after a request that got no answer in time
+  the next one may be that request's: `cmd` then says so).
 
 Guards on writes: a field marked Careful (and any write that carries a warning) needs
 `--confirm KEY`, repeating the field's key; a Service field and every command need

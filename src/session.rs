@@ -10,8 +10,10 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
     Frame(Frame),
-    /// The BMS answered the request in flight (the ack carries no code: it is that request's).
-    Ack { code: u8, status: AckStatus },
+    /// The BMS answered the request in flight (the ack carries no code: it is taken as that
+    /// request's). `certain` is false when an ack of an earlier request (one that got no answer,
+    /// or one sent twice) may still have been on its way: this may be that request's ack.
+    Ack { code: u8, status: AckStatus, certain: bool },
     /// The handshake is done: settings were read, user requests may go.
     Ready,
     /// A request got no ack in time (a toggle is never sent again).
@@ -39,10 +41,22 @@ fn is_read(code: u8) -> bool {
     code == 0x97 || code == 0x96
 }
 
+/// The frame type a read is answered with, before its ack (bluetooth-jk02.md 2: 0x97 → 0x03,
+/// 0x96 → 0x01 then 0x03).
+fn answer_of(code: u8) -> Option<u8> {
+    match code {
+        0x97 => Some(0x03),
+        0x96 => Some(0x01),
+        _ => None,
+    }
+}
+
 struct Sent {
     req: Request,
     at: Instant,
     resent: bool,
+    /// For a read: its answer frame has come, so the next ack is its own.
+    answered: bool,
 }
 
 pub struct Session {
@@ -54,6 +68,11 @@ pub struct Session {
     /// The start until Ready, then the last frame (or the moment of Ready if none came since).
     last_rx: Instant,
     silent: bool,
+    /// Acks that may still come for requests no longer in flight: one per request that got no
+    /// answer, one per resend. While any may, an ack is not sure to be its request's.
+    owed: u8,
+    /// No write or command goes before this: a late ack then finds nothing in flight.
+    hold: Instant,
 }
 
 impl Session {
@@ -65,6 +84,8 @@ impl Session {
             ready: false,
             last_rx: now,
             silent: false,
+            owed: 0,
+            hold: now,
         }
     }
 
@@ -73,6 +94,9 @@ impl Session {
         let mut out = Vec::new();
         match rx {
             Rx::Frame(f) => {
+                if let Some(s) = &mut self.cur {
+                    s.answered |= answer_of(s.req.code()) == Some(f[4]);
+                }
                 // Frames during the handshake do not count: Ready is what is waited for.
                 if self.ready {
                     self.last_rx = now;
@@ -80,23 +104,45 @@ impl Session {
                 }
                 out.push(Action::Emit(Event::Frame(f)));
             }
-            // The ack carries no code: it belongs to the request in flight. With none in flight
-            // it is a late one (its request already gave up) and means nothing.
-            Rx::Ack(status) => {
-                if let Some(s) = self.cur.take() {
+            // The ack carries no code: it is taken as the request in flight's. With none in
+            // flight, or before a read's answer frame, it is a late one of an earlier request
+            // and means nothing.
+            // ponytail: a firmware that acks a read before its frame would never be Ready (a
+            // reconnect, not a wrong write); a late ack between a read's frame and its own ack
+            // still completes the read (the hold below then catches the read's own ack).
+            Rx::Ack(status) => match self.cur.take() {
+                Some(s) if answer_of(s.req.code()).is_some() && !s.answered => {
+                    self.cur = Some(s);
+                    self.owed = self.owed.saturating_sub(1);
+                }
+                None => self.owed = self.owed.saturating_sub(1),
+                Some(s) => {
                     let code = s.req.code();
-                    out.push(Action::Emit(Event::Ack { code, status }));
+                    let certain = self.owed == 0;
+                    out.push(Action::Emit(Event::Ack { code, status, certain }));
+                    if is_read(code) {
+                        if !certain {
+                            self.hold = now + ACK_TIMEOUT;
+                        }
+                        // The BMS answers in order: its frame came after every earlier
+                        // request's answer, so only a second copy of this read is still owed.
+                        // ponytail: assumed, not seen; the hold covers a BMS that does not.
+                        if !s.resent {
+                            self.owed = 0;
+                        }
+                    }
                     if code == 0x96 && !self.ready {
                         self.ready = true;
                         self.last_rx = now;
                         self.silent = false;
                         out.push(Action::Emit(Event::Ready));
                     }
-                    if status == AckStatus::Accepted && !is_read(code) {
+                    // Read back an accepted write, and one whose answer may be another's.
+                    if (status == AckStatus::Accepted || !certain) && !is_read(code) {
                         self.reread();
                     }
                 }
-            }
+            },
         }
         self.pump(now, &mut out);
         out
@@ -107,14 +153,16 @@ impl Session {
         let mut out = Vec::new();
         if let Some(s) = self.cur.take_if(|s| now.saturating_duration_since(s.at) >= ACK_TIMEOUT) {
             let code = s.req.code();
+            // Either way one more ack may come: the first copy's, or this one's, late.
+            self.owed = self.owed.saturating_add(1);
             if is_read(code) && !s.resent {
                 out.push(Action::Send(s.req));
-                self.cur = Some(Sent { req: s.req, at: now, resent: true });
+                self.cur = Some(Sent { resent: true, at: now, ..s });
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
                 if !is_read(code) {
                     // What the BMS did with it is unknown: read it back before anything else
-                    // goes (a late ack of this request then completes the harmless 0x96).
+                    // goes (a late ack of this request comes before the 0x96's frame).
                     let r = read_settings();
                     self.queue.retain(|q| *q != r);
                     self.queue.push_front(r);
@@ -157,11 +205,11 @@ impl Session {
             return;
         }
         let Some(&req) = self.queue.front() else { return };
-        if !self.ready && !is_read(req.code()) {
+        if !is_read(req.code()) && (!self.ready || now < self.hold) {
             return;
         }
         self.queue.pop_front();
-        self.cur = Some(Sent { req, at: now, resent: false });
+        self.cur = Some(Sent { req, at: now, resent: false, answered: false });
         out.push(Action::Send(req));
     }
 }
@@ -192,17 +240,137 @@ mod tests {
         build(0x6B, 4, &[1, 0, 0, 0]).unwrap()
     }
 
-    /// Runs the handshake: 0x97 at 300 ms, its ack at 310, 0x96 sent then, its ack at 400 (Ready).
+    /// Runs the handshake: 0x97 at 300 ms, frame 0x03 and the ack at 310, 0x96 sent then, frame
+    /// 0x01 and its ack at 400 (Ready). A read's frame comes before its ack (bluetooth-jk02.md 2).
     fn ready_session(t0: Instant) -> Session {
         let mut s = Session::new(t0);
         assert_eq!(s.tick(ms(t0, 300)), vec![Action::Send(read_info())]);
+        s.on_rx(frame(0x03), ms(t0, 310));
         assert_eq!(
             s.on_rx(ack(AckStatus::Accepted), ms(t0, 310)).last(),
             Some(&Action::Send(read_settings()))
         );
+        s.on_rx(frame(0x01), ms(t0, 400));
         s.on_rx(ack(AckStatus::Accepted), ms(t0, 400));
         assert!(s.ready());
         s
+    }
+
+    /// Whether `a` sends `r`.
+    fn sends(a: &[Action], r: Request) -> bool {
+        a.contains(&Action::Send(r))
+    }
+
+    /// What the session tells of an ack.
+    fn acked(code: u8, status: AckStatus, certain: bool) -> Action {
+        Action::Emit(Event::Ack { code, status, certain })
+    }
+
+    const OK: AckStatus = AckStatus::Accepted;
+
+    /// Reviewer's trace 1: 0x97 is resent and both copies are answered. The second ack comes
+    /// while 0x96 is in flight, before its frame 0x01: it is not the 0x96's, so no early Ready,
+    /// and the user's request goes only after the 0x96's own ack.
+    #[test]
+    fn duplicate_handshake_ack_is_not_the_0x96s() {
+        let t0 = Instant::now();
+        let mut s = Session::new(t0);
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 300)), vec![Action::Send(read_info())]);
+        assert_eq!(s.tick(ms(t0, 3300)), vec![Action::Send(read_info())]);
+        s.on_rx(frame(0x03), ms(t0, 4000));
+        // Either copy's: the second one's ack may still come.
+        let a = s.on_rx(ack(OK), ms(t0, 4010));
+        assert_eq!(a, vec![acked(0x97, OK, false), Action::Send(read_settings())]);
+        // The second copy's answer.
+        s.on_rx(frame(0x03), ms(t0, 4100));
+        assert_eq!(s.on_rx(ack(AckStatus::Accepted), ms(t0, 4110)), vec![]);
+        assert!(!s.ready());
+        assert_eq!(s.in_flight(), Some(0x96));
+        // The 0x96's own answer.
+        s.on_rx(frame(0x01), ms(t0, 4170));
+        s.on_rx(frame(0x03), ms(t0, 4270));
+        let a = s.on_rx(ack(OK), ms(t0, 4280));
+        assert_eq!(a, vec![acked(0x96, OK, true), Action::Emit(Event::Ready)]);
+        // The 0x6B goes once ACK_TIMEOUT has passed after the 0x97's ack, and its ack is its own.
+        let mut sent_at = None;
+        for n in (4300..=8000).step_by(100) {
+            if sends(&s.tick(ms(t0, n)), write_0x6b()) {
+                sent_at = sent_at.or(Some(n));
+            }
+        }
+        assert_eq!(sent_at, Some(7100));
+        let a = s.on_rx(ack(OK), ms(t0, 8100));
+        assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
+    }
+
+    /// Reviewer's trace 2: a write gets no answer; its late ack comes while the read-back is in
+    /// flight, before its frame 0x01: it is not the 0x96's.
+    #[test]
+    fn late_write_ack_is_not_the_read_backs() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        let write_0x6c = build(0x6C, 4, &[1, 0, 0, 0]).unwrap();
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(write_0x6b())]);
+        s.queue(write_0x6c);
+        let no_answer = Action::Emit(Event::NoAnswer { code: 0x6B });
+        assert_eq!(s.tick(ms(t0, 3500)), vec![no_answer, Action::Send(read_settings())]);
+        assert_eq!(s.on_rx(ack(AckStatus::Accepted), ms(t0, 3550)), vec![]);
+        assert_eq!(s.in_flight(), Some(0x96));
+        // The read-back's own answer; the late ack was seen, so the 0x6C need not wait.
+        s.on_rx(frame(0x01), ms(t0, 3600));
+        let a = s.on_rx(ack(OK), ms(t0, 3700));
+        assert_eq!(a, vec![acked(0x96, OK, true), Action::Send(write_0x6c)]);
+    }
+
+    /// A read sent twice, answered once so far: the other copy's ack may still come. The next
+    /// write waits ACK_TIMEOUT so that ack finds nothing in flight. If it came, the write's ack
+    /// is its own; if not, the write's ack may be that one, and says so. An answer that may be
+    /// another's decides nothing, so even a refusal is then read back.
+    #[test]
+    fn write_after_a_resent_read_waits() {
+        let refused = AckStatus::OutOfRange;
+        for (second_answered, st) in [(true, OK), (false, OK), (false, refused)] {
+            let t0 = Instant::now();
+            let mut s = ready_session(t0);
+            s.queue(read_settings());
+            assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(read_settings())]);
+            assert_eq!(s.tick(ms(t0, 3500)), vec![Action::Send(read_settings())]);
+            s.queue(write_0x6b());
+            s.on_rx(frame(0x01), ms(t0, 3600));
+            let a = s.on_rx(ack(OK), ms(t0, 3700));
+            assert_eq!(a, vec![acked(0x96, OK, false)]);
+            if second_answered {
+                s.on_rx(frame(0x01), ms(t0, 3800));
+                assert_eq!(s.on_rx(ack(OK), ms(t0, 3900)), vec![]);
+            }
+            assert!(!sends(&s.tick(ms(t0, 6699)), write_0x6b()));
+            assert_eq!(s.tick(ms(t0, 6700)), vec![Action::Send(write_0x6b())]);
+            let a = s.on_rx(ack(st), ms(t0, 6800));
+            assert_eq!(a, vec![acked(0x6B, st, second_answered), Action::Send(read_settings())]);
+        }
+    }
+
+    /// 0x97 gets no answer: 0x96 still goes (R14), and its completion may be a late 0x97 ack's,
+    /// so the user's command waits; an ack in the hold is a stray; the command's ack is its own.
+    #[test]
+    fn command_after_an_unanswered_0x97() {
+        let t0 = Instant::now();
+        let mut s = Session::new(t0);
+        s.queue(write_0x6b());
+        s.tick(ms(t0, 300));
+        s.tick(ms(t0, 3300));
+        let no_answer = Action::Emit(Event::NoAnswer { code: 0x97 });
+        assert_eq!(s.tick(ms(t0, 6300)), vec![no_answer, Action::Send(read_settings())]);
+        s.on_rx(frame(0x01), ms(t0, 6400));
+        let a = s.on_rx(ack(OK), ms(t0, 6500));
+        assert_eq!(a, vec![acked(0x96, OK, false), Action::Emit(Event::Ready)]);
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 7000)), vec![]);
+        assert!(!sends(&s.tick(ms(t0, 9499)), write_0x6b()));
+        assert_eq!(s.tick(ms(t0, 9500)), vec![Action::Send(write_0x6b())]);
+        let a = s.on_rx(ack(OK), ms(t0, 9600));
+        assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
     }
 
     #[test]
@@ -229,14 +397,8 @@ mod tests {
         assert_eq!(s.in_flight(), Some(0x97));
         assert_eq!(s.tick(ms(t0, 500)), vec![]);
         // The ack is.
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 520));
-        assert_eq!(
-            a,
-            vec![
-                Action::Emit(Event::Ack { code: 0x97, status: AckStatus::Accepted }),
-                Action::Send(read_settings()),
-            ]
-        );
+        let a = s.on_rx(ack(OK), ms(t0, 520));
+        assert_eq!(a, vec![acked(0x97, OK, true), Action::Send(read_settings())]);
         assert_eq!(s.in_flight(), Some(0x96));
     }
 
@@ -245,16 +407,12 @@ mod tests {
         let t0 = Instant::now();
         let mut s = Session::new(t0);
         s.tick(ms(t0, 300));
-        s.on_rx(ack(AckStatus::Accepted), ms(t0, 310));
+        s.on_rx(frame(0x03), ms(t0, 305));
+        s.on_rx(ack(OK), ms(t0, 310));
         assert!(!s.ready());
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 400));
-        assert_eq!(
-            a,
-            vec![
-                Action::Emit(Event::Ack { code: 0x96, status: AckStatus::Accepted }),
-                Action::Emit(Event::Ready),
-            ]
-        );
+        s.on_rx(frame(0x01), ms(t0, 390));
+        let a = s.on_rx(ack(OK), ms(t0, 400));
+        assert_eq!(a, vec![acked(0x96, OK, true), Action::Emit(Event::Ready)]);
         assert!(s.ready());
         assert_eq!(s.in_flight(), None);
     }
@@ -265,18 +423,14 @@ mod tests {
         let mut s = Session::new(t0);
         s.queue(write_0x6b());
         assert_eq!(s.tick(ms(t0, 300)), vec![Action::Send(read_info())]);
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 310));
+        s.on_rx(frame(0x03), ms(t0, 305));
+        let a = s.on_rx(ack(OK), ms(t0, 310));
         assert_eq!(a.last(), Some(&Action::Send(read_settings())), "{a:?}");
         // Only the 0x96 ack opens the gate, and the write goes right behind Ready.
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 400));
-        assert_eq!(
-            a,
-            vec![
-                Action::Emit(Event::Ack { code: 0x96, status: AckStatus::Accepted }),
-                Action::Emit(Event::Ready),
-                Action::Send(write_0x6b()),
-            ]
-        );
+        s.on_rx(frame(0x01), ms(t0, 390));
+        let a = s.on_rx(ack(OK), ms(t0, 400));
+        let ready = Action::Emit(Event::Ready);
+        assert_eq!(a, vec![acked(0x96, OK, true), ready, Action::Send(write_0x6b())]);
         assert_eq!(s.in_flight(), Some(0x6B));
     }
 
@@ -334,18 +488,15 @@ mod tests {
             s.tick(ms(t0, 3500)),
             vec![Action::Emit(Event::NoAnswer { code: 0x6B }), Action::Send(read_settings())]
         );
-        // Its ack (accepted) queues no second read-back; then 0x6C goes.
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 3600));
-        assert_eq!(
-            a,
-            vec![
-                Action::Emit(Event::Ack { code: 0x96, status: AckStatus::Accepted }),
-                Action::Send(write_0x6c),
-            ]
-        );
-        // 0x6C acked: its read-back is the last thing queued.
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 3700));
-        assert_eq!(a.last(), Some(&Action::Send(read_settings())), "{a:?}");
+        // Its ack queues no second read-back. The 0x6B's ack may still come (it was not seen
+        // before the read-back's frame), so the 0x6C waits ACK_TIMEOUT for it.
+        s.on_rx(frame(0x01), ms(t0, 3550));
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 3600)), vec![acked(0x96, OK, false)]);
+        assert_eq!(s.tick(ms(t0, 6599)), vec![]);
+        assert_eq!(s.tick(ms(t0, 6600)), vec![Action::Send(write_0x6c)]);
+        // 0x6C acked, its own ack: its read-back is the last thing queued.
+        let a = s.on_rx(ack(OK), ms(t0, 6700));
+        assert_eq!(a, vec![acked(0x6C, OK, true), Action::Send(read_settings())]);
     }
 
     #[test]
@@ -354,17 +505,11 @@ mod tests {
         let mut s = ready_session(t0);
         s.queue(write_0x6b());
         s.tick(ms(t0, 500));
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 600));
-        assert_eq!(
-            a,
-            vec![
-                Action::Emit(Event::Ack { code: 0x6B, status: AckStatus::Accepted }),
-                Action::Send(read_settings()),
-            ]
-        );
+        let a = s.on_rx(ack(OK), ms(t0, 600));
+        assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
         // The re-read's own ack queues nothing more.
-        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 700));
-        assert_eq!(a, vec![Action::Emit(Event::Ack { code: 0x96, status: AckStatus::Accepted })]);
+        s.on_rx(frame(0x01), ms(t0, 650));
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 700)), vec![acked(0x96, OK, true)]);
         assert_eq!(s.tick(ms(t0, 800)), vec![]);
     }
 
@@ -375,7 +520,7 @@ mod tests {
         s.queue(write_0x6b());
         s.tick(ms(t0, 500));
         let a = s.on_rx(ack(AckStatus::OutOfRange), ms(t0, 600));
-        assert_eq!(a, vec![Action::Emit(Event::Ack { code: 0x6B, status: AckStatus::OutOfRange })]);
+        assert_eq!(a, vec![acked(0x6B, AckStatus::OutOfRange, true)]);
         assert_eq!(s.in_flight(), None);
         assert_eq!(s.tick(ms(t0, 700)), vec![]);
     }

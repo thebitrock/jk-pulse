@@ -37,7 +37,9 @@ info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak si
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
 several ends any of them at once.
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
-written. Passcodes stay masked except in `info --show-passcodes`.";
+written; for `cmd`: the BMS accepted, and that answer is sure to be the command's (an answer
+may belong to an earlier request that got none in time). Passcodes stay masked except in
+`info --show-passcodes`.";
 
 /// How long `scan` listens (a bench BMS at -85 dBm was missed in 5 s, found in 10).
 const SCAN_SECS: u64 = 12;
@@ -323,17 +325,21 @@ impl Dev {
 
     /// Sends `req` and prints the BMS's answer; for a write (`f`, `v`), also the value read back
     /// from the next frame of `f`'s block. `Ok` only when the BMS accepted the request and, for
-    /// a write, `v` was read back.
+    /// a write, `v` was read back; for a command, only when that answer is sure to be its own.
     fn send(&mut self, req: Request, write: Option<(&Field, &Value)>) -> Result<(), String> {
         let code = req.code();
         self.tx.send(req).map_err(|_| "link lost before the request was sent")?;
         let until = Instant::now() + ANSWER_WAIT;
-        let answer = loop {
+        let (answer, certain) = loop {
             match self.before(until) {
-                Some(DeviceEvent::Session(Event::Ack { code: c, status })) if c == code => {
-                    break Some(status);
+                Some(DeviceEvent::Session(Event::Ack { code: c, status, certain }))
+                    if c == code =>
+                {
+                    break (Some(status), certain);
                 }
-                Some(DeviceEvent::Session(Event::NoAnswer { code: c })) if c == code => break None,
+                Some(DeviceEvent::Session(Event::NoAnswer { code: c })) if c == code => {
+                    break (None, true);
+                }
                 Some(DeviceEvent::Lost { .. }) => return Err(format!("link lost; {UNKNOWN}")),
                 None => return Err(format!("no answer in time; {UNKNOWN}")),
                 Some(_) => {}
@@ -346,12 +352,23 @@ impl Dev {
             Some(AckStatus::Other(a, b)) => format!("unknown answer {a:02X} {b:02X}"),
             None => "no answer".into(),
         };
-        println!("BMS: {said}");
+        // An ack carries no code: after a request that got no answer or went twice, the ack
+        // taken as this one's may be that request's.
+        let maybe = if certain { "" } else { " (this answer may belong to an earlier request)" };
+        println!("BMS: {said}{maybe}");
         let accepted = answer == Some(AckStatus::Accepted);
         let Some((f, v)) = write else {
-            return if accepted { Ok(()) } else { Err(format!("the BMS answered: {said}")) };
+            return match (accepted, certain) {
+                (true, true) => Ok(()),
+                (false, true) => Err(format!("the BMS answered: {said}")),
+                (_, false) => Err(format!(
+                    "whether the BMS ran it is unknown: the answer may belong to an earlier \
+                     request; check the BMS"
+                )),
+            };
         };
-        if answer.is_some() && !accepted {
+        // An answer that may be another request's decides nothing: the read-back does.
+        if answer.is_some() && !accepted && certain {
             return Err(format!("not written: the BMS answered: {said}"));
         }
         // Only a frame that came after the answer counts: the session asks for one (0x96) after
@@ -372,13 +389,13 @@ impl Dev {
         let same = f.read(&back) == *v;
         let how = if same { "as written" } else { "NOT as written" };
         println!("read back: {} ({how})", f.show(&back, false));
+        let back = "the value read back is";
         match (accepted, same) {
             (true, true) => Ok(()),
-            (true, false) => Err("accepted, but the value read back is not the one written"),
-            (false, true) => Err("no answer, though the value read back is the one written"),
-            (false, false) => Err("no answer, and the value read back is not the one written"),
+            (true, false) => Err(format!("{said}, but {back} not the one written")),
+            (false, true) => Err(format!("{said}, though {back} the one written")),
+            (false, false) => Err(format!("{said}, and {back} not the one written")),
         }
-        .map_err(String::from)
     }
 }
 
@@ -826,19 +843,29 @@ mod tests {
     }
 
     fn ack(code: u8, status: AckStatus) -> DeviceEvent {
-        DeviceEvent::Session(Event::Ack { code, status })
+        DeviceEvent::Session(Event::Ack { code, status, certain: true })
     }
 
-    /// Writes balance_trigger_delta = 0.010 V to a device whose events are `events`.
-    fn write_010(events: Vec<DeviceEvent>) -> Result<(), String> {
+    /// An ack the session cannot tie to its request for sure (`Event::Ack::certain`).
+    fn maybe_ack(code: u8, status: AckStatus) -> DeviceEvent {
+        DeviceEvent::Session(Event::Ack { code, status, certain: false })
+    }
+
+    /// A device whose events are `events`, then a lost link (never a wait), and what was sent.
+    fn device(events: Vec<DeviceEvent>) -> (Dev, Receiver<Request>) {
         let (tx, req_rx) = channel();
         let (ev_tx, rx) = channel();
         for e in events {
             ev_tx.send(e).unwrap();
         }
-        drop(ev_tx); // past the events, the driver is gone (a lost link), never a wait
+        drop(ev_tx);
         let frames = Default::default();
-        let mut d = Dev { found: dev("JK-01", "id-1"), tx, rx, frames, ready: true };
+        (Dev { found: dev("JK-01", "id-1"), tx, rx, frames, ready: true }, req_rx)
+    }
+
+    /// Writes balance_trigger_delta = 0.010 V to a device whose events are `events`.
+    fn write_010(events: Vec<DeviceEvent>) -> Result<(), String> {
+        let (mut d, req_rx) = device(events);
         let f = field("balance_trigger_delta").unwrap();
         let v = f.parse("0,010 V").unwrap();
         let req = f.request(&v).unwrap();
@@ -868,5 +895,31 @@ mod tests {
         // Accepted, then lost before the read-back.
         let lost = DeviceEvent::Lost { in_flight: Some(0x96) };
         assert!(write_010(vec![ack(0x06, ok), lost]).is_err());
+        // An answer that may be another request's: the read-back decides.
+        assert_eq!(write_010(vec![maybe_ack(0x06, ok), settings(10)]), Ok(()));
+        assert!(write_010(vec![maybe_ack(0x06, ok), settings(5)]).is_err());
+        let e = write_010(vec![maybe_ack(0x06, AckStatus::OutOfRange), settings(5)]).unwrap_err();
+        assert!(e.starts_with("out of range, and the value read back"), "{e}");
+    }
+
+    /// `restart` sent to a device whose events are `events`.
+    fn restart(events: Vec<DeviceEvent>) -> Result<(), String> {
+        let (mut d, req_rx) = device(events);
+        let c = COMMANDS.iter().find(|c| c.key == "restart").unwrap();
+        let req = command_request(c, None).unwrap();
+        let r = d.send(req, None);
+        assert_eq!(req_rx.try_recv(), Ok(req), "the command was sent once");
+        r
+    }
+
+    #[test]
+    fn command_ok_only_when_its_own_answer_accepts_it() {
+        assert_eq!(restart(vec![ack(0x66, AckStatus::Accepted)]), Ok(()));
+        assert!(restart(vec![ack(0x66, AckStatus::Unsupported)]).is_err());
+        // An ack that may be an earlier request's: never "accepted", whatever it says.
+        for st in [AckStatus::Accepted, AckStatus::OutOfRange] {
+            let e = restart(vec![maybe_ack(0x66, st)]).unwrap_err();
+            assert!(e.contains("may belong to an earlier request"), "{e}");
+        }
     }
 }

@@ -172,12 +172,12 @@ mod tests {
     fn lost_link_reports_in_flight_write() {
         // Balance trigger delta 10 mV: a user write, queued before the link is up.
         let write = build(0x06, 4, &10u32.to_le_bytes()).unwrap();
-        let script = vec![vec![ack()], vec![ack()], vec![]];
+        let script = vec![vec![frame(0x03), ack()], vec![frame(0x01), frame(0x03), ack()], vec![]];
         let (sent, events) = run(script, &[write]);
         let want = [read_info(), read_settings(), write].map(|r| r.bytes().to_vec());
         assert_eq!(sent, want);
         // The write got no ack before the link died: its result is unknown, never "accepted".
-        assert_eq!(short(&events), ["A97", "A96", "R", "L06"]);
+        assert_eq!(short(&events), ["F03", "A97", "F01", "F03", "A96", "R", "L06"]);
     }
 
     #[test]

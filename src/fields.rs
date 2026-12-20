@@ -125,15 +125,100 @@ pub struct Write {
     pub guard: Guard,
     /// What the BMS accepts, in shown units: outside it the client warns.
     pub range: Option<(f64, f64)>,
-    /// Place in the rule chain: 0 power-off … 7 OVP (`CHAIN`).
+    /// Place in the rule chain: 0 power-off … 7 OVP (`RULES`).
     pub chain: Option<u8>,
     /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
-/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true.
-const CHAIN: [&str; 8] =
-    ["power-off", "UVP", "SOC0%", "UVP recovery", "OVP recovery", "SOC100%", "RCV", "OVP"];
+/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true. The links of
+/// that chain, in order: link `i` joins the fields at chain places `i` and `i + 1`.
+const RULES: [&str; 7] = [
+    "power-off < UVP",
+    "UVP < SOC0%",
+    "SOC0% < UVP recovery",
+    "UVP recovery < OVP recovery",
+    "OVP recovery < SOC100%",
+    "SOC100% < RCV",
+    "RCV < OVP",
+];
+
+/// Why a write may be refused or do harm (`Field::warnings`). A value, not a text: the CLI
+/// words it in English, the window in either language (`text`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Warning {
+    /// Outside the range the BMS accepts (`lo` to `hi`, in shown units).
+    OutOfRange { lo: f64, hi: f64, unit: &'static str },
+    /// Breaks a link of the rule chain; `other` is the value on the other side of the link.
+    Chain { rule: &'static str, other: f64, unit: &'static str },
+    /// The write's code is not in this BMS's list of supported codes.
+    NotListed,
+    /// A cell count above the board's own maximum (`max_cells`).
+    AboveMaxCells { max: u32 },
+    /// A wire resistance slot past the cell count.
+    WireSlotPastCells { cells: u32 },
+}
+
+/// A unit as the Ukrainian page writes it.
+fn unit_uk(unit: &str) -> &str {
+    match unit {
+        "V" => "В",
+        "A" => "А",
+        "Ah" => "А·год",
+        "mV" => "мВ",
+        "mΩ" => "мОм",
+        "µs" => "мкс",
+        "s" => "с",
+        "min" => "хв",
+        "h" => "год",
+        "W" => "Вт",
+        u => u,
+    }
+}
+
+impl Warning {
+    /// The warning in words: Ukrainian when `uk`, else English.
+    pub fn text(&self, uk: bool) -> String {
+        let shown = |n: f64, unit: &str| match if uk { unit_uk(unit) } else { unit } {
+            "" => n.to_string(),
+            u => format!("{n} {u}"),
+        };
+        match (*self, uk) {
+            (Warning::OutOfRange { lo, hi, unit }, false) => {
+                format!("Outside the range {lo} to {}", shown(hi, unit))
+            }
+            (Warning::OutOfRange { lo, hi, unit }, true) => {
+                format!("Поза межами {lo}…{}", shown(hi, unit))
+            }
+            (Warning::Chain { rule, other, unit }, false) => {
+                format!("Breaks the rule {rule} (the other value is {})", shown(other, unit))
+            }
+            (Warning::Chain { rule, other, unit }, true) => {
+                format!("Порушує правило {rule} (друге значення — {})", shown(other, unit))
+            }
+            (Warning::NotListed, false) => {
+                "This BMS does not list this command: it may answer \"not supported\"".into()
+            }
+            (Warning::NotListed, true) => "Ця BMS не вказує цю команду у своєму списку: \
+                може відповісти «не підтримується»"
+                .into(),
+            (Warning::AboveMaxCells { max }, false) => {
+                format!("More than this BMS supports: up to {max} cells")
+            }
+            (Warning::AboveMaxCells { max }, true) => {
+                format!("Більше, ніж підтримує ця BMS: до {max} комірок")
+            }
+            (Warning::WireSlotPastCells { cells }, false) => format!(
+                "This slot is past the cell count ({cells}): such a write once coincided with \
+                 both MOS switching off for a second"
+            ),
+            (Warning::WireSlotPastCells { cells }, true) => format!(
+                "Слот поза кількістю комірок ({cells}): такий запис одного разу збігся з \
+                 вимкненням обох MOS на секунду"
+            ),
+        }
+    }
+}
 
 /// Text a write may carry: 1 to 12 printable ASCII characters. The error does not repeat the
 /// text: it may be a new passcode.
@@ -300,18 +385,24 @@ impl Field {
     /// Why writing `v` may be refused or do harm, judged with the frames last read: outside the
     /// range, a broken link of the rule chain, a wire slot past the cell count, a code this BMS
     /// does not list. Warnings only: a write is never refused for them.
-    pub fn warnings(&self, v: &Value, settings: &[u8; 300], info: &[u8; 300]) -> Vec<String> {
+    pub fn warnings(&self, v: &Value, settings: &[u8; 300], info: &[u8; 300]) -> Vec<Warning> {
         let Some(w) = &self.write else { return vec![] };
-        let show = |n: f64| with_unit(n, self.unit);
         let mut out = Vec::new();
         // The cell count's top is the board's maximum (0x140F; "2–16 on 16S boards"), when known.
-        let range = match (w.code, field("max_cells").map(|f| f.read(info))) {
-            (0x1C, Some(Value::Num(m))) if m > 0.0 => w.range.map(|(lo, _)| (lo, m)),
-            _ => w.range,
+        let max = match (w.code, field("max_cells").map(|f| f.read(info))) {
+            (0x1C, Some(Value::Num(m))) if m > 0.0 => Some(m),
+            _ => None,
+        };
+        let range = match (max, w.range) {
+            (Some(m), Some((lo, _))) => Some((lo, m)),
+            (_, r) => r,
         };
         if let (Some((lo, hi)), &Value::Num(n)) = (range, v) {
             if !(lo..=hi).contains(&n) {
-                out.push(format!("{} is outside the range {lo} to {}", show(n), show(hi)));
+                out.push(match max {
+                    Some(m) if n > m => Warning::AboveMaxCells { max: m as u32 },
+                    _ => Warning::OutOfRange { lo, hi, unit: self.unit },
+                });
             }
         }
         if let (Some(k), &Value::Num(n)) = (w.chain, v) {
@@ -326,15 +417,13 @@ impl Field {
                 }
             };
             // The two links that hold this field: (k − 1, k) and (k, k + 1).
-            for i in k.saturating_sub(1)..=k.min(CHAIN.len() as u8 - 2) {
+            for i in k.saturating_sub(1)..=k.min(RULES.len() as u8 - 1) {
                 if let (Some(a), Some(b)) = (at(i), at(i + 1)) {
                     if a >= b {
-                        let (l, h) = (CHAIN[i as usize], CHAIN[i as usize + 1]);
-                        out.push(format!(
-                            "breaks the rule {l} < {h}: {} is not below {}",
-                            show(a),
-                            show(b)
-                        ));
+                        // This field is one side of the link; the other side is what is shown.
+                        let other = if i == k { b } else { a };
+                        let rule = RULES[i as usize];
+                        out.push(Warning::Chain { rule, other, unit: self.unit });
                     }
                 }
             }
@@ -345,18 +434,11 @@ impl Field {
             (w.enc, field("cell_count").map(|f| f.read(settings)))
         {
             if cell as f64 >= n {
-                out.push(format!(
-                    "slot {} is past the cell count ({n}): such a write once coincided with \
-                     both MOS switching off for a second",
-                    cell + 1
-                ));
+                out.push(Warning::WireSlotPastCells { cells: n as u32 });
             }
         }
         if !listed(info, w.code) {
-            out.push(format!(
-                "code 0x{:02X} is not listed by this BMS: it may answer \"not supported\"",
-                w.code
-            ));
+            out.push(Warning::NotListed);
         }
         out
     }
@@ -591,7 +673,7 @@ const fn celsius8(code: u8) -> Write {
 const fn flag(code: u8) -> Write {
     Write { code, enc: Enc::Flag, range: Some((0.0, 1.0)), ..W }
 }
-/// A link of the rule chain (`CHAIN`): a cell voltage, 1.2–4.4 V.
+/// A link of the rule chain (`RULES`): a cell voltage, 1.2–4.4 V.
 const fn link(code: u8, chain: u8) -> Write {
     Write { code, guard: VOLTS, range: Some((1.2, 4.4)), chain: Some(chain), ..W }
 }
@@ -1489,7 +1571,7 @@ mod tests {
         let c = COMMANDS.iter().find(|c| c.key == key).unwrap();
         *command_request(c, v.as_ref()).unwrap().bytes()
     }
-    fn warns(key: &str, s: &str) -> Vec<String> {
+    fn warns(key: &str, s: &str) -> Vec<Warning> {
         let f = field(key).unwrap();
         f.warnings(&f.parse(s).unwrap(), &settings(), &info())
     }
@@ -1555,7 +1637,8 @@ mod tests {
 
     #[test]
     fn out_of_range_warns_not_clamps() {
-        assert!(!warns("max_balance_current", "2.001").is_empty());
+        let out = Warning::OutOfRange { lo: 0.3, hi: 2.0, unit: "A" };
+        assert_eq!(warns("max_balance_current", "2.001"), [out]);
         assert_eq!(&req("max_balance_current", "2.001")[6..10], &[0xD1, 0x07, 0x00, 0x00]);
         assert!(warns("max_balance_current", "2").is_empty());
         // A value the encoding cannot hold is refused, not cut to fit.
@@ -1572,16 +1655,21 @@ mod tests {
         close(num("cell_rcv", &s), 3.45);
         close(num("cell_ovp", &s), 3.6);
         let w = warns("cell_rcv", "3.7");
-        assert!(w.iter().any(|w| w.contains("RCV < OVP")), "{w:?}");
+        assert!(matches!(w[..], [Warning::Chain { rule: "RCV < OVP", other, unit: "V" }]
+            if (other - 3.6).abs() < 1e-9), "{w:?}");
         assert!(warns("cell_rcv", "3.5").is_empty());
+        // The edited value is the upper side of its first link and the lower of the second.
+        let w = warns("cell_ovp", "3.4");
+        assert!(matches!(w[..], [Warning::Chain { rule: "RCV < OVP", other, .. }]
+            if (other - 3.45).abs() < 1e-9), "{w:?}");
         let w = warns("power_off_voltage", "3");
-        assert!(w.iter().any(|w| w.contains("power-off < UVP")), "{w:?}");
+        assert!(w.iter().any(|w| matches!(w, Warning::Chain { rule: "power-off < UVP", .. })));
     }
 
     #[test]
     fn unlisted_code_warns() {
         let w = warns("device_address", "1");
-        assert!(w.iter().any(|w| w.contains("not listed by this BMS")), "{w:?}");
+        assert!(w.contains(&Warning::NotListed), "{w:?}");
         assert!(field("device_address").unwrap().request(&Value::Num(1.0)).is_ok());
     }
 
@@ -1615,19 +1703,54 @@ mod tests {
     #[test]
     fn cell_count_warns_above_max_cells() {
         close(num("max_cells", &info()), 16.0);
-        assert!(warns("cell_count", "17").iter().any(|w| w.contains("outside")));
+        assert_eq!(warns("cell_count", "17"), [Warning::AboveMaxCells { max: 16 }]);
+        assert_eq!(warns("cell_count", "33"), [Warning::AboveMaxCells { max: 16 }]);
+        // Below the least count the board's maximum is no help: the plain range.
+        let low = Warning::OutOfRange { lo: 2.0, hi: 16.0, unit: "" };
+        assert_eq!(warns("cell_count", "1"), [low]);
         assert!(warns("cell_count", "16").is_empty());
         let mut i = info();
         i[byte(Block::Info, 0x140F)] = 0; // unknown: back to 2–32
         let f = field("cell_count").unwrap();
         assert!(f.warnings(&Value::Num(17.0), &settings(), &i).is_empty());
-        assert!(!f.warnings(&Value::Num(33.0), &settings(), &i).is_empty());
+        let w = f.warnings(&Value::Num(33.0), &settings(), &i);
+        assert_eq!(w, [Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" }]);
     }
 
     #[test]
     fn wire_past_cell_count_warns() {
         assert!(warns("wire_resistance_16", "0").is_empty());
-        assert!(warns("wire_resistance_17", "0").iter().any(|w| w.contains("cell count")));
+        let past = Warning::WireSlotPastCells { cells: 16 };
+        assert!(warns("wire_resistance_17", "0").contains(&past));
+    }
+
+    #[test]
+    fn warning_texts_both_languages() {
+        let all = [
+            Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" },
+            Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" },
+            Warning::Chain { rule: "RCV < OVP", other: 3.6, unit: "V" },
+            Warning::NotListed,
+            Warning::AboveMaxCells { max: 16 },
+            Warning::WireSlotPastCells { cells: 16 },
+        ];
+        for w in all {
+            let (en, uk) = (w.text(false), w.text(true));
+            assert!(!en.is_empty() && !uk.is_empty(), "{w:?}");
+            assert_ne!(en, uk, "{w:?}");
+            // Ukrainian is Cyrillic, English has none.
+            assert!(uk.chars().any(|c| ('а'..='я').contains(&c)), "{uk}");
+            assert!(!en.chars().any(|c| ('а'..='я').contains(&c)), "{en}");
+        }
+        // The user's wording, units translated.
+        let w = Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" };
+        assert!(w.text(true).starts_with("Поза межами 1.2…4.4 В"), "{}", w.text(true));
+        assert!(w.text(false).contains("1.2 to 4.4 V"), "{}", w.text(false));
+        // The settings vector, cell_rcv = 3.7: both languages name the rule and the other side.
+        let w = warns("cell_rcv", "3.7");
+        let (en, uk) = (w[0].text(false), w[0].text(true));
+        assert!(en.contains("RCV < OVP") && uk.contains("RCV < OVP"), "{en} / {uk}");
+        assert!(en.contains("3.6 V") && uk.contains("3.6 В"), "{en} / {uk}");
     }
 
     #[test]

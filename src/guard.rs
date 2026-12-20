@@ -2,7 +2,7 @@
 //! the rules the CLI and the window share.
 
 use crate::bt::Found;
-use crate::fields::{Field, Guard};
+use crate::fields::{Field, Guard, Warning};
 
 /// What a write still needs before it is sent; the CLI and the window each word it their way.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +21,7 @@ pub enum Missing {
 /// to be its key; a Service field needs `service` to be `name`, the device's advertised name.
 pub fn guard_ok(
     f: &Field,
-    warnings: &[String],
+    warnings: &[Warning],
     confirm: Option<&str>,
     service: Option<&str>,
     name: &str,
@@ -114,7 +114,7 @@ mod tests {
     #[test]
     fn confirm_rules() {
         let f = |k| field(k).unwrap();
-        let none: &[String] = &[];
+        let none: &[Warning] = &[];
         let confirm = |careful| Err(Missing::Confirm { careful });
         // Careful: only a confirmation of that key will do.
         assert_eq!(guard_ok(f("cell_count"), none, None, None, "JK-01"), confirm(true));
@@ -124,7 +124,7 @@ mod tests {
         // Normal: free without a warning, confirmed with one.
         let k = "balance_trigger_delta";
         assert_eq!(guard_ok(f(k), none, None, None, "JK-01"), Ok(()));
-        let warn = ["0.001 V is outside the range 0.003 to 0.998 V".to_string()];
+        let warn = [Warning::OutOfRange { lo: 0.003, hi: 0.998, unit: "V" }];
         assert_eq!(guard_ok(f(k), &warn, None, None, "JK-01"), confirm(false));
         assert_eq!(guard_ok(f(k), &warn, Some(k), None, "JK-01"), Ok(()));
         // Service: the advertised name typed; a confirmation is no substitute.

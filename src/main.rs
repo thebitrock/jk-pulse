@@ -435,7 +435,7 @@ fn set(
         println!("careful: {}", why.0);
     }
     for x in &warnings {
-        println!("warning: {x}");
+        println!("warning: {}", x.text(false));
     }
     let name = &d.found.name;
     guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, key, name))?;

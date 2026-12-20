@@ -2,11 +2,13 @@
 //! Bluetooth: the hub's threads connect and talk, the window only polls what they brought.
 
 mod cells;
+mod device;
 mod edit;
 mod frame;
 mod i18n;
 mod model;
 mod overview;
+mod service;
 mod settings;
 mod status;
 mod theme;
@@ -78,6 +80,8 @@ struct App {
     after: u64,
     /// The page and device last drawn: opening the Settings page is told by a change.
     viewed: Option<(Page, Option<usize>)>,
+    /// The passcodes the Device page shows.
+    reveal: device::Reveal,
     /// `JKPULSE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
@@ -139,6 +143,7 @@ impl App {
             group: settings::groups().next().unwrap_or_default(),
             after: 0,
             viewed: None,
+            reveal: device::Reveal::default(),
             #[cfg(debug_assertions)]
             shots: None,
             #[cfg(debug_assertions)]
@@ -222,9 +227,17 @@ impl App {
         }
     }
 
+    /// The passcodes shown are this page's, this device's, while its link is up (`Reveal`):
+    /// before the page is drawn, and in `logic`, which also runs while the window is hidden.
+    fn see(&mut self) {
+        let link = self.cur.and_then(|i| self.hub.devices.get(i)).map(|d| &d.state);
+        self.reveal.view(self.page, self.cur, link);
+    }
+
     fn page(&mut self, ui: &mut egui::Ui, p: Pal) {
         let l = self.lang;
-        if !matches!(self.page, Page::Overview | Page::Cells | Page::Status | Page::Settings) {
+        self.see();
+        if matches!(self.page, Page::Devices | Page::Charts) {
             // Each page comes with its task; until then "…".
             return note(ui, p, "…", 14.5);
         }
@@ -235,15 +248,19 @@ impl App {
             );
             return note(ui, p, none, 14.5);
         };
-        // A page shows only frames the device sent: never a placeholder.
-        let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
         if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
             stale(ui, p, l, &d.state, at.elapsed());
         }
-        if self.page == Page::Settings {
-            let (hub, edit, group) = (&mut self.hub, &mut self.edit, &mut self.group);
-            return settings::show(ui, p, l, hub, i, edit, group);
+        let (hub, edit) = (&mut self.hub, &mut self.edit);
+        match self.page {
+            Page::Settings => return settings::show(ui, p, l, hub, i, edit, &mut self.group),
+            Page::Device => return device::show(ui, p, l, hub, i, edit, &mut self.reveal),
+            Page::Service => return service::show(ui, p, l, hub, i, edit),
+            _ => {}
         }
+        // A page shows only frames the device sent: never a placeholder.
+        let d = &self.hub.devices[i];
+        let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
         match (self.page, t, s) {
             (Page::Overview, Some(t), Some(s)) => {
                 if overview::show(ui, p, l, t, s, d.info.as_deref()) {
@@ -255,6 +272,12 @@ impl App {
             _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
         }
     }
+}
+
+/// The Settings page's group where `e`'s row is; none for a command or a Device page field.
+fn group_of(e: &Edit) -> Option<&'static str> {
+    let g = e.field()?.group;
+    settings::groups().any(|x| x == g).then_some(g)
 }
 
 /// Above the readout pages while the link is not up: how old the numbers below are, in the
@@ -389,6 +412,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.hub.poll(Instant::now());
         self.feed();
+        self.see();
         if self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
@@ -404,9 +428,11 @@ impl eframe::App for App {
         if self.viewed != viewed {
             self.viewed = viewed;
             if let (Page::Settings, Some(i)) = (self.page, self.cur) {
-                // A sent edit's row is where its result is seen and closed.
-                if let Some(e) = self.edit.as_ref().filter(|e| e.stage != Stage::Editing) {
-                    self.group = e.field().group;
+                // A sent edit's row is where its result is seen and closed (if it is this
+                // page's: a command's or a Device field's is on its own page).
+                let sent = self.edit.as_ref().filter(|e| e.stage != Stage::Editing);
+                if let Some(g) = sent.and_then(group_of) {
+                    self.group = g;
                 }
                 settings::opened(&mut self.hub, i, Instant::now());
             }
@@ -563,14 +589,65 @@ fn demo_edit(key: &str, text: &str) -> Edit {
     e
 }
 
+/// The command `key` on the demo device, `text` as its value, `typed` as the name, its
+/// warnings ticked.
+#[cfg(debug_assertions)]
+fn demo_cmd(key: &str, text: &str, typed: &str) -> Edit {
+    let c = jkpulse::fields::COMMANDS.iter().find(|c| c.key == key);
+    let mut e = Edit::new_command(0, c.unwrap_or_else(|| panic!("no command {key}")));
+    (e.text, e.typed_name) = (text.into(), typed.into());
+    let shown = e.check(SETTINGS, INFO, typed).warnings;
+    e.understand(true, &shown);
+    e
+}
+
+/// The emergency start sent (its name typed), then answered `w`, through `Edit`'s own steps.
+#[cfg(debug_assertions)]
+fn cmd_written(w: Option<jkpulse::hub::WriteState>) -> Edit {
+    let mut e = demo_cmd("emergency_on", "", &demo_found().name);
+    e.sent(0x6B, None);
+    if let Some(w) = w {
+        e.on_write(&w);
+    }
+    e
+}
+
+/// The answers a command can get, as the shots show them.
+#[cfg(debug_assertions)]
+fn cmd_stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>)> {
+    use jkpulse::frame::AckStatus::{Accepted, Unsupported};
+    use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
+    let code = 0x6B;
+    vec![
+        ("sent", None),
+        ("accepted", Some(Answered { code, status: Accepted, certain: true })),
+        ("refused", Some(Answered { code, status: Unsupported, certain: true })),
+        ("unsure", Some(Answered { code, status: Accepted, certain: false })),
+        ("noanswer", Some(NoAnswer { code })),
+        ("unknown", Some(Lost { code })),
+    ]
+}
+
+/// A Device page field `key` written as `text`, answered `w` (no read-back yet).
+#[cfg(debug_assertions)]
+fn info_written(key: &str, text: &str, w: Option<jkpulse::hub::WriteState>) -> Edit {
+    let mut e = demo_edit(key, text);
+    let f = e.field().expect("a field");
+    e.sent(f.write.as_ref().map_or(0, |w| w.code), Some(f.read(INFO)));
+    if let Some(w) = w {
+        e.on_write(&w);
+    }
+    e
+}
+
 /// The balance delta written as 0.011 V (it was 0.010 V), answered `w` and read back as `back`
 /// mV, through `Edit`'s own steps.
 #[cfg(debug_assertions)]
 fn written(w: Option<jkpulse::hub::WriteState>, back: Option<u32>) -> Edit {
     let key = "balance_trigger_delta";
     let mut e = demo_edit(key, "0.011");
-    let code = e.field().write.as_ref().map_or(0, |w| w.code);
-    e.sent(code, jkpulse::fields::Value::Num(0.010));
+    let code = e.field().and_then(|f| f.write.as_ref()).map_or(0, |w| w.code);
+    e.sent(code, Some(jkpulse::fields::Value::Num(0.010)));
     if let Some(w) = w {
         e.on_write(&w);
     }
@@ -605,9 +682,14 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one (`stale-…`); the Settings page with the mock-up's RCV edit (`edit-…`), a
-/// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the window drawn
-/// as maximized (`max-…`); the same at the minimum size (`min-…`, the Status page also at its
-/// middle and end, the top bar also dark).
+/// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
+/// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
+/// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the
+/// Service page with the name typed wrong or right (`svc-wrong-…`, `svc-right-…`), the tick not
+/// given (`svc-unticked-…`), a value it cannot take (`svc-value-…`) and each answer of a
+/// command (`svc-<stage>-…`); the window drawn as maximized (`max-…`); the same at the minimum
+/// size (`min-…`, the Status page also at its middle and end, the top bar also dark, the
+/// Device and Service pages also with an edit).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -665,6 +747,37 @@ fn shot_list() -> Vec<Shot> {
             v.push(settings(&format!("stage-{name}-"), Light, lang, written(w, back)));
         }
     }
+    // The Device and Service pages: edits, the Service confirmation, the answers. Passcodes are
+    // never shown (no shot presses Show): the input is a password field.
+    let on = |prefix: &str, page, theme, lang, e, small| {
+        let s = shot(prefix, page, theme, lang, Vector, Align::Min, small);
+        Shot { edit: Some(e), ..s }
+    };
+    let name = demo_found().name;
+    for (theme, lang) in [(Light, Lang::Uk), (Light, Lang::En), (Dark, Lang::Uk)] {
+        v.push(on("pass-", Page::Device, theme, lang, demo_edit("bt_passcode", "123456"), false));
+    }
+    for lang in [Lang::Uk, Lang::En] {
+        let (dev, svc) = (Page::Device, Page::Service);
+        v.push(on("btname-", dev, Light, lang, demo_edit("bt_name", "JK-NEW"), false));
+        v.push(on("made-", dev, Light, lang, demo_edit("manufacturing_date", "261220"), false));
+        v.push(on("sync-", dev, Light, lang, demo_cmd("clock", "", &name), false));
+        let lost = Some(jkpulse::hub::WriteState::Lost { code: 0x9B });
+        let unknown = info_written("bt_name", "JK-NEW", lost);
+        v.push(on("btname-unknown-", dev, Light, lang, unknown, false));
+        v.push(on("svc-wrong-", svc, Light, lang, demo_cmd("restart", "", "JK-TES"), false));
+        v.push(on("svc-right-", svc, Light, lang, demo_cmd("restart", "", &name), false));
+        let mut unticked = demo_cmd("restart", "", &name);
+        unticked.understand(false, &[]);
+        v.push(on("svc-unticked-", svc, Light, lang, unticked, false));
+        let bad = demo_cmd("soc_calibration", "50.5", "");
+        let value = on("svc-value-", svc, Light, lang, bad, false);
+        v.push(Shot { at: Align::Max, ..value });
+        for (stage, w) in cmd_stages() {
+            v.push(on(&format!("svc-{stage}-"), svc, Light, lang, cmd_written(w), false));
+        }
+    }
+    v.push(on("svc-right-", Page::Service, Dark, Lang::En, demo_cmd("restart", "", &name), false));
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
         v.push(Shot { max: true, ..max });
@@ -680,6 +793,13 @@ fn shot_list() -> Vec<Shot> {
         v.push(shot("min-middle-", Page::Status, Light, lang, Busy, Align::Center, true));
         v.push(shot("min-bottom-", Page::Status, Light, lang, Busy, Align::Max, true));
         v.push(shot("min-", Page::Overview, Dark, lang, Busy, Align::Min, true));
+        v.push(shot("min-", Page::Device, Light, lang, Vector, Align::Min, true));
+        v.push(shot("min-", Page::Service, Light, lang, Vector, Align::Min, true));
+        v.push(on("min-pass-", Page::Device, Light, lang, demo_edit("bt_passcode", "1"), true));
+        let sync = on("min-sync-", Page::Device, Light, lang, demo_cmd("clock", "", &name), true);
+        v.push(Shot { at: Align::Center, ..sync }); // the Clock card, mid-page in one column
+        let restart = demo_cmd("restart", "", &name);
+        v.push(on("min-svc-right-", Page::Service, Light, lang, restart, true));
     }
     v
 }
@@ -706,15 +826,21 @@ impl App {
         if t == 0 {
             (self.page, self.lang, self.cur) = (s.page, s.lang, s.device.then_some(0));
             let first = settings::groups().next().unwrap_or_default();
-            self.group = s.edit.as_ref().map_or(first, |e| e.field().group);
+            self.group = s.edit.as_ref().and_then(group_of).unwrap_or(first);
             self.edit = s.edit;
             self.scroll = Some(s.at);
             self.shot_max = s.max;
-            let tel = match s.data {
+            let mut tel = match s.data {
                 Data::Vector => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Stale => drain_telemetry(),
             };
+            if s.page == Page::Device {
+                // The vector's clock is hours old: the BMS 42 s ahead of this PC instead.
+                let epoch = jkpulse::fields::CLOCK_EPOCH as i64;
+                let rtc = (crate::unix_now() as i64 - epoch + 42) as u32;
+                poke(&mut tel, "rtc", &rtc.to_le_bytes());
+            }
             let d = &mut self.hub.devices[0];
             (d.telemetry, d.telemetry_at) = (Some(tel.into()), Some(Instant::now()));
             // Settings just read and nothing waiting, as on a device that has just connected:
@@ -824,7 +950,7 @@ mod tests {
         for (sent, cur) in [(false, Some(1)), (true, Some(1)), (false, None)] {
             let mut e = demo_edit("balance_trigger_delta", "0.011");
             if sent {
-                e.sent(0x06, jkpulse::fields::Value::Num(0.010));
+                e.sent(0x06, Some(jkpulse::fields::Value::Num(0.010)));
             }
             (app.edit, app.cur) = (Some(e), Some(0));
             app.feed();
@@ -832,6 +958,206 @@ mod tests {
             app.cur = cur;
             app.feed();
             assert!(app.edit.is_none(), "sent: {sent}, now {cur:?}");
+        }
+        // A command, sent: the same.
+        let mut e = demo_cmd("emergency_on", "", &demo_found().name);
+        e.sent(0x6B, None);
+        (app.edit, app.cur) = (Some(e), Some(1));
+        app.feed();
+        assert!(app.edit.is_none(), "a command");
+    }
+
+    fn command(key: &str) -> &'static jkpulse::fields::Command {
+        jkpulse::fields::COMMANDS.iter().find(|c| c.key == key).unwrap()
+    }
+
+    /// A command goes through the same send gate as a write: nothing without the tick (a code
+    /// this BMS does not list) or with a wrong name, then exactly its request, once; nothing
+    /// after the link dropped while it waited (Unknown, never re-armed).
+    #[test]
+    fn commands_go_once_through_the_guards() {
+        use jkpulse::fields::command_request;
+        let mut hub = demo_hub();
+        let name = demo_found().name;
+        let sent = |e: &mut Edit, hub: &mut Hub| {
+            settings::write(hub, e);
+            let d = &mut hub.devices[0];
+            d.write = None; // the demo hub answers nothing: the slot is freed
+            d.last_sent.take()
+        };
+        let mut e = Edit::new_command(0, command("restart")); // 0x66, not listed
+        e.typed_name = name.clone();
+        assert_eq!(sent(&mut e, &mut hub), None, "unticked");
+        let shown = e.check(SETTINGS, INFO, &name).warnings;
+        e.understand(true, &shown);
+        e.typed_name = "JK-TES".into();
+        assert_eq!(sent(&mut e, &mut hub), None, "a wrong name");
+        e.typed_name = name.clone();
+        let restart = command_request(command("restart"), None).unwrap();
+        assert_eq!(sent(&mut e, &mut hub), Some(restart));
+        assert_eq!(sent(&mut e, &mut hub), None, "once");
+        // On and off: one code, two requests, each its own.
+        let mut go = |key| sent(&mut demo_cmd(key, "", &name), &mut hub);
+        let (on, off) = (go("emergency_on").unwrap(), go("emergency_off").unwrap());
+        assert_eq!((on.code(), off.code()), (0x6B, 0x6B));
+        assert_eq!(Some(on), command_request(command("emergency_on"), None).ok());
+        assert_eq!(Some(off), command_request(command("emergency_off"), None).ok());
+        assert_ne!(on, off);
+        // Lost while waiting: Unknown, and Run does nothing more.
+        let mut app = App::with(Lang::En, Page::Service, demo_hub(), Some(0));
+        let mut e = demo_cmd("emergency_off", "", &name);
+        settings::write(&mut app.hub, &mut e);
+        app.edit = Some(e);
+        let d = &mut app.hub.devices[0];
+        assert!(d.last_sent.take().is_some());
+        d.write = Some(jkpulse::hub::WriteState::Lost { code: 0x6B });
+        app.feed();
+        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Unknown);
+        app.hub.devices[0].write = None;
+        settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None, "never re-armed");
+    }
+
+    /// One write or command at a time in the window, its result closed before the next: a
+    /// sent command keeps every Edit from starting, a sent write every command; an unsent one
+    /// is replaced.
+    #[test]
+    fn one_lock_for_writes_and_commands() {
+        use settings::{Act, apply};
+        let mut hub = demo_hub();
+        let name = demo_found().name;
+        let delta = || demo_edit("balance_trigger_delta", "0.011");
+        let on = || demo_cmd("emergency_on", "", &name);
+        let key = |e: &Option<Edit>| e.as_ref().map(|e| e.key);
+        let mut edit = Some(on());
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("balance_trigger_delta"), "not sent: replaced");
+        let mut edit = Some(on());
+        apply(&mut hub, 0, &mut edit, Some(Act::Write));
+        assert!(matches!(edit.as_ref().unwrap().stage, Stage::Sent { .. }));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("emergency_on"), "a sent command");
+        let ok = jkpulse::hub::WriteState::Answered {
+            code: 0x6B,
+            status: jkpulse::frame::AckStatus::Accepted,
+            certain: true,
+        };
+        edit.as_mut().unwrap().on_write(&ok);
+        hub.devices[0].write = Some(ok);
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("emergency_on"), "answered, not closed");
+        apply(&mut hub, 0, &mut edit, Some(Act::Close));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        apply(&mut hub, 0, &mut edit, Some(Act::Write));
+        assert!(matches!(edit.as_ref().unwrap().stage, Stage::Sent { .. }));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(on())));
+        assert_eq!(key(&edit), Some("balance_trigger_delta"), "a sent write");
+    }
+
+    /// `logic` (it also runs while the window is hidden) masks a shown passcode when the link
+    /// drops or the device is disconnected.
+    #[test]
+    fn passcodes_masked_on_a_drop_while_hidden() {
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput::default();
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let mut logic = |app: &mut App| {
+            let _ = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        };
+        let (reason, retry_at) = (String::new(), Instant::now());
+        for down in [LinkState::Lost { reason, retry_at }, LinkState::Off] {
+            app.hub.devices[0].state = LinkState::Ready;
+            logic(&mut app);
+            app.reveal.toggle("bt_passcode");
+            logic(&mut app);
+            assert!(app.reveal.shown("bt_passcode"), "shown while up");
+            app.hub.devices[0].state = down.clone();
+            logic(&mut app);
+            assert!(!app.reveal.shown("bt_passcode"), "{down:?}");
+        }
+    }
+
+    /// The Device and Service pages draw every edit (each Device field, each command, the
+    /// clock's Sync) in each stage, passcodes shown or not, in both languages; and with the
+    /// link lost, no telemetry, no frames or no device.
+    #[test]
+    fn device_and_service_pages_draw_every_stage() {
+        use jkpulse::hub::WriteState::{Answered, Lost};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let name = demo_found().name;
+        let (dev, svc) = (Page::Device, Page::Service);
+        let mut edits: Vec<(Page, Option<Edit>)> = vec![(dev, None), (svc, None)];
+        for (key, text) in [
+            ("bt_name", "JK-NEW"),
+            ("device_name", "pack 1"),
+            ("user_data", ""),
+            ("manufacturing_date", "2612"),
+            ("bt_passcode", "123456"),
+            ("setup_passcode", "x"),
+        ] {
+            edits.push((dev, Some(demo_edit(key, text))));
+            let status = jkpulse::frame::AckStatus::Accepted;
+            let ok = Answered { code: 0, status, certain: true };
+            for w in [None, Some(ok), Some(Lost { code: 0 })] {
+                let mut e = info_written(key, text, None);
+                if let (Some(w), Stage::Sent { code, .. }) = (w, e.stage.clone()) {
+                    e.on_write(&match w {
+                        Answered { status, certain, .. } => Answered { code, status, certain },
+                        _ => Lost { code },
+                    });
+                }
+                edits.push((dev, Some(e)));
+            }
+        }
+        for c in jkpulse::fields::COMMANDS {
+            edits.push((svc, Some(demo_cmd(c.key, "", &name))));
+            edits.push((svc, Some(demo_cmd(c.key, "1797760633", "JK"))));
+        }
+        edits.push((dev, Some(demo_cmd("clock", "", &name))));
+        for (_, w) in cmd_stages() {
+            edits.push((svc, Some(cmd_written(w))));
+            let mut sync = demo_cmd("clock", "", &name);
+            sync.sent(0x6C, None);
+            if let Some(Answered { status, certain, .. }) = w {
+                sync.on_write(&Answered { code: 0x6C, status, certain });
+            }
+            edits.push((dev, Some(sync)));
+        }
+        let mut draw = |app: &mut App| {
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+        };
+        for lang in [Lang::Uk, Lang::En] {
+            for shown in [false, true] {
+                for (page, e) in &edits {
+                    (app.lang, app.page, app.edit) = (lang, *page, e.clone());
+                    app.see();
+                    if shown {
+                        app.reveal.toggle("bt_passcode");
+                        app.reveal.toggle("setup_passcode");
+                    }
+                    draw(&mut app);
+                }
+            }
+        }
+        for page in [dev, svc] {
+            app.page = page;
+            let d = &mut app.hub.devices[0];
+            d.state = LinkState::Lost { reason: String::new(), retry_at: Instant::now() };
+            draw(&mut app);
+            app.hub.devices[0].telemetry = None;
+            draw(&mut app);
+            app.hub.devices[0].info = None;
+            draw(&mut app);
+            app.cur = None;
+            draw(&mut app);
+            app = App::with(Lang::En, page, demo_hub(), Some(0));
         }
     }
 
@@ -920,7 +1246,7 @@ mod tests {
                 draw(&mut app);
             }
             for e in &edits {
-                app.group = e.as_ref().map_or("Basic", |e| e.field().group);
+                app.group = e.as_ref().and_then(group_of).unwrap_or("Basic");
                 app.edit = e.clone();
                 draw(&mut app);
             }

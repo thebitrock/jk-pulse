@@ -287,6 +287,16 @@ pub fn two_cols(
     left: impl FnOnce(&mut egui::Ui),
     right: impl FnOnce(&mut egui::Ui),
 ) {
+    let (mut left, mut right) = (Some(left), Some(right));
+    columns(ui, ratio, |ui, k| match k {
+        0 => left.take().into_iter().for_each(|f| f(ui)),
+        _ => right.take().into_iter().for_each(|f| f(ui)),
+    });
+}
+
+/// `two_cols` for columns that share mutable state: `add(ui, 0)` fills the left one, then
+/// `add(ui, 1)` the right one.
+pub fn columns(ui: &mut egui::Ui, ratio: f32, mut add: impl FnMut(&mut egui::Ui, usize)) {
     let mut r = ui.available_rect_before_wrap();
     // The scroll area's content rect can be wider than the window: clamp to what is visible.
     r.max.x = r.max.x.min(ui.clip_rect().right() - SIDE).min(r.min.x + MAX_W);
@@ -294,8 +304,8 @@ pub fn two_cols(
     let lr = Rect::from_min_size(r.min, vec2(lw, r.height()));
     let rr = Rect::from_min_max(pos2(r.min.x + lw + GAP, r.min.y), r.max);
     let column = |rect| UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
-    let a = ui.scope_builder(column(lr), left).response.rect;
-    let b = ui.scope_builder(column(rr), right).response.rect;
+    let a = ui.scope_builder(column(lr), |ui| add(ui, 0)).response.rect;
+    let b = ui.scope_builder(column(rr), |ui| add(ui, 1)).response.rect;
     let bottom = a.max.y.max(b.max.y);
     ui.allocate_rect(Rect::from_min_max(r.min, pos2(r.max.x, bottom)), Sense::hover());
 }

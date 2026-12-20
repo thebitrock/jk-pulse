@@ -1,22 +1,24 @@
-//! One edit of a field: the typed value, what the guards still need (the library's `guard`
-//! rules), and what became of the write: the BMS's answer, then the value read back. No I/O:
-//! the window feeds it the hub's write state and the frames that came after the answer.
+//! One edit of a field, or one Service command: the typed value, what the guards still need (the
+//! library's `guard` rules), and what became of the write: the BMS's answer, then (a field) the
+//! value read back. No I/O: the window feeds it the hub's write state and the frames that came
+//! after the answer. The window has one: a write or a command at a time.
 
-use jkpulse::fields::{Field, Value, Warning};
-use jkpulse::frame::AckStatus;
-use jkpulse::guard::{Missing, guard_ok};
+use jkpulse::fields::{Command, Field, Value, Warning, command_request, listed};
+use jkpulse::frame::{AckStatus, Request};
+use jkpulse::guard::{Missing, guard_ok, service_ok};
 use jkpulse::hub::WriteState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stage {
     /// Typing: Write goes once the value is one the field takes and the guards are met.
     Editing,
-    /// Sent, waiting for the BMS's answer; `before` is the value read before it.
-    Sent { code: u8, before: Value },
-    /// The BMS accepted; waiting for the value read back.
+    /// Sent, waiting for the BMS's answer; `before` is the field's value read before it (a
+    /// command has none).
+    Sent { code: u8, before: Option<Value> },
+    /// The BMS accepted; a field waits for the value read back.
     Accepted { code: u8 },
     /// The BMS answered `status`, but the answer may be an earlier request's (the session's
-    /// `certain` false): the value read back decides.
+    /// `certain` false): a field's value read back decides.
     Unsure { code: u8, status: AckStatus },
     /// The value read back after the answer; `matches`: it is the value written. Final: a
     /// later frame (a change made elsewhere) does not change what this write read back.
@@ -29,11 +31,20 @@ pub enum Stage {
     Unknown,
 }
 
-/// The edit of one field of one device. Once sent it is never sent again: Write is for the
-/// `Editing` stage only, and a new edit starts at `Editing`.
+/// What an edit writes.
+#[derive(Debug, Clone, Copy)]
+enum Target {
+    Field(&'static Field),
+    /// Service level; nothing is read back.
+    Command(&'static Command),
+}
+
+/// The edit of one field (or one command) of one device. Once sent it is never sent again:
+/// Write is for the `Editing` stage only, and a new edit starts at `Editing`.
 #[derive(Debug, Clone)]
 pub struct Edit {
     pub device: usize,
+    /// The field's or the command's key (no command's is a field's).
     pub key: &'static str,
     pub text: String,
     /// "I understand" ticked; it counts only for the warnings it was given under (`understand`).
@@ -42,14 +53,15 @@ pub struct Edit {
     pub stage: Stage,
     /// The hub's answer this edit took (the `Done` row words it too).
     pub answer: Option<WriteState>,
-    f: &'static Field,
+    t: Target,
     /// The warnings shown when the tick was given.
     ticked: Vec<Warning>,
 }
 
 /// What is typed, judged: the value, its warnings, what the guards need and still miss.
 pub struct Check {
-    pub value: Result<Value, String>,
+    /// A field's always; a command's when it takes one (the clock's empty value: now).
+    pub value: Result<Option<Value>, String>,
     pub warnings: Vec<Warning>,
     /// The tick "I understand": a Careful field, or any warning.
     pub need_understood: bool,
@@ -76,28 +88,57 @@ pub fn plain(f: &Field, v: &Value) -> String {
 impl Edit {
     /// An edit of `f` on device `device`, the input holding `current` (a passcode: empty).
     pub fn new(device: usize, f: &'static Field, current: &Value) -> Edit {
-        Edit {
-            device,
-            key: f.key,
-            text: if f.secret { String::new() } else { plain(f, current) },
-            understood: false,
-            typed_name: String::new(),
-            stage: Stage::Editing,
-            answer: None,
-            f,
-            ticked: Vec::new(),
+        let text = if f.secret { String::new() } else { plain(f, current) };
+        Edit::of(device, f.key, text, Target::Field(f))
+    }
+
+    /// A command of device `device`, its value (if it takes one) empty.
+    pub fn new_command(device: usize, c: &'static Command) -> Edit {
+        Edit::of(device, c.key, String::new(), Target::Command(c))
+    }
+
+    fn of(device: usize, key: &'static str, text: String, t: Target) -> Edit {
+        let (understood, typed_name, stage) = (false, String::new(), Stage::Editing);
+        Edit { device, key, text, understood, typed_name, stage, answer: None, t, ticked: vec![] }
+    }
+
+    /// The field edited; `None` for a command.
+    pub fn field(&self) -> Option<&'static Field> {
+        match self.t {
+            Target::Field(f) => Some(f),
+            Target::Command(_) => None,
         }
     }
 
-    pub fn field(&self) -> &'static Field {
-        self.f
+    /// The command; `None` for a field.
+    pub fn command(&self) -> Option<&'static Command> {
+        match self.t {
+            Target::Command(c) => Some(c),
+            Target::Field(_) => None,
+        }
+    }
+
+    /// The request for `v`, the value `check` gave. The clock with no value: the PC's time now
+    /// (taken when it is sent, as the CLI does).
+    pub fn request(&self, v: Option<&Value>) -> Result<Request, String> {
+        match (self.t, v) {
+            (Target::Field(f), Some(v)) => f.request(v),
+            (Target::Field(f), None) => Err(format!("{} needs a value", f.key)),
+            (Target::Command(c), None) if c.key == "clock" => {
+                command_request(c, Some(&Value::Num(crate::unix_now().floor())))
+            }
+            (Target::Command(c), v) => command_request(c, v),
+        }
     }
 
     /// The typed value judged against the frames last read and the device's advertised name.
     /// The needs are the library's guard rules (`guard_ok`), asked once with the name given
     /// (does it want the tick?) and once with the tick given (does it want the name?).
     pub fn check(&self, settings: &[u8; 300], info: &[u8; 300], device_name: &str) -> Check {
-        let f = self.f;
+        let f = match self.t {
+            Target::Field(f) => f,
+            Target::Command(c) => return self.check_command(c, info, device_name),
+        };
         // A value the request cannot carry is no value: never rounded, never cut to fit.
         let value = f.parse(&self.text).and_then(|v| f.request(&v).map(|_| v));
         let warnings = value.as_ref().map_or_else(|_| vec![], |v| f.warnings(v, settings, info));
@@ -111,7 +152,46 @@ impl Edit {
         let understood = self.understood && self.ticked == warnings;
         let missing = guard(understood.then_some(f.key), Some(&self.typed_name));
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
+        let value = value.map(Some);
         Check { value, warnings, need_understood, understood, need_name, can_write, missing }
+    }
+
+    /// A command: Service level (the name typed), and the tick when this BMS does not list its
+    /// code (a warning, not a refusal: the map is what the app shows).
+    fn check_command(&self, c: &Command, info: &[u8; 300], device_name: &str) -> Check {
+        let typed = self.text.trim();
+        let value = match c.enc {
+            None => Ok(None),
+            Some(_) if c.key == "clock" && typed.is_empty() => Ok(None),
+            Some(_) => crate::number(typed).map(Some),
+        };
+        // Never rounded, never cut to fit: the request must carry it as typed.
+        let value = value.and_then(|v| self.request(v.as_ref()).map(|_| v));
+        let warnings =
+            if listed(info, c.code) { vec![] } else { vec![Warning::NotListed { code: c.code }] };
+        let need_understood = !warnings.is_empty();
+        let understood = self.understood && self.ticked == warnings;
+        let missing = match need_understood && !understood {
+            true => Some(Missing::Confirm { careful: false }),
+            false => service_ok(Some(&self.typed_name), device_name).err(),
+        };
+        let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
+        let need_name = true;
+        Check { value, warnings, need_understood, understood, need_name, can_write, missing }
+    }
+
+    /// Whether what became of the write is known, or will not be learnt here: the user closes
+    /// it then, never while it is awaited. A command reads nothing back: its answer is its
+    /// result.
+    pub fn result(&self) -> bool {
+        match (&self.stage, self.t) {
+            (Stage::Editing | Stage::Sent { .. }, _) => false,
+            (_, Target::Command(_)) => true,
+            (s, Target::Field(_)) => matches!(
+                s,
+                Stage::Done { .. } | Stage::Refused(_) | Stage::NoAnswer | Stage::Unknown
+            ),
+        }
     }
 
     /// Ticks (or unticks) "I understand" for `warnings`, the ones shown now.
@@ -120,8 +200,8 @@ impl Edit {
         self.ticked = warnings.to_vec();
     }
 
-    /// `Hub::send` took the write (code `code`); `before` is the value read before it.
-    pub fn sent(&mut self, code: u8, before: Value) {
+    /// `Hub::send` took the write (code `code`); `before` is the field's value read before it.
+    pub fn sent(&mut self, code: u8, before: Option<Value>) {
         if self.stage == Stage::Editing {
             self.stage = Stage::Sent { code, before };
         }
@@ -145,17 +225,18 @@ impl Edit {
 
     /// A frame that came after the answer (the window's to tell): of this field's block, it
     /// holds the value read back.
-    pub fn on_frame(&mut self, f: &[u8; 300]) {
+    pub fn on_frame(&mut self, frame: &[u8; 300]) {
+        let Target::Field(f) = self.t else { return };
         let waits = matches!(
             self.stage,
             Stage::Accepted { .. } | Stage::Unsure { .. } | Stage::NoAnswer | Stage::Unknown
         );
-        if !waits || f[4] != self.f.block as u8 {
+        if !waits || frame[4] != f.block as u8 {
             return;
         }
-        let read_back = self.f.read(f);
+        let read_back = f.read(frame);
         // The input is locked once sent: what it holds is what was written.
-        let matches = self.f.parse(&self.text).is_ok_and(|v| v == read_back);
+        let matches = f.parse(&self.text).is_ok_and(|v| v == read_back);
         self.stage = Stage::Done { read_back, matches };
     }
 
@@ -169,7 +250,7 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkpulse::fields::{Block, byte, field};
+    use jkpulse::fields::{Block, CLOCK_EPOCH, COMMANDS, byte, command_request, field};
     use AckStatus::{Accepted, OutOfRange};
 
     const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
@@ -208,8 +289,8 @@ mod tests {
         let mut e = edit(DELTA, text);
         assert!(can(&e), "{text}: Normal, no warning");
         let code = field(DELTA).unwrap().write.as_ref().unwrap().code;
-        e.sent(code, Value::Num(0.010));
-        assert_eq!(e.stage, Stage::Sent { code, before: Value::Num(0.010) });
+        e.sent(code, Some(Value::Num(0.010)));
+        assert_eq!(e.stage, Stage::Sent { code, before: Some(Value::Num(0.010)) });
         assert!(!can(&e), "sent: the Write button is gone");
         (e, code)
     }
@@ -217,7 +298,7 @@ mod tests {
     #[test]
     fn starts_with_the_current_value() {
         assert_eq!(Edit::new(0, field(DELTA).unwrap(), &Value::Num(0.01)).text, "0.010");
-        assert_eq!(check(&edit("cell_rcv", "3.450")).value, Ok(Value::Num(3.45)));
+        assert_eq!(check(&edit("cell_rcv", "3.450")).value, Ok(Some(Value::Num(3.45))));
         let pass = field("bt_passcode").unwrap();
         assert_eq!(Edit::new(0, pass, &pass.read(INFO)).text, "", "a passcode is never shown");
     }
@@ -226,7 +307,7 @@ mod tests {
     fn careful_needs_understood() {
         let mut e = edit("cell_count", "17");
         let c = check(&e);
-        assert_eq!(c.value, Ok(Value::Num(17.0)));
+        assert_eq!(c.value, Ok(Some(Value::Num(17.0))));
         assert_eq!((c.need_understood, c.need_name, c.can_write), (true, false, false));
         e.understand(true, &c.warnings);
         assert!(can(&e));
@@ -338,7 +419,7 @@ mod tests {
         assert!(!can(&e), "never re-armed: the user starts a new edit");
         // Nothing turns it back into a write; a later answer is not its own.
         e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
-        e.sent(code, Value::Num(0.010));
+        e.sent(code, Some(Value::Num(0.010)));
         assert_eq!(e.stage, Stage::Unknown);
         assert!(!can(&e));
         // The value read back once the link is up again.
@@ -369,6 +450,115 @@ mod tests {
         let mut far = edit(DELTA, "1.5");
         far.understood = true;
         assert!(!can(&far));
+    }
+
+    fn cmd(key: &str) -> Edit {
+        Edit::new_command(0, COMMANDS.iter().find(|c| c.key == key).unwrap())
+    }
+
+    /// The rows of both pages are found by key: a command's is never a field's.
+    #[test]
+    fn command_keys_are_no_field_keys() {
+        for c in COMMANDS {
+            assert!(field(c.key).is_none(), "{}", c.key);
+        }
+    }
+
+    /// Service: the name typed, exactly. A command this BMS does not list is a warning, never a
+    /// refusal: the tick, then the name.
+    #[test]
+    fn command_needs_the_name_and_a_tick_when_not_listed() {
+        let mut e = cmd("emergency_on"); // 0x6B: listed on V19.30
+        let c = check(&e);
+        assert_eq!(c.value, Ok(None));
+        assert_eq!((c.need_understood, c.need_name, c.can_write), (false, true, false));
+        for typed in ["", "jk-test", "JK-TES", "JK-TEST "] {
+            e.typed_name = typed.into();
+            assert!(!can(&e), "{typed:?}");
+        }
+        e.typed_name = NAME.into();
+        assert!(can(&e));
+        assert_eq!(e.check(SETTINGS, INFO, "").missing, Some(Missing::NoName));
+        let mut e = cmd("restart"); // 0x66: not listed
+        e.typed_name = NAME.into();
+        let c = check(&e);
+        assert_eq!(c.warnings, vec![Warning::NotListed { code: 0x66 }]);
+        assert!(c.need_understood && c.need_name && !c.can_write);
+        e.understand(true, &c.warnings);
+        assert!(can(&e));
+    }
+
+    /// A value the request cannot carry is no value; the clock's empty one is the PC's time,
+    /// taken when it is sent.
+    #[test]
+    fn command_value_is_never_clamped() {
+        let mut e = cmd("soc_calibration"); // one byte
+        for (text, ok) in [
+            ("50", true),
+            ("0", true),
+            ("255", true),
+            ("256", false),
+            ("50.5", false),
+            ("-1", false),
+            ("", false),
+            ("x", false),
+        ] {
+            e.text = text.into();
+            assert_eq!(check(&e).value.is_ok(), ok, "{text:?}");
+        }
+        e.text = "50".into();
+        let soc = e.command().unwrap();
+        let v = check(&e).value.unwrap();
+        assert_eq!(e.request(v.as_ref()), command_request(soc, Some(&Value::Num(50.0))));
+        let mut e = cmd("clock");
+        assert_eq!(check(&e).value, Ok(None), "empty: now");
+        let req = e.request(None).unwrap();
+        let raw = u32::from_le_bytes(req.bytes()[6..10].try_into().unwrap()) as f64;
+        assert!((raw + CLOCK_EPOCH - crate::unix_now()).abs() < 2.0, "{raw}");
+        e.text = "1797760633".into();
+        let v = check(&e).value.unwrap();
+        assert_eq!(v, Some(Value::Num(1_797_760_633.0)));
+        assert_eq!(&e.request(v.as_ref()).unwrap().bytes()[6..10], &219_952_633u32.to_le_bytes());
+    }
+
+    /// A command reads nothing back: its answer is its result, and the link dropping before
+    /// it leaves the result unknown, never re-armed.
+    #[test]
+    fn command_answer_is_its_result() {
+        let sent = |key| {
+            let mut e = cmd(key);
+            e.typed_name = NAME.into();
+            assert!(can(&e));
+            e.sent(0x6B, None);
+            assert_eq!(e.stage, Stage::Sent { code: 0x6B, before: None });
+            assert!(!can(&e) && !e.result(), "awaited: no Close");
+            e
+        };
+        let answers = [
+            (WriteState::Answered { code: 0x6B, status: Accepted, certain: true }, Accepted),
+            (WriteState::Answered { code: 0x6B, status: OutOfRange, certain: false }, OutOfRange),
+        ];
+        for (w, status) in answers {
+            let mut e = sent("emergency_on");
+            e.on_write(&w);
+            assert!(e.result(), "{w:?}");
+            let stage = e.stage.clone();
+            assert!(matches!(stage, Stage::Accepted { .. } | Stage::Unsure { .. }), "{status:?}");
+            e.on_frame(INFO);
+            e.on_frame(SETTINGS);
+            assert_eq!(e.stage, stage, "no read-back");
+        }
+        let mut e = sent("emergency_off");
+        e.on_write(&WriteState::Lost { code: 0x6B });
+        assert_eq!(e.stage, Stage::Unknown);
+        e.sent(0x6B, None);
+        assert!(e.result() && !can(&e) && e.stage == Stage::Unknown, "never re-armed");
+        // A field waits for its read-back: no Close before it.
+        let (mut e, code) = written("0.011");
+        e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
+        assert!(!e.result());
+        e.on_frame(SETTINGS);
+        assert!(e.result());
     }
 
     /// Review Focus 2: another device becomes the current one while editing.

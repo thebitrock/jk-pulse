@@ -545,7 +545,7 @@ pub struct Command {
 }
 
 /// 2020-01-01 00:00 UTC+8 as unix time: the app's clock value is unix time minus this.
-const CLOCK_EPOCH: f64 = 1_577_808_000.0;
+pub const CLOCK_EPOCH: f64 = 1_577_808_000.0;
 
 /// The request for `c`, with `v` in the unit its label names (unix seconds for `clock`). A
 /// command without a value goes with length 0, as the app sends it.

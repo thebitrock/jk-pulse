@@ -2,6 +2,9 @@
 //! order; each row its value and "Edit". The row being edited (the approved mock-up's): the
 //! input, was → becomes, the firmware range, the warnings, the Careful consequence, the tick or
 //! the name, Cancel / Write; after Write, the BMS's answer and the value read back in words.
+//!
+//! The edit row, the window's lock and the send-time gate are shared with the Device and
+//! Service pages: every write and command of the window goes through `apply` and `write`.
 
 use super::edit::{Check, Edit, Stage, plain};
 use super::i18n::Lang;
@@ -10,7 +13,7 @@ use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke
 use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
 use jkpulse::guard::Missing;
-use jkpulse::hub::{Hub, LinkState, WriteState};
+use jkpulse::hub::{Device, Hub, LinkState, WriteState};
 use std::time::{Duration, Instant};
 
 /// Settings younger than this are not read again when the page opens.
@@ -44,21 +47,75 @@ pub fn groups() -> impl Iterator<Item = &'static str> {
     GROUPS.iter().copied().filter(|&g| g != "Device").filter(here)
 }
 
-/// What a click asks for, done once the page is drawn.
-enum Act {
-    Edit(&'static Field),
+/// What a click asks for, done once the page is drawn (`apply`).
+pub(super) enum Act {
+    /// Open this edit (of a field or a command).
+    Start(Edit),
     /// Cancel, or Close once sent.
     Close,
     Write,
     ReadBack,
 }
 
-fn frame_of<'a>(f: &Field, settings: &'a [u8; 300], info: &'a [u8; 300]) -> &'a [u8; 300] {
+/// The window's one edit, if it locks device `i`: sent, it stays until the user closes its
+/// result, and no other row of any page starts one meanwhile.
+pub(super) fn locked(edit: &Option<Edit>, i: usize) -> Option<&Edit> {
+    edit.as_ref().filter(|e| e.device == i && e.stage != Stage::Editing)
+}
+
+/// What a button the lock turns off says on hover: what to close first.
+pub(super) fn lock_text(l: Lang, e: &Edit) -> String {
+    let (what, name) = match (e.field(), e.command()) {
+        (Some(f), _) => (l.t("First close the write of", "Спершу закрийте запис"), label(l, f)),
+        (_, Some(c)) => {
+            let name = l.t(c.label.0, c.label.1).into();
+            (l.t("First close the command", "Спершу закрийте команду"), name)
+        }
+        _ => return String::new(),
+    };
+    format!("{what}: {name}")
+}
+
+/// Does what a page's click asked for on device `i`.
+pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Option<Act>) {
+    match act {
+        Some(Act::Start(e)) if locked(edit, i).is_none() => *edit = Some(e),
+        Some(Act::Close) => *edit = None,
+        Some(Act::Write) => {
+            if let Some(e) = edit {
+                write(hub, e);
+            }
+        }
+        Some(Act::ReadBack) => {
+            // A read, not a write: the frames it brings come after the answer, so the edit
+            // takes them as its read-back.
+            let _ = hub.send(i, read_settings());
+        }
+        Some(Act::Start(_)) | None => {}
+    }
+}
+
+/// Why Write and Read back cannot go now.
+pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
+    match (&d.state, d.write) {
+        (LinkState::Ready, Some(WriteState::Sent { .. })) => {
+            Some(l.t("A request is still waiting for its answer", "Запит ще чекає на відповідь"))
+        }
+        (LinkState::Ready, _) => None,
+        _ => Some(l.t("The device is not connected", "Пристрій не підключено")),
+    }
+}
+
+pub(super) fn frame_of<'a>(
+    f: &Field,
+    settings: &'a [u8; 300],
+    info: &'a [u8; 300],
+) -> &'a [u8; 300] {
     if f.block == Block::Info { info } else { settings }
 }
 
 /// The label; a wire resistance's with its cell number.
-fn label(l: Lang, f: &Field) -> String {
+pub(super) fn label(l: Lang, f: &Field) -> String {
     let base = l.t(f.label.0, f.label.1);
     match f.key.strip_prefix("wire_resistance_") {
         Some(n) => format!("{base} {}", n.trim_start_matches('0')),
@@ -67,7 +124,7 @@ fn label(l: Lang, f: &Field) -> String {
 }
 
 /// `v` with the field's decimals and unit, in this language; a passcode masked.
-fn shown(l: Lang, f: &Field, v: &Value) -> String {
+pub(super) fn shown(l: Lang, f: &Field, v: &Value) -> String {
     match v {
         _ if f.secret => "••••••".into(),
         Value::Text(s) => s.clone(),
@@ -86,16 +143,16 @@ fn listed(f: &Field, settings: &[u8; 300]) -> bool {
     }
 }
 
-/// Sends `e`'s write if it may go: its check passes and the hub takes it. Never twice: a sent
-/// edit is past `Editing`, and only a new edit writes again.
+/// Sends `e`'s write or command if it may go: its check passes (the send-time gate: the
+/// button's state may be a frame old) and the hub takes it. Never twice: a sent edit is past
+/// `Editing`, and only a new edit writes again.
 pub fn write(hub: &mut Hub, e: &mut Edit) {
     let Some(d) = hub.devices.get(e.device) else { return };
     let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else { return };
-    let f = e.field();
     let c = e.check(s, info, &d.found.name);
     let (true, Ok(v)) = (c.can_write, &c.value) else { return };
-    let Ok(req) = f.request(v) else { return };
-    let before = f.read(frame_of(f, s, info));
+    let Ok(req) = e.request(v.as_ref()) else { return };
+    let before = e.field().map(|f| f.read(frame_of(f, s, info)));
     if hub.send(e.device, req).is_ok() {
         e.sent(req.code(), before);
     }
@@ -115,14 +172,7 @@ pub fn show(
     let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
         return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
     };
-    // Why Write and Read back cannot go now.
-    let busy = match (&d.state, d.write) {
-        (LinkState::Ready, Some(WriteState::Sent { .. })) => {
-            Some(l.t("A request is still waiting for its answer", "Запит ще чекає на відповідь"))
-        }
-        (LinkState::Ready, _) => None,
-        _ => Some(l.t("The device is not connected", "Пристрій не підключено")),
-    };
+    let busy = busy(l, d);
     let name = d.found.name.as_str();
     ui.horizontal_wrapped(|ui| {
         for g in groups() {
@@ -132,9 +182,7 @@ pub fn show(
         }
     });
     ui.add_space(12.0);
-    // A sent edit stays until the user closes its result: no other edit replaces it unseen.
-    let locked = edit.as_ref().filter(|e| e.device == i && e.stage != Stage::Editing);
-    let locked = locked.map(Edit::field);
+    let lock = locked(edit, i).map(|e| lock_text(l, e));
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(group)).size(16.0).family(bold()).color(p.text));
@@ -155,12 +203,12 @@ pub fn show(
         for (n, &f) in rows.iter().enumerate() {
             match edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
                 Some(e) => {
-                    editing(ui, p, l, e, (s, info, name), busy, &mut act);
+                    editing(ui, p, l, e, (s, info, name), busy, None, &mut act);
                     ui.add_space(6.0);
                 }
                 None => row(ui, p, &label(l, f), n + 1 == rows.len(), |ui| {
-                    if f.write.is_some() && change(ui, p, l, locked) {
-                        act = Some(Act::Edit(f));
+                    if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
+                        act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
                     let v = f.show(frame_of(f, s, info), false);
                     value(ui, p, if let Kind::Text(_) = f.kind { v } else { l.shown(&v, f.unit) });
@@ -168,57 +216,49 @@ pub fn show(
             }
         }
     });
-    let current = |f: &Field| f.read(frame_of(f, s, info));
-    match act {
-        Some(Act::Edit(f)) if locked.is_none() => *edit = Some(Edit::new(i, f, &current(f))),
-        Some(Act::Close) => *edit = None,
-        Some(Act::Write) => {
-            if let Some(e) = edit {
-                write(hub, e);
-            }
-        }
-        Some(Act::ReadBack) => {
-            // A read, not a write: the frames it brings come after the answer, so the edit
-            // takes them as its read-back.
-            let _ = hub.send(i, read_settings());
-        }
-        Some(Act::Edit(_)) | None => {}
-    }
+    apply(hub, i, edit, act);
 }
 
-/// A row's "Edit" button, off while the sent edit of `locked` is open; true when clicked.
-fn change(ui: &mut egui::Ui, p: Pal, l: Lang, locked: Option<&Field>) -> bool {
-    let t = RichText::new(l.t("Edit", "Змінити")).size(13.5).color(p.accent);
+/// A row's small bordered button (Edit, Show); off while `off` says why (on hover); true when
+/// clicked.
+pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) -> bool {
+    let t = RichText::new(text).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    let r = ui.add_enabled(locked.is_none(), b.corner_radius(8));
-    match locked {
-        Some(f) => {
-            let first = l.t("First close the write of", "Спершу закрийте запис");
-            r.on_disabled_hover_text(format!("{first}: {}", label(l, f))).clicked()
-        }
+    let r = ui.add_enabled(off.is_none(), b.corner_radius(8));
+    match off {
+        Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
     }
 }
 
+/// A row's "Edit" button, off while the window's sent edit (`lock`, its words) is open; true
+/// when clicked.
+pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, lock: Option<&str>) -> bool {
+    small(ui, p, l.t("Edit", "Змінити"), lock)
+}
+
 /// A line in a coloured box, radius 8 (a warning, a stage).
-fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
+pub(super) fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
     Frame::new().fill(bg).corner_radius(8).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(text).size(13.5).color(fg));
     });
 }
 
-/// The row being edited, in the page's background colour.
-fn editing(
+/// The row being edited, in the page's background colour. `reveal`: the Device page's Show of
+/// this passcode (a Show / Hide button by the input; the input masked unless shown).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn editing(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
     e: &mut Edit,
     (s, info, name): (&[u8; 300], &[u8; 300], &str),
     busy: Option<&str>,
+    reveal: Option<&mut bool>,
     act: &mut Option<Act>,
 ) {
-    let f = e.field();
+    let Some(f) = e.field() else { return };
     let c = e.check(s, info, name);
     Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -232,8 +272,18 @@ fn editing(
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
+                let mut masked = f.secret;
+                if let Some(on) = reveal.filter(|_| f.secret) {
+                    if small(ui, p, show_hide(l, *on), None) {
+                        *on = !*on;
+                    }
+                    masked = !*on;
+                }
+                // Narrower in a narrow column, never over the label.
                 let w = if let Kind::Text(_) = f.kind { 180.0 } else { 90.0 };
-                let r = ui.add_sized(vec2(w, 30.0), egui::TextEdit::singleline(&mut e.text));
+                let w = f32::min(w, ui.available_width()).max(60.0);
+                let input = egui::TextEdit::singleline(&mut e.text).password(masked);
+                let r = ui.add_sized(vec2(w, 30.0), input);
                 // A tick is for what it was given to: a new value is judged again.
                 if r.changed() {
                     e.understand(false, &[]);
@@ -249,6 +299,11 @@ fn editing(
     });
 }
 
+/// A passcode's Show / Hide button text: Hide while `shown`.
+pub(super) fn show_hide(l: Lang, shown: bool) -> &'static str {
+    if shown { l.t("Hide", "Сховати") } else { l.t("Show", "Показати") }
+}
+
 /// Was → becomes, the range, the warnings, the guards, Cancel / Write.
 #[allow(clippy::too_many_arguments)]
 fn input(
@@ -262,11 +317,11 @@ fn input(
     busy: Option<&str>,
     act: &mut Option<Act>,
 ) {
-    let f = e.field();
+    let Some(f) = e.field() else { return };
     let w = f.write.as_ref().expect("only a written field is edited");
     let dot = "   ·   ";
     let mut line = format!("{} {}", l.t("Was", "Було"), shown(l, f, was));
-    if let Ok(v) = &c.value {
+    if let Ok(Some(v)) = &c.value {
         line += &format!("  →  {} {}", l.t("becomes", "стане"), shown(l, f, v));
     }
     if let Some((lo, hi)) = w.range {
@@ -290,14 +345,32 @@ fn input(
         let t = format!("{}: {}", l.t("Careful", "Обережно"), l.t(why.0, why.1));
         ui.label(RichText::new(t).size(13.5).color(p.danger));
     }
+    confirm(ui, p, l, e, c, name, busy, l.t("Write", "Записати"), act);
+}
+
+/// The guards' inputs and the buttons: the device's name to type (Service), the tick "I
+/// understand", Cancel / `go` (Write or Run).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn confirm(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    e: &mut Edit,
+    c: &Check,
+    name: &str,
+    busy: Option<&str>,
+    go: &str,
+    act: &mut Option<Act>,
+) {
     if c.missing == Some(Missing::NoName) {
         let t = l.t(
-            "This device advertises no name: a Service write cannot be confirmed",
-            "Цей пристрій не має назви: службовий запис не підтвердити",
+            "This device advertises no name: a Service action cannot be confirmed",
+            "Цей пристрій не має назви: службову дію не підтвердити",
         );
         ui.label(RichText::new(t).size(13.5).color(p.danger));
     } else if c.need_name {
-        ui.horizontal(|ui| {
+        // Wrapped: in a narrow column the input goes below the request.
+        ui.horizontal_wrapped(|ui| {
             let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
             ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
             ui.add_sized(vec2(180.0, 30.0), egui::TextEdit::singleline(&mut e.typed_name));
@@ -313,7 +386,7 @@ fn input(
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let t = RichText::new(l.t("Write", "Записати")).size(14.5).family(bold());
+            let t = RichText::new(go).size(14.5).family(bold());
             let b = egui::Button::new(t.color(Color32::WHITE)).fill(p.accent).corner_radius(8);
             let r = ui.add_enabled(c.can_write && busy.is_none(), b.min_size(vec2(110.0, 32.0)));
             if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
@@ -327,7 +400,7 @@ fn input(
 }
 
 /// A bordered button with the text colour; true when clicked.
-fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
+pub(super) fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
     let t = RichText::new(text).size(14.5).color(p.text);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
     ui.add(b.corner_radius(8).min_size(vec2(0.0, 32.0))).clicked()
@@ -353,7 +426,7 @@ fn hint(l: Lang, f: &Field) -> String {
 }
 
 /// The BMS's answer in words.
-fn said(l: Lang, s: AckStatus) -> String {
+pub(super) fn said(l: Lang, s: AckStatus) -> String {
     match s {
         AckStatus::Accepted => l.t("accepted", "прийнято").into(),
         AckStatus::OutOfRange => l.t("out of range", "поза межами").into(),
@@ -373,7 +446,7 @@ fn outcome(
     busy: Option<&str>,
     act: &mut Option<Act>,
 ) {
-    let f = e.field();
+    let Some(f) = e.field() else { return };
     let maybe = l.t(
         "but the answer may belong to an earlier request: check the value read back",
         "але ця відповідь може бути на попередній запит: перевірте прочитане значення",
@@ -384,7 +457,8 @@ fn outcome(
             let sent = l.t("Sent", "Надіслано");
             let was = l.t("was", "було");
             let wait = l.t("waiting for the answer…", "чекаю на відповідь…");
-            (format!("{sent} ({was} {}): {wait}", shown(l, f, before)), p.muted, p.card)
+            let before = before.as_ref().map_or_else(|| "?".into(), |b| shown(l, f, b));
+            (format!("{sent} ({was} {before}): {wait}"), p.muted, p.card)
         }
         Stage::Accepted { .. } => {
             let t = l.t(
@@ -445,11 +519,7 @@ fn outcome(
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Closed by the user once there is a result to see, never while it is awaited.
-            let result = matches!(
-                e.stage,
-                Stage::Done { .. } | Stage::Refused(_) | Stage::NoAnswer | Stage::Unknown
-            );
-            if result && button(ui, p, l.t("Close", "Закрити")) {
+            if e.result() && button(ui, p, l.t("Close", "Закрити")) {
                 *act = Some(Act::Close);
             }
             // Also after an answer: the session's own read may go unanswered.

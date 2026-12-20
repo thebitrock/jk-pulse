@@ -1425,19 +1425,19 @@ mod tests {
         }
     }
 
-    /// Space-separated hex bytes into a request.
-    fn hex(s: &str) -> Request {
+    /// Space-separated hex bytes, 20 of them.
+    fn hex(s: &str) -> [u8; 20] {
         let v: Vec<u8> =
             s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
         v.try_into().expect("20 bytes")
     }
-    fn req(key: &str, s: &str) -> Request {
+    fn req(key: &str, s: &str) -> [u8; 20] {
         let f = field(key).unwrap();
-        f.request(&f.parse(s).unwrap()).unwrap()
+        *f.request(&f.parse(s).unwrap()).unwrap().bytes()
     }
-    fn cmd(key: &str, v: Option<Value>) -> Request {
+    fn cmd(key: &str, v: Option<Value>) -> [u8; 20] {
         let c = COMMANDS.iter().find(|c| c.key == key).unwrap();
-        command_request(c, v.as_ref()).unwrap()
+        *command_request(c, v.as_ref()).unwrap().bytes()
     }
     fn warns(key: &str, s: &str) -> Vec<String> {
         let f = field(key).unwrap();

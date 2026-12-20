@@ -325,7 +325,7 @@ impl Dev {
     /// from the next frame of `f`'s block. `Ok` only when the BMS accepted the request and, for
     /// a write, `v` was read back.
     fn send(&mut self, req: Request, write: Option<(&Field, &Value)>) -> Result<(), String> {
-        let code = req[4];
+        let code = req.code();
         self.tx.send(req).map_err(|_| "link lost before the request was sent")?;
         let until = Instant::now() + ANSWER_WAIT;
         let answer = loop {

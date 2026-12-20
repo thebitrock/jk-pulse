@@ -53,7 +53,7 @@ pub fn drive(mut link: Box<dyn Link>, requests: Receiver<Request>, events: Sende
             match a {
                 // A failed send stays in flight: whether it reached the BMS is unknown.
                 Action::Send(req) => {
-                    if link.send(&req).is_err() {
+                    if link.send(req.bytes()).is_err() {
                         return lost(&session);
                     }
                 }
@@ -164,7 +164,7 @@ mod tests {
                 .collect(),
         ];
         let (sent, events) = run(script, &[]);
-        assert_eq!(sent, vec![read_info().to_vec(), read_settings().to_vec()]);
+        assert_eq!(sent, [read_info(), read_settings()].map(|r| r.bytes().to_vec()));
         assert_eq!(short(&events), ["F03", "A97", "F01", "F03", "A96", "R", "F02", "F02", "L-"]);
     }
 
@@ -174,7 +174,8 @@ mod tests {
         let write = build(0x06, 4, &10u32.to_le_bytes()).unwrap();
         let script = vec![vec![ack()], vec![ack()], vec![]];
         let (sent, events) = run(script, &[write]);
-        assert_eq!(sent, vec![read_info().to_vec(), read_settings().to_vec(), write.to_vec()]);
+        let want = [read_info(), read_settings(), write].map(|r| r.bytes().to_vec());
+        assert_eq!(sent, want);
         // The write got no ack before the link died: its result is unknown, never "accepted".
         assert_eq!(short(&events), ["A97", "A96", "R", "L06"]);
     }

@@ -1,7 +1,40 @@
 //! JK02 requests: 20 bytes, `AA 55 90 EB`, code, length, body, zero padding, sum8 checksum;
 //! and the parser that turns the BMS's notifications back into frames and acks.
 
-pub type Request = [u8; 20];
+use crate::fields::{COMMANDS, FIELDS, Field};
+use std::fmt;
+
+/// One request, 20 bytes. Only the table makes one, so a code outside it never reaches the BMS
+/// (spec 4): `read_info`, `read_settings`, `Field::request` and `command_request`.
+///
+/// ```compile_fail
+/// // Not from bytes:
+/// jkble::session::Session::new(std::time::Instant::now()).queue([0xAA; 20]);
+/// ```
+///
+/// ```compile_fail
+/// // Nor from a code of one's choosing:
+/// let _ = jkble::frame::build(0x13, 0, &[]);
+/// ```
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Request([u8; 20]);
+
+impl Request {
+    pub fn code(&self) -> u8 {
+        self.0[4]
+    }
+
+    pub fn bytes(&self) -> &[u8; 20] {
+        &self.0
+    }
+}
+
+/// The code only: a passcode write carries the new passcode.
+impl fmt::Debug for Request {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Request(0x{:02X})", self.code())
+    }
+}
 
 /// Codes the app never sends (spec 4): building one is a bug, so it is refused here.
 pub const NEVER: [u8; 4] = [0xFF, 0xA3, 0xC4, 0xFE];
@@ -11,10 +44,22 @@ pub fn sum8(b: &[u8]) -> u8 {
     b.iter().fold(0u8, |a, &x| a.wrapping_add(x))
 }
 
-/// One request: `body` goes from byte 6 (at most 13 bytes), the rest is zero, byte 19 is the checksum.
-pub fn build(code: u8, len: u8, body: &[u8]) -> Result<Request, String> {
+/// The codes a request may carry: the two reads, and every write and command of the table.
+fn in_table(code: u8) -> bool {
+    let writes = |f: &Field| f.write.as_ref().is_some_and(|w| w.code == code);
+    matches!(code, 0x96 | 0x97)
+        || FIELDS.iter().any(writes)
+        || COMMANDS.iter().any(|c| c.code == code)
+}
+
+/// One request: `body` goes from byte 6 (at most 13 bytes), the rest is zero, byte 19 is the
+/// checksum. A code in `NEVER` or outside the table is refused, with no override (spec 4).
+pub(crate) fn build(code: u8, len: u8, body: &[u8]) -> Result<Request, String> {
     if NEVER.contains(&code) {
         return Err(format!("code 0x{code:02X} is never sent"));
+    }
+    if !in_table(code) {
+        return Err(format!("code 0x{code:02X} is not in the field table"));
     }
     if body.len() > 13 {
         return Err(format!("body is {} bytes, at most 13 fit in a request", body.len()));
@@ -25,17 +70,17 @@ pub fn build(code: u8, len: u8, body: &[u8]) -> Result<Request, String> {
     f[5] = len;
     f[6..6 + body.len()].copy_from_slice(body);
     f[19] = sum8(&f[..19]);
-    Ok(f)
+    Ok(Request(f))
 }
 
 /// Device info request (0x97).
 pub fn read_info() -> Request {
-    build(0x97, 0, &[]).expect("0x97 is not in NEVER")
+    build(0x97, 0, &[]).expect("0x97 is a read")
 }
 
 /// Settings request (0x96).
 pub fn read_settings() -> Request {
-    build(0x96, 0, &[]).expect("0x96 is not in NEVER")
+    build(0x96, 0, &[]).expect("0x96 is a read")
 }
 
 /// A frame from the BMS is always this long (header, type, counter, body, sum8).
@@ -155,30 +200,43 @@ impl Reassembler {
 mod tests {
     use super::*;
 
-    /// Space-separated hex bytes into a request.
-    fn hex(s: &str) -> Request {
+    /// Space-separated hex bytes, 20 of them.
+    fn hex(s: &str) -> [u8; 20] {
         let v: Vec<u8> = s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
         v.try_into().expect("20 bytes")
     }
 
     #[test]
     fn prepared_requests() {
-        assert_eq!(read_info(), hex("AA 55 90 EB 97 00 00 00 00 00 00 00 00 00 00 00 00 00 00 11"));
-        assert_eq!(read_settings(), hex("AA 55 90 EB 96 00 00 00 00 00 00 00 00 00 00 00 00 00 00 10"));
+        let info = hex("AA 55 90 EB 97 00 00 00 00 00 00 00 00 00 00 00 00 00 00 11");
+        assert_eq!(read_info().bytes(), &info);
+        let settings = hex("AA 55 90 EB 96 00 00 00 00 00 00 00 00 00 00 00 00 00 00 10");
+        assert_eq!(read_settings().bytes(), &settings);
         assert_eq!(
-            build(0x13, 4, &1000u32.to_le_bytes()).unwrap(),
-            hex("AA 55 90 EB 13 04 E8 03 00 00 00 00 00 00 00 00 00 00 00 7C")
+            build(0x13, 4, &1000u32.to_le_bytes()).unwrap().bytes(),
+            &hex("AA 55 90 EB 13 04 E8 03 00 00 00 00 00 00 00 00 00 00 00 7C")
         );
         assert_eq!(
-            build(0x30, 4, &1u32.to_le_bytes()).unwrap(),
-            hex("AA 55 90 EB 30 04 01 00 00 00 00 00 00 00 00 00 00 00 00 AF")
+            build(0x30, 4, &1u32.to_le_bytes()).unwrap().bytes(),
+            &hex("AA 55 90 EB 30 04 01 00 00 00 00 00 00 00 00 00 00 00 00 AF")
         );
+        assert_eq!(read_info().code(), 0x97);
     }
 
     #[test]
     fn never_sent_codes_refused() {
+        // Pinned: a code taken out of NEVER by mistake fails here, not on a battery.
+        assert_eq!(NEVER, [0xFF, 0xA3, 0xC4, 0xFE]);
         for c in NEVER {
             assert!(build(c, 0, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn codes_outside_the_table_refused() {
+        // 0xC0: a UART1 write the table does not use (R9); 0xA1 / 0xA7: reads plan 3 adds.
+        for c in [0x00, 0xA1, 0xA7, 0xC0] {
+            assert!(build(c, 0, &[]).is_err(), "{c:#x}");
         }
     }
 
@@ -189,7 +247,7 @@ mod tests {
 
     #[test]
     fn body_of_13_bytes_fits() {
-        let f = build(0x9F, 13, &[b'a'; 13]).unwrap();
+        let f = *build(0x9F, 13, &[b'a'; 13]).unwrap().bytes();
         assert_eq!(&f[6..19], &[b'a'; 13]);
         assert_eq!(f[19], sum8(&f[..19]));
     }

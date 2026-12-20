@@ -84,7 +84,7 @@ impl Session {
             // it is a late one (its request already gave up) and means nothing.
             Rx::Ack(status) => {
                 if let Some(s) = self.cur.take() {
-                    let code = s.req[4];
+                    let code = s.req.code();
                     out.push(Action::Emit(Event::Ack { code, status }));
                     if code == 0x96 && !self.ready {
                         self.ready = true;
@@ -106,7 +106,7 @@ impl Session {
     pub fn tick(&mut self, now: Instant) -> Vec<Action> {
         let mut out = Vec::new();
         if let Some(s) = self.cur.take_if(|s| now.saturating_duration_since(s.at) >= ACK_TIMEOUT) {
-            let code = s.req[4];
+            let code = s.req.code();
             if is_read(code) && !s.resent {
                 out.push(Action::Send(s.req));
                 self.cur = Some(Sent { req: s.req, at: now, resent: true });
@@ -140,7 +140,7 @@ impl Session {
 
     /// The code of the request waiting for its ack.
     pub fn in_flight(&self) -> Option<u8> {
-        self.cur.as_ref().map(|s| s.req[4])
+        self.cur.as_ref().map(|s| s.req.code())
     }
 
     /// 0x96 after a write, unless one is already waiting.
@@ -157,7 +157,7 @@ impl Session {
             return;
         }
         let Some(&req) = self.queue.front() else { return };
-        if !self.ready && !is_read(req[4]) {
+        if !self.ready && !is_read(req.code()) {
             return;
         }
         self.queue.pop_front();

@@ -1,9 +1,10 @@
 //! The field table: every value of frames 0x01 / 0x02 / 0x03 with its place, type, scale and
 //! unit, and the reading of a frame through it.
 //!
-//! Sources: `register-map.md` 2–4 and `bluetooth-jk02.md` 4.2 (jkbms docs); the 0x1114 switch
-//! bits the docs lack and the 0x1121 bits from the JK app 6.3.01. Groups and their order are
-//! the app's settings sections.
+//! Sources: `register-map.md` 2–4 and `bluetooth-jk02.md` 4.2 (jkbms docs); from the JK app
+//! 6.3.01, the 0x1114 switch bits the docs lack, the 0x1121 bits, and the rows marked
+//! "app only" (its status tab and About screen). Groups and their order are the app's settings
+//! sections.
 
 use Kind::*;
 
@@ -371,6 +372,49 @@ pub static FIELDS: &[Field] = &[
     Field { key: "discharge_sensor_voltage", addr: 0x12DA, kind: U16, unit: "mV",
         label: ("Discharge current sensor voltage", "Напруга датчика струму розряду"),
         group: STATUS, ..TEL },
+    // app only: the app's status tab; widths and scales from its reads (OneFragmentViewModel)
+    Field { key: "charge_pwm", addr: 0x12E0, kind: U16,
+        label: ("Charge PWM", "ШІМ заряду"), group: STATUS, ..TEL },
+    Field { key: "discharge_pwm", addr: 0x12E2, kind: U16,
+        label: ("Discharge PWM", "ШІМ розряду"), group: STATUS, ..TEL },
+    Field { key: "relay", addr: 0x12E8, kind: U8,
+        label: ("Relay", "Реле"), group: STATUS, ..TEL },
+    Field { key: "acc", addr: 0x12E9, kind: U8,
+        label: ("ACC", "ACC"), group: STATUS, ..TEL },
+    Field { key: "special_charger_on", addr: 0x12EA, kind: U8,
+        label: ("Special charger detected", "Спеціальне зарядне виявлено"),
+        group: STATUS, ..TEL },
+    Field { key: "startup_flag", addr: 0x12EB, kind: U8,
+        label: ("Startup flag", "Ознака запуску"), group: STATUS, ..TEL },
+    Field { key: "c_minus_voltage", addr: 0x12EC, kind: I8,
+        label: ("C− voltage (raw)", "Напруга C− (сире значення)"), group: STATUS, ..TEL },
+    Field { key: "mcu_id", addr: 0x12ED, kind: U8,
+        label: ("MCU ID", "Ідентифікатор MCU"), group: STATUS, ..TEL },
+    Field { key: "charger_plugged", addr: 0x12EF, kind: U8,
+        label: ("Charger plugged in", "Зарядний пристрій під'єднано"), group: STATUS, ..TEL },
+    Field { key: "pvd_trigger_time", addr: 0x12F4, kind: U32, scale: 0.1, unit: "s",
+        label: ("PVD trigger time", "Час спрацювання PVD"), group: STATUS, ..TEL },
+    Field { key: "charge_current_correction", addr: 0x12FE, kind: U16,
+        label: ("Charge current correction factor", "Коефіцієнт корекції струму заряду"),
+        group: STATUS, ..TEL },
+    Field { key: "current_limiter", addr: 0x130C, kind: U8,
+        label: ("Current limiter", "Обмежувач струму"), group: STATUS, ..TEL },
+    Field { key: "lcd_alarm", addr: 0x1313, kind: Bit { bit: 0, of: 1 },
+        label: ("Display buzzer alarm on", "Тривога зумера дисплея"), group: STATUS, ..TEL },
+    Field { key: "dry1_alarm", addr: 0x1313, kind: Bit { bit: 1, of: 1 },
+        label: ("Dry contact 1 alarm on", "Тривога сухого контакту 1"), group: STATUS, ..TEL },
+    Field { key: "dry2_alarm", addr: 0x1313, kind: Bit { bit: 2, of: 1 },
+        label: ("Dry contact 2 alarm on", "Тривога сухого контакту 2"), group: STATUS, ..TEL },
+    // The app shows "PACK Balance" as these two bits side by side, bit 3 first.
+    Field { key: "pack_balance_bit3", addr: 0x1313, kind: Bit { bit: 3, of: 1 },
+        label: ("Pack balance state, bit 3", "Стан балансування батарей, біт 3"),
+        group: STATUS, ..TEL },
+    Field { key: "pack_balance_bit4", addr: 0x1313, kind: Bit { bit: 4, of: 1 },
+        label: ("Pack balance state, bit 4", "Стан балансування батарей, біт 4"),
+        group: STATUS, ..TEL },
+    Field { key: "pack_balance_current", addr: 0x1314, kind: I8, scale: 0.1, unit: "A",
+        label: ("Pack balance current", "Струм балансування між батареями"),
+        group: STATUS, ..TEL },
 
     // Settings, in the app's sections (frame 0x01, and frame 0x03 from 0x1460 on)
     Field { key: "charge_mos_enable", addr: 0x1070,
@@ -617,8 +661,11 @@ pub static FIELDS: &[Field] = &[
     wire("wire_resistance_31", 0x1100), wire("wire_resistance_32", 0x1104),
 
     // Device info (frame 0x03)
-    Field { key: "model", addr: 0x1400, kind: Text(16),
+    // The app reads 15 model characters and the maximum cell count from 0x140F.
+    Field { key: "model", addr: 0x1400, kind: Text(15),
         label: ("Model", "Модель"), group: DEVICE, ..INF },
+    Field { key: "max_cells", addr: 0x140F, kind: U8,
+        label: ("Maximum cell count", "Найбільша кількість комірок"), group: DEVICE, ..INF },
     Field { key: "hardware_version", addr: 0x1410, kind: Text(8),
         label: ("Hardware version", "Версія апаратури"), group: DEVICE, ..INF },
     Field { key: "firmware_version", addr: 0x1418, kind: Text(8),
@@ -635,6 +682,11 @@ pub static FIELDS: &[Field] = &[
     Field { key: "can_library_version", addr: 0x1506, kind: U8,
         label: ("CAN protocol library version", "Версія бібліотеки протоколу CAN"),
         group: DEVICE, ..INF },
+    // app only: the About screen
+    Field { key: "hardware_option", addr: 0x14B8, kind: Text(12),
+        label: ("Hardware option", "Апаратний варіант"), group: DEVICE, ..INF },
+    Field { key: "mptl_version", addr: 0x14E7, kind: U8,
+        label: ("MPTL version", "Версія MPTL"), group: DEVICE, ..INF },
     Field { key: "bt_name", addr: 0x1428, kind: Text(16),
         label: ("Bluetooth name", "Назва Bluetooth"), group: DEVICE, ..INF },
     Field { key: "bt_passcode", addr: 0x1438, kind: Text(16), secret: true,
@@ -813,6 +865,28 @@ mod tests {
                 let (fa, fz) = (f.addr as usize, f.addr as usize + width(f.kind));
                 assert!(fz <= a || z <= fa, "{} overlaps {}", f.key, o.key);
             }
+        }
+    }
+
+    #[test]
+    fn model_and_max_cells() {
+        let i = info();
+        assert_eq!(text("model", &i), "JK-PB2A16S20P");
+        close(num("max_cells", &i), 16.0);
+    }
+
+    /// The app's status-tab fields (widths from the app's reads), against the telemetry vector.
+    #[test]
+    fn app_status_fields() {
+        let t = telemetry();
+        for (key, v) in [
+            ("charge_pwm", 0.0), ("discharge_pwm", 0.0), ("relay", 0.0), ("acc", 1.0),
+            ("special_charger_on", 1.0), ("startup_flag", 1.0), ("c_minus_voltage", 0.0),
+            ("mcu_id", 6.0), ("charger_plugged", 0.0), ("pvd_trigger_time", 0.0),
+            ("charge_current_correction", 1.0), ("current_limiter", 0.0), ("lcd_alarm", 0.0),
+            ("pack_balance_bit4", 0.0), ("pack_balance_current", 0.0),
+        ] {
+            assert!((num(key, &t) - v).abs() < 1e-9, "{key}");
         }
     }
 }

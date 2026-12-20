@@ -1,0 +1,422 @@
+//! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
+//! egui in here: the V19.30 vectors test it.
+
+use jkble::fields::{Block, FIELDS, Field, Value, field};
+use std::time::Duration;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flow {
+    Charging,
+    Discharging,
+    Idle,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Alarm {
+    /// The bit of the alarm word (0x12A0).
+    pub bit: u8,
+    pub en: &'static str,
+    pub uk: &'static str,
+    /// Seconds until the protection releases, when the BMS counts them down.
+    pub release_s: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Overview {
+    pub soc: f64,
+    pub flow: Flow,
+    pub volts: f64,
+    pub amps: f64,
+    pub watts: f64,
+    /// T1 to T5, then the MOSFET; `None` for an absent sensor.
+    pub temps: [Option<f64>; 6],
+    pub remaining_ah: f64,
+    pub nominal_ah: f64,
+    pub cycles: u32,
+    pub soh: f64,
+    pub charge_mos: bool,
+    pub discharge_mos: bool,
+    pub balancing: bool,
+    /// Bulk, Absorption or Float.
+    pub stage: Option<&'static str>,
+    /// To full while charging, to empty while discharging.
+    pub time_left: Option<Duration>,
+    pub alarms: Vec<Alarm>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cell {
+    /// The cell's number as the pack counts it, from 1.
+    pub n: usize,
+    pub volts: f64,
+    /// From the average, in whole millivolts.
+    pub dev_mv: f64,
+    pub lead_mohm: f64,
+    pub is_min: bool,
+    pub is_max: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Cells {
+    pub cells: Vec<Cell>,
+    pub avg: f64,
+    pub spread_mv: f64,
+    /// The deviation bars' end: at least 6 mV, else the largest deviation rounded up.
+    pub scale_mv: f64,
+    pub balancing: bool,
+}
+
+/// A frame's number by its table key; the keys are the table's, so a wrong one is a bug.
+fn num(f: &[u8; 300], key: &str) -> f64 {
+    match field(key).unwrap_or_else(|| panic!("no field {key}")).read(f) {
+        Value::Num(n) => n,
+        Value::Text(_) => panic!("{key} is text"),
+    }
+}
+
+/// A temperature; `None` for an absent sensor (raw -2000 or less, shown as -200.0 °C).
+fn temp(t: &[u8; 300], key: &str) -> Option<f64> {
+    Some(num(t, key)).filter(|&c| c > -200.0)
+}
+
+/// Hours to charge or discharge the capacity left at `amps`; `None` when idle or when there is
+/// nothing to wait for (at or past full, or empty).
+fn time_left(flow: Flow, amps: f64, remaining: f64, nominal: f64) -> Option<Duration> {
+    let hours = match flow {
+        Flow::Charging => (nominal - remaining) / amps,
+        Flow::Discharging => remaining / -amps,
+        Flow::Idle => return None,
+    };
+    (hours.is_finite() && hours > 0.0).then(|| Duration::from_secs_f64(hours * 3600.0))
+}
+
+pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
+    let amps = num(t, "pack_current");
+    let flow = match amps {
+        a if a.abs() <= 0.1 => Flow::Idle,
+        a if a > 0.0 => Flow::Charging,
+        _ => Flow::Discharging,
+    };
+    let (remaining_ah, nominal_ah) = (num(t, "remaining_capacity"), num(s, "nominal_capacity"));
+    Overview {
+        soc: num(t, "soc"),
+        flow,
+        volts: num(t, "pack_voltage"),
+        amps,
+        watts: num(t, "pack_power"),
+        temps: [
+            "temperature_1",
+            "temperature_2",
+            "temperature_3",
+            "temperature_4",
+            "temperature_5",
+            "mos_temperature",
+        ]
+        .map(|k| temp(t, k)),
+        remaining_ah,
+        nominal_ah,
+        cycles: num(t, "cycle_count") as u32,
+        soh: num(t, "soh"),
+        charge_mos: num(t, "charge_mos_on") != 0.0,
+        discharge_mos: num(t, "discharge_mos_on") != 0.0,
+        balancing: num(t, "balance_state") != 0.0,
+        stage: match num(t, "charge_stage") as u32 {
+            0 => Some("Bulk"),
+            1 => Some("Absorption"),
+            2 => Some("Float"),
+            _ => None,
+        },
+        time_left: time_left(flow, amps, remaining_ah, nominal_ah),
+        alarms: alarms(t),
+    }
+}
+
+pub fn cells(t: &[u8; 300]) -> Cells {
+    let mask = num(t, "cell_mask") as u32;
+    let (min_i, max_i) = (num(t, "cell_min_index") as usize, num(t, "cell_max_index") as usize);
+    let mut cells: Vec<Cell> = (0..32usize)
+        .filter(|i| mask >> i & 1 == 1)
+        .map(|i| Cell {
+            n: i + 1,
+            volts: num(t, &format!("cell_{:02}", i + 1)),
+            dev_mv: 0.0,
+            lead_mohm: num(t, &format!("lead_resistance_{:02}", i + 1)),
+            is_min: i == min_i,
+            is_max: i == max_i,
+        })
+        .collect();
+    // The BMS's average; a frame without one (0) gets the mean of the present cells.
+    let mut avg = num(t, "cell_average");
+    if avg == 0.0 && !cells.is_empty() {
+        avg = cells.iter().map(|c| c.volts).sum::<f64>() / cells.len() as f64;
+    }
+    let mv = |v: f64| (v * 1000.0).round();
+    for c in &mut cells {
+        c.dev_mv = mv(c.volts) - mv(avg);
+    }
+    let widest = cells.iter().map(|c| c.dev_mv.abs()).fold(0.0, f64::max);
+    Cells {
+        cells,
+        avg,
+        spread_mv: mv(num(t, "cell_delta")),
+        scale_mv: widest.ceil().max(6.0),
+        balancing: num(t, "balance_state") != 0.0,
+    }
+}
+
+/// The 0x12A0 alarm word's bits (`register-map.md` 3), English and Ukrainian, by bit number.
+const ALARMS: [(&str, &str); 29] = [
+    ("Balance-wire resistance abnormal", "Опір балансувального дроту поза нормою"),
+    ("MOSFET over-temperature", "Перегрів MOSFET"),
+    ("Cell count differs from the settings", "Кількість комірок не збігається з налаштуванням"),
+    ("Current sensor fault", "Несправність датчика струму"),
+    ("Fully charged (a status, not a fault)", "Повністю заряджено (не несправність)"),
+    ("Battery over-voltage", "Перенапруга батареї"),
+    ("Charge over-current", "Перевищення струму заряду"),
+    ("Charge short circuit", "Коротке замикання під час заряду"),
+    ("Charge over-temperature", "Перегрів під час заряду"),
+    ("Charge under-temperature", "Занадто холодно для заряду"),
+    ("CPUAUX fault", "Збій CPUAUX"),
+    ("Cell under-voltage", "Низька напруга комірки"),
+    ("Battery under-voltage", "Низька напруга батареї"),
+    ("Discharge over-current", "Перевищення струму розряду"),
+    ("Discharge short circuit", "Коротке замикання під час розряду"),
+    ("Discharge over-temperature", "Перегрів під час розряду"),
+    ("Charge MOS fault", "Несправність MOS заряду"),
+    ("Discharge MOS fault", "Несправність MOS розряду"),
+    ("GPS disconnected", "GPS від'єднано"),
+    ("Setup passcode is still the factory one", "Пароль налаштувань досі заводський"),
+    ("Discharge turn-on failed", "Не вдалося увімкнути розряд"),
+    ("Battery over-temperature warning", "Попередження: перегрів батареї"),
+    ("Temperature sensor fault", "Несправність датчика температури"),
+    ("Parallel limiter module fault", "Несправність модуля паралельного обмежувача"),
+    ("Short-circuit protection failed to release", "Не вдалося зняти захист від КЗ"),
+    ("Discharge over-current, level 2", "Перевищення струму розряду, рівень 2"),
+    ("Discharge over-current, level 3", "Перевищення струму розряду, рівень 3"),
+    ("Discharge under-temperature warning", "Попередження: занадто холодно для розряду"),
+    ("GPS remote lock", "Віддалене блокування через GPS"),
+];
+
+/// The telemetry field that counts down to the release of an alarm's protection
+/// (the app's status tab, inventory 1.5).
+fn release_key(bit: usize) -> Option<&'static str> {
+    Some(match bit {
+        4 => "ovp_release",
+        6 => "charge_ocp_release",
+        7 => "charge_scp_release",
+        11 => "uvp_release",
+        13 | 25 | 26 => "discharge_ocp_release",
+        14 => "discharge_scp_release",
+        _ => return None,
+    })
+}
+
+/// The alarms that are set, by bit; a countdown shows only while it runs (not 0).
+pub fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
+    let word = num(t, "alarms") as u32;
+    ALARMS
+        .iter()
+        .enumerate()
+        .filter(|&(bit, _)| word >> bit & 1 == 1)
+        .map(|(bit, &(en, uk))| Alarm {
+            bit: bit as u8,
+            en,
+            uk,
+            release_s: release_key(bit).map(|k| num(t, k) as u32).filter(|&s| s > 0),
+        })
+        .collect()
+}
+
+/// Every telemetry field in table order with its shown value ("NA" for an absent sensor).
+pub fn status_rows(t: &[u8; 300]) -> Vec<(&'static Field, String)> {
+    FIELDS.iter().filter(|f| f.block == Block::Telemetry).map(|f| (f, f.show(t, false))).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use jkble::fields::byte;
+
+    const T: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
+    const S: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings.bin");
+
+    fn close(a: f64, b: f64) {
+        assert!((a - b).abs() < 1e-9, "{a} is not {b}");
+    }
+
+    /// A copy of the telemetry vector with `key`'s bytes replaced.
+    fn with(t: &[u8; 300], key: &str, le: &[u8]) -> [u8; 300] {
+        let f = field(key).unwrap();
+        let b = byte(f.block, f.addr);
+        let mut c = *t;
+        c[b..b + le.len()].copy_from_slice(le);
+        c
+    }
+
+    fn amps(ma: i32) -> [u8; 300] {
+        with(T, "pack_current", &ma.to_le_bytes())
+    }
+
+    #[test]
+    fn overview_of_vector() {
+        let o = overview(T, S);
+        close(o.soc, 98.0);
+        assert_eq!(o.flow, Flow::Idle);
+        close(o.volts, 53.229);
+        close(o.amps, 0.0);
+        assert_eq!(o.temps[0], Some(20.0));
+        assert_eq!(o.temps[5], Some(21.4));
+        assert!(o.temps.iter().all(Option::is_some));
+        close(o.nominal_ah, 100.0);
+        close(o.remaining_ah, 98.251);
+        assert_eq!((o.cycles, o.soh), (2, 100.0));
+        assert!(o.charge_mos && o.discharge_mos && !o.balancing);
+        assert_eq!(o.stage, Some("Bulk"));
+        assert_eq!(o.time_left, None);
+        assert!(o.alarms.is_empty());
+    }
+
+    #[test]
+    fn flow_and_time_left() {
+        let secs = |t: &[u8; 300]| overview(t, S).time_left.map(|d| d.as_secs_f64());
+        // 0.1 A is still idle; a hair more is not.
+        assert_eq!(overview(&amps(100), S).flow, Flow::Idle);
+        assert_eq!(overview(&amps(-100), S).flow, Flow::Idle);
+        assert_eq!(overview(&amps(101), S).flow, Flow::Charging);
+        assert_eq!(overview(&amps(-101), S).flow, Flow::Discharging);
+        assert_eq!(secs(&amps(100)), None);
+        // Charging: (100 - 98.251) Ah at 10 A; discharging: 98.251 Ah at 20 A.
+        close(secs(&amps(10_000)).unwrap(), 1.749 / 10.0 * 3600.0);
+        close(secs(&amps(-20_000)).unwrap(), 98.251 / 20.0 * 3600.0);
+        // Already at or above the nominal capacity: nothing left to fill.
+        let full = with(&amps(10_000), "remaining_capacity", &100_000i32.to_le_bytes());
+        assert_eq!(secs(&full), None);
+        let empty = with(&amps(-10_000), "remaining_capacity", &0i32.to_le_bytes());
+        assert_eq!(secs(&empty), None);
+    }
+
+    #[test]
+    fn overview_reads_balancing_and_stage() {
+        let t = with(T, "balance_state", &[2]);
+        assert!(overview(&t, S).balancing);
+        assert!(cells(&t).balancing);
+        let t = with(T, "charge_stage", &[2]);
+        assert_eq!(overview(&t, S).stage, Some("Float"));
+        let t = with(T, "charge_stage", &[9]);
+        assert_eq!(overview(&t, S).stage, None);
+    }
+
+    #[test]
+    fn cells_of_vector() {
+        let c = cells(T);
+        assert_eq!(c.cells.len(), 16);
+        close(c.avg, 3.327);
+        close(c.spread_mv, 2.0);
+        close(c.scale_mv, 6.0);
+        assert!(!c.balancing);
+        let one = &c.cells[0];
+        assert_eq!(one.n, 1);
+        close(one.volts, 3.326);
+        close(one.dev_mv, -1.0);
+        close(one.lead_mohm, 65.0);
+        // The vector's indexes: lowest 0, highest 7 (numbers #1 and #8).
+        let min: Vec<_> = c.cells.iter().filter(|c| c.is_min).map(|c| c.n).collect();
+        let max: Vec<_> = c.cells.iter().filter(|c| c.is_max).map(|c| c.n).collect();
+        assert_eq!((min, max), (vec![1], vec![8]));
+        close(c.cells[7].dev_mv, 1.0);
+    }
+
+    #[test]
+    fn cells_only_in_mask_and_scale_follows_deviation() {
+        // Cells 1 and 3 only; cell 3 is 13 mV above the average.
+        let t = with(T, "cell_mask", &0b101u32.to_le_bytes());
+        let t = with(&t, "cell_03", &3340u16.to_le_bytes());
+        let c = cells(&t);
+        assert_eq!(c.cells.iter().map(|c| c.n).collect::<Vec<_>>(), [1, 3]);
+        close(c.cells[1].dev_mv, 13.0);
+        close(c.scale_mv, 13.0);
+        // A BMS that sends no average: the mean of the present cells stands in for it.
+        let t = with(&t, "cell_average", &0u16.to_le_bytes());
+        close(cells(&t).avg, (3.326 + 3.340) / 2.0);
+    }
+
+    #[test]
+    fn absent_sensor_is_none() {
+        let t = with(T, "temperature_3", &(-2000i16).to_le_bytes());
+        let t = with(&t, "temperature_4", &(-1999i16).to_le_bytes());
+        let o = overview(&t, S);
+        assert_eq!(o.temps[2], None);
+        assert_eq!(o.temps[3], Some(-199.9)); // one step above the absent mark is a reading
+        let row = |key: &str| {
+            status_rows(&t).into_iter().find(|(f, _)| f.key == key).unwrap().1
+        };
+        assert_eq!(row("temperature_3"), "NA");
+        assert_eq!(row("temperature_4"), "-199.9 °C");
+    }
+
+    #[test]
+    fn alarm_bits_named_with_countdown() {
+        let t = with(T, "alarms", &(1u32 << 4).to_le_bytes());
+        let t = with(&t, "ovp_release", &30u16.to_le_bytes());
+        let a = alarms(&t);
+        assert_eq!(a.len(), 1);
+        assert_eq!((a[0].bit, a[0].release_s), (4, Some(30)));
+        assert!(!a[0].en.is_empty() && !a[0].uk.is_empty());
+        assert_eq!(overview(&t, S).alarms, a);
+    }
+
+    #[test]
+    fn alarm_countdown_registers() {
+        // Each protection bit reads its own register; bits with none, or an idle one, give None.
+        let word = |bits: &[u32]| bits.iter().fold(0u32, |w, b| w | 1 << b).to_le_bytes();
+        let mut t = with(T, "alarms", &word(&[0, 4, 6, 7, 11, 13, 14, 25, 26]));
+        for (key, s) in [
+            ("ovp_release", 1u16),
+            ("charge_ocp_release", 2),
+            ("charge_scp_release", 3),
+            ("uvp_release", 4),
+            ("discharge_ocp_release", 5),
+            ("discharge_scp_release", 6),
+        ] {
+            t = with(&t, key, &s.to_le_bytes());
+        }
+        let got: Vec<_> = alarms(&t).iter().map(|a| (a.bit, a.release_s)).collect();
+        let want = [
+            (0, None),
+            (4, Some(1)),
+            (6, Some(2)),
+            (7, Some(3)),
+            (11, Some(4)),
+            (13, Some(5)),
+            (14, Some(6)),
+            (25, Some(5)),
+            (26, Some(5)),
+        ];
+        assert_eq!(got, want);
+        // A countdown at 0 is no countdown.
+        let t = with(&t, "ovp_release", &0u16.to_le_bytes());
+        assert_eq!(alarms(&t)[1].release_s, None);
+    }
+
+    #[test]
+    fn every_alarm_bit_has_both_names() {
+        let t = with(T, "alarms", &0x1FFF_FFFFu32.to_le_bytes());
+        let a = alarms(&t);
+        assert_eq!(a.iter().map(|a| a.bit).collect::<Vec<_>>(), (0..29).collect::<Vec<_>>());
+        for x in &a {
+            assert!(!x.en.is_empty() && !x.uk.is_empty() && x.en != x.uk, "bit {}", x.bit);
+        }
+    }
+
+    #[test]
+    fn status_rows_are_every_telemetry_field_in_order() {
+        let rows = status_rows(T);
+        let keys: Vec<_> = rows.iter().map(|(f, _)| f.key).collect();
+        let want: Vec<_> =
+            FIELDS.iter().filter(|f| f.block == Block::Telemetry).map(|f| f.key).collect();
+        assert_eq!(keys, want);
+        assert_eq!(keys[0], "cell_01");
+        let soc = rows.iter().find(|(f, _)| f.key == "soc").unwrap();
+        assert_eq!(soc.1, "98 %");
+    }
+}

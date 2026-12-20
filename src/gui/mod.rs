@@ -2,6 +2,8 @@
 //! Bluetooth: the hub's threads connect and talk, the window only polls what they brought.
 
 mod i18n;
+#[allow(dead_code)] // until the Overview, Cells and Status pages use it
+mod model;
 mod theme;
 
 use eframe::egui::{

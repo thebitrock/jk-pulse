@@ -296,6 +296,10 @@ impl eframe::App for App {
         if self.viewed != viewed {
             self.viewed = viewed;
             if let (Page::Settings, Some(i)) = (self.page, self.cur) {
+                // A sent edit's row is where its result is seen and closed.
+                if let Some(e) = self.edit.as_ref().filter(|e| e.stage != Stage::Editing) {
+                    self.group = e.field().group;
+                }
                 settings::opened(&mut self.hub, i, Instant::now());
             }
         }
@@ -516,7 +520,8 @@ fn shot_list() -> Vec<Shot> {
         v.push(settings("edit-", theme, lang, demo_edit("cell_rcv", "3.620")));
     }
     let mut ticked = demo_edit("cell_rcv", "3.620");
-    ticked.understood = true;
+    let shown = ticked.check(SETTINGS, INFO, "").warnings;
+    ticked.understand(true, &shown);
     v.push(settings("ticked-", Dark, Lang::En, ticked));
     for lang in [Lang::Uk, Lang::En] {
         let named = settings("named-", Light, lang, demo_edit("emergency_duration", "10"));
@@ -806,5 +811,50 @@ mod tests {
         let d = &mut app.hub.devices[0];
         (d.settings_at, d.write) = (old, Some(jkble::hub::WriteState::Sent { code: 0x06 }));
         assert_eq!(open(&mut app, Page::Settings), None, "a request waits");
+    }
+
+    /// The send-time gate (the Write button's state may be a frame old): `settings::write`
+    /// sends nothing until the guards are met, then exactly one request.
+    #[test]
+    fn write_sends_nothing_until_the_guards_are_met() {
+        let mut hub = demo_hub();
+        // Whether `e` reached the hub; the demo hub answers nothing, so its slot is freed.
+        let sent = |e: &mut Edit, hub: &mut Hub| {
+            let before = e.stage.clone();
+            settings::write(hub, e);
+            let d = &mut hub.devices[0];
+            d.write = None;
+            let went = d.last_sent.take().is_some();
+            // Sent exactly when the edit moved on (from Editing to Sent).
+            assert_eq!(went, e.stage != before, "{}", e.key);
+            went
+        };
+        let warnings = |e: &Edit| e.check(SETTINGS, INFO, "JK-TEST").warnings;
+        // Careful (cell count) and a warning (RCV above OVP; a Normal field out of range):
+        // nothing without the tick, one request with it.
+        let guarded = [("cell_count", "17"), ("cell_rcv", "3.7"), ("balance_trigger_delta", "1.5")];
+        for (key, text) in guarded {
+            let mut e = demo_edit(key, text);
+            assert!(!sent(&mut e, &mut hub), "{key} unticked");
+            let w = warnings(&e);
+            e.understand(true, &w);
+            assert!(sent(&mut e, &mut hub), "{key} ticked");
+            assert!(!sent(&mut e, &mut hub), "{key} once");
+        }
+        // Service: a wrong name, a device that advertises none, then the name.
+        let mut e = demo_edit("emergency_duration", "10");
+        e.understand(true, &[]);
+        e.typed_name = "JK-TES".into();
+        assert!(!sent(&mut e, &mut hub), "a wrong name");
+        hub.devices[0].found.name = String::new();
+        e.typed_name = String::new();
+        assert!(!sent(&mut e, &mut hub), "no advertised name");
+        hub.devices[0].found.name = "JK-TEST".into();
+        e.typed_name = "JK-TEST".into();
+        assert!(sent(&mut e, &mut hub), "the name");
+        // A value between two steps is never rounded to one.
+        let mut e = demo_edit("balance_trigger_delta", "0.0115");
+        e.understand(true, &[]);
+        assert!(!sent(&mut e, &mut hub), "0.0115 V");
     }
 }

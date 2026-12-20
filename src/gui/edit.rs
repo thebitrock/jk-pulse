@@ -18,7 +18,8 @@ pub enum Stage {
     /// The BMS answered `status`, but the answer may be an earlier request's (the session's
     /// `certain` false): the value read back decides.
     Unsure { code: u8, status: AckStatus },
-    /// The value read back after the answer; `matches`: it is the value written.
+    /// The value read back after the answer; `matches`: it is the value written. Final: a
+    /// later frame (a change made elsewhere) does not change what this write read back.
     Done { read_back: Value, matches: bool },
     /// The BMS refused, and the answer is surely this write's: nothing is read back.
     Refused(AckStatus),
@@ -35,12 +36,15 @@ pub struct Edit {
     pub device: usize,
     pub key: &'static str,
     pub text: String,
+    /// "I understand" ticked; it counts only for the warnings it was given under (`understand`).
     pub understood: bool,
     pub typed_name: String,
     pub stage: Stage,
     /// The hub's answer this edit took (the `Done` row words it too).
     pub answer: Option<WriteState>,
     f: &'static Field,
+    /// The warnings shown when the tick was given.
+    ticked: Vec<Warning>,
 }
 
 /// What is typed, judged: the value, its warnings, what the guards need and still miss.
@@ -49,6 +53,8 @@ pub struct Check {
     pub warnings: Vec<Warning>,
     /// The tick "I understand": a Careful field, or any warning.
     pub need_understood: bool,
+    /// The tick is given, and for these warnings (`Edit::understand`).
+    pub understood: bool,
     /// The device's name typed: a Service field.
     pub need_name: bool,
     pub can_write: bool,
@@ -79,6 +85,7 @@ impl Edit {
             stage: Stage::Editing,
             answer: None,
             f,
+            ticked: Vec::new(),
         }
     }
 
@@ -100,9 +107,17 @@ impl Edit {
         let need_understood =
             matches!(guard(None, Some(device_name)), Some(Missing::Confirm { .. }));
         let need_name = matches!(guard(Some(f.key), None), Some(Missing::Name | Missing::NoName));
-        let missing = guard(self.understood.then_some(f.key), Some(&self.typed_name));
+        // A tick given under other warnings (the frames changed since) is no tick.
+        let understood = self.understood && self.ticked == warnings;
+        let missing = guard(understood.then_some(f.key), Some(&self.typed_name));
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
-        Check { value, warnings, need_understood, need_name, can_write, missing }
+        Check { value, warnings, need_understood, understood, need_name, can_write, missing }
+    }
+
+    /// Ticks (or unticks) "I understand" for `warnings`, the ones shown now.
+    pub fn understand(&mut self, on: bool, warnings: &[Warning]) {
+        self.understood = on;
+        self.ticked = warnings.to_vec();
     }
 
     /// `Hub::send` took the write (code `code`); `before` is the value read before it.
@@ -131,7 +146,10 @@ impl Edit {
     /// A frame that came after the answer (the window's to tell): of this field's block, it
     /// holds the value read back.
     pub fn on_frame(&mut self, f: &[u8; 300]) {
-        let waits = !matches!(self.stage, Stage::Editing | Stage::Sent { .. } | Stage::Refused(_));
+        let waits = matches!(
+            self.stage,
+            Stage::Accepted { .. } | Stage::Unsure { .. } | Stage::NoAnswer | Stage::Unknown
+        );
         if !waits || f[4] != self.f.block as u8 {
             return;
         }
@@ -210,7 +228,7 @@ mod tests {
         let c = check(&e);
         assert_eq!(c.value, Ok(Value::Num(17.0)));
         assert_eq!((c.need_understood, c.need_name, c.can_write), (true, false, false));
-        e.understood = true;
+        e.understand(true, &c.warnings);
         assert!(can(&e));
     }
 
@@ -222,7 +240,7 @@ mod tests {
         let rule = Warning::Chain { rule: "RCV < OVP", other: 3.6, unit: "V" };
         assert!(c.warnings.contains(&rule), "{:?}", c.warnings);
         assert!(c.need_understood && !c.can_write);
-        e.understood = true;
+        e.understand(true, &c.warnings);
         assert!(can(&e));
         // A Normal field: free without a warning, ticked with one.
         let c = check(&edit(DELTA, "0.011"));
@@ -231,7 +249,7 @@ mod tests {
         let c = check(&far);
         assert_eq!(c.warnings, vec![Warning::OutOfRange { lo: 0.003, hi: 0.998, unit: "V" }]);
         assert!(c.need_understood && !c.can_write);
-        far.understood = true;
+        far.understand(true, &c.warnings);
         assert!(can(&far));
         // Never rounded: a value between two steps cannot be written.
         let c = check(&edit(DELTA, "0.0115"));
@@ -247,7 +265,7 @@ mod tests {
             e.typed_name = typed.into();
             assert!(!can(&e), "{typed:?}");
         }
-        e.understood = true;
+        e.understand(true, &[]);
         assert!(!can(&e), "a tick is no name");
         e.typed_name = NAME.into();
         assert!(can(&e));
@@ -273,6 +291,9 @@ mod tests {
         e.on_frame(&back);
         assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
         assert!(!can(&e));
+        // Final: a later change made elsewhere is not this write's read-back.
+        e.on_frame(SETTINGS);
+        assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
         // Accepted, but the value read back is not the one written.
         let (mut e, code) = written("0.011");
         e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
@@ -325,6 +346,29 @@ mod tests {
         assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
         assert!(!can(&e));
         assert!(can(&edit(DELTA, "0.011")), "a new edit may go");
+    }
+
+    /// A tick holds only for the warnings it was given under: frames that change them (a
+    /// re-read, a read-back, a reconnect) take it back, at the send-time check too.
+    #[test]
+    fn tick_is_for_the_warnings_it_was_given_under() {
+        // RCV 3.5 V: Careful, no warning with OVP at 3.6 V.
+        let mut e = edit("cell_rcv", "3.5");
+        let c = check(&e);
+        assert!(c.warnings.is_empty() && c.need_understood);
+        e.understand(true, &c.warnings);
+        assert!(can(&e) && check(&e).understood);
+        // OVP now 3.4 V: RCV < OVP is broken; the tick was not given for that.
+        let lower = settings_with("cell_ovp", 3400);
+        let c = e.check(&lower, INFO, NAME);
+        assert!(!c.warnings.is_empty() && !c.understood && !c.can_write);
+        e.understand(true, &c.warnings);
+        assert!(e.check(&lower, INFO, NAME).can_write);
+        assert!(!can(&e), "back to the first frames: other warnings again");
+        // Set straight, without its warnings, the tick counts only where there are none.
+        let mut far = edit(DELTA, "1.5");
+        far.understood = true;
+        assert!(!can(&far));
     }
 
     /// Review Focus 2: another device becomes the current one while editing.

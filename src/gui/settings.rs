@@ -132,10 +132,9 @@ pub fn show(
         }
     });
     ui.add_space(12.0);
-    // An edit waiting for its answer or its read-back is closed first: another would hide it.
-    let waits =
-        |e: &Edit| !matches!(e.stage, Stage::Editing | Stage::Done { .. } | Stage::Refused(_));
-    let locked = edit.as_ref().filter(|e| e.device == i && waits(e)).map(Edit::field);
+    // A sent edit stays until the user closes its result: no other edit replaces it unseen.
+    let locked = edit.as_ref().filter(|e| e.device == i && e.stage != Stage::Editing);
+    let locked = locked.map(Edit::field);
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(group)).size(16.0).family(bold()).color(p.text));
@@ -149,8 +148,10 @@ pub fn show(
             note(ui, p, chain, 12.5);
         }
         ui.add_space(6.0);
+        // The edit's own row even if no longer listed (a lower cell count): it is closed there.
+        let open = |f: &Field| edit.as_ref().is_some_and(|e| e.key == f.key && e.device == i);
         let rows: Vec<&'static Field> =
-            FIELDS.iter().filter(|f| f.group == *group && listed(f, s)).collect();
+            FIELDS.iter().filter(|f| f.group == *group && (listed(f, s) || open(f))).collect();
         for (n, &f) in rows.iter().enumerate() {
             match edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
                 Some(e) => {
@@ -169,7 +170,7 @@ pub fn show(
     });
     let current = |f: &Field| f.read(frame_of(f, s, info));
     match act {
-        Some(Act::Edit(f)) => *edit = Some(Edit::new(i, f, &current(f))),
+        Some(Act::Edit(f)) if locked.is_none() => *edit = Some(Edit::new(i, f, &current(f))),
         Some(Act::Close) => *edit = None,
         Some(Act::Write) => {
             if let Some(e) = edit {
@@ -181,19 +182,19 @@ pub fn show(
             // takes them as its read-back.
             let _ = hub.send(i, read_settings());
         }
-        None => {}
+        Some(Act::Edit(_)) | None => {}
     }
 }
 
-/// A row's "Edit" button, off while the edit of `locked` waits; true when clicked.
+/// A row's "Edit" button, off while the sent edit of `locked` is open; true when clicked.
 fn change(ui: &mut egui::Ui, p: Pal, l: Lang, locked: Option<&Field>) -> bool {
     let t = RichText::new(l.t("Edit", "Змінити")).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
     let r = ui.add_enabled(locked.is_none(), b.corner_radius(8));
     match locked {
         Some(f) => {
-            let wait = l.t("Waiting for the write of", "Чекаю на результат запису");
-            r.on_disabled_hover_text(format!("{wait}: {}", label(l, f))).clicked()
+            let first = l.t("First close the write of", "Спершу закрийте запис");
+            r.on_disabled_hover_text(format!("{first}: {}", label(l, f))).clicked()
         }
         None => r.clicked(),
     }
@@ -235,7 +236,7 @@ fn editing(
                 let r = ui.add_sized(vec2(w, 30.0), egui::TextEdit::singleline(&mut e.text));
                 // A tick is for what it was given to: a new value is judged again.
                 if r.changed() {
-                    e.understood = false;
+                    e.understand(false, &[]);
                 }
             });
         });
@@ -305,7 +306,11 @@ fn input(
     ui.horizontal(|ui| {
         if c.need_understood {
             let t = RichText::new(l.t("I understand", "Я розумію")).size(14.0).color(p.text);
-            ui.checkbox(&mut e.understood, t);
+            // Shown unticked once the warnings differ from the ones it was given under.
+            let mut on = c.understood;
+            if ui.checkbox(&mut on, t).changed() {
+                e.understand(on, &c.warnings);
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let t = RichText::new(l.t("Write", "Записати")).size(14.5).family(bold());
@@ -439,7 +444,12 @@ fn outcome(
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if button(ui, p, l.t("Close", "Закрити")) {
+            // Closed by the user once there is a result to see, never while it is awaited.
+            let result = matches!(
+                e.stage,
+                Stage::Done { .. } | Stage::Refused(_) | Stage::NoAnswer | Stage::Unknown
+            );
+            if result && button(ui, p, l.t("Close", "Закрити")) {
                 *act = Some(Act::Close);
             }
             // Also after an answer: the session's own read may go unanswered.

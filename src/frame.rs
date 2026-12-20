@@ -74,6 +74,9 @@ const ACK_LEN: usize = 20;
 const ACK_CODE: u8 = 0xC8;
 /// The module's keep-alive line, sent as its own 4-byte notification about every 135 ms.
 const AT: [u8; 4] = *b"AT\r\n";
+/// Bytes past a message's length that the buffer may hold while module lines inside the message are
+/// still being skipped (16 lines, over two seconds of them). More than that is no message.
+const SLACK: usize = 64;
 
 /// The first `n` bytes of `b` with every `AT\r\n` left out, and how many bytes of `b` that took.
 /// `None` while `b` holds fewer than `n` such bytes.
@@ -122,8 +125,10 @@ impl Reassembler {
             let found = match raw {
                 Some(m) => Some(m),
                 None => match without_at(&self.buf, want) {
-                    None => return out, // not all there yet
                     Some((m, used)) => sum_ok(&m).then_some((m, used)),
+                    None if self.buf.len() < want + SLACK => return out, // not all there yet
+                    // A flood of module lines and still no whole message: give up on this header.
+                    None => None,
                 },
             };
             let Some((m, used)) = found else {
@@ -250,10 +255,12 @@ mod tests {
         assert_eq!(run(&[h1, ATS, h2]), (want.clone(), 0)); // between, a notification of its own
         assert_eq!(run(&[h1, h2, ATS]), (want.clone(), 0)); // after
         assert_eq!(run(&[ATS, h1, ATS, h2, ATS]), (want.clone(), 0)); // all of them
-        assert_eq!(run(&[&glue(ATS, h1), h2]), (want.clone(), 0)); // glued to the front of the first half
-        assert_eq!(run(&[&glue(h1, ATS), h2]), (want.clone(), 0)); // glued to the end of the first half
-        assert_eq!(run(&[h1, &glue(ATS, h2)]), (want.clone(), 0)); // glued to the front of the second half
-        assert_eq!(run(&[h1, &glue(h2, ATS)]), (want, 0)); // glued to the end of the second half
+        // glued to the front, then the end, of the first half
+        assert_eq!(run(&[&glue(ATS, h1), h2]), (want.clone(), 0));
+        assert_eq!(run(&[&glue(h1, ATS), h2]), (want.clone(), 0));
+        // glued to the front, then the end, of the second half
+        assert_eq!(run(&[h1, &glue(ATS, h2)]), (want.clone(), 0));
+        assert_eq!(run(&[h1, &glue(h2, ATS)]), (want, 0));
     }
 
     #[test]
@@ -320,5 +327,41 @@ mod tests {
         let (out, n) = run(&[&a, &ack(1, 0)]);
         assert_eq!(out, vec![Rx::Ack(AckStatus::OutOfRange)]);
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn header_then_endless_at_stays_bounded() {
+        let mut r = Reassembler::default();
+        assert!(r.push(&fr(1)[..100]).is_empty());
+        for _ in 0..10_000 {
+            assert!(r.push(ATS).is_empty());
+            assert!(r.buf.len() < FRAME_LEN + SLACK + ATS.len());
+        }
+        assert_eq!(r.bad_sums, 1);
+        // The stream is not stuck: the next good frame still comes out.
+        assert_eq!(r.push(&fr(2)[..]), vec![Rx::Frame(fr(2))]);
+    }
+
+    #[test]
+    fn one_byte_per_push() {
+        let stream = [&fr(1)[..], &ack(1, 1), &fr(2)[..]].concat();
+        let mut r = Reassembler::default();
+        let out: Vec<Rx> = stream.iter().flat_map(|&b| r.push(&[b])).collect();
+        assert_eq!(out, vec![Rx::Frame(fr(1)), Rx::Ack(AckStatus::Accepted), Rx::Frame(fr(2))]);
+        assert_eq!(r.bad_sums, 0);
+    }
+
+    #[test]
+    fn header_split_across_notifications() {
+        let (f, a) = (fr(1), ack(1, 1));
+        for cut in 1..4 {
+            let (out, bad) = run(&[&f[..cut], &f[cut..]]);
+            assert_eq!((out, bad), (vec![Rx::Frame(fr(1))], 0), "frame, cut {cut}");
+            let (out, bad) = run(&[&a[..cut], &a[cut..]]);
+            assert_eq!((out, bad), (vec![Rx::Ack(AckStatus::Accepted)], 0), "ack, cut {cut}");
+            // With stray bytes ahead of it, so the header's start is the tail of a longer buffer.
+            let (out, bad) = run(&[&[ATS, &f[..cut]].concat(), &f[cut..]]);
+            assert_eq!((out, bad), (vec![Rx::Frame(fr(1))], 0), "frame after AT, cut {cut}");
+        }
     }
 }

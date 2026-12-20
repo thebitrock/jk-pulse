@@ -27,7 +27,8 @@ const USAGE: &str = "usage:
   jkble cmd NAME KEY [VALUE] --service NAME
                                       send a command (`clock` with no VALUE: now)
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
-      NAME must be unique among nearby devices: the scan stops at the first match.
+      info, get and watch stop scanning once NAME is heard, so a second device of that name
+      may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --csv FILE      a new file: an existing one is refused, never overwritten
 --confirm KEY   needed by a Careful field and by any write with a warning
@@ -43,7 +44,8 @@ may belong to an earlier request that got none in time). Passcodes stay masked e
 
 /// How long `scan` listens (a bench BMS at -85 dBm was missed in 5 s, found in 10).
 const SCAN_SECS: u64 = 12;
-/// The longest the scan before a connect listens; it stops as soon as the device is heard.
+/// How long the scan before a connect listens: all of it for a write, until the device is heard
+/// for a read.
 const FIND_SECS: u64 = 20;
 /// The longest wait for the handshake and the frames a command needs (the session itself gives
 /// up 20 s after the start without Ready).
@@ -148,10 +150,11 @@ fn named(f: &Found, name: &str) -> bool {
     f.name == name || f.id.eq_ignore_ascii_case(name)
 }
 
-/// Whether the device `name` names has been heard: the scan before a connect stops there. A
-/// second device with the same name, heard later, is missed (`pick` can refuse only what it sees).
-fn wanted(found: &[Found], name: &str) -> bool {
-    found.iter().any(|f| named(f, name))
+/// Whether the scan before a connect can stop: once the device `name` names is heard, for a
+/// command that only reads. A second device with the same name, heard later, is then missed
+/// (`pick` can refuse only what it sees), so a command that writes listens to the end.
+fn heard(found: &[Found], name: &str, writes: bool) -> bool {
+    !writes && found.iter().any(|f| named(f, name))
 }
 
 /// The device whose advertised name or id is exactly `name`. None or several: refused, with
@@ -229,9 +232,9 @@ fn with_retries<T>(
     f(n.max(1))
 }
 
-/// Scans until the device `name` names is heard, and picks it.
-fn find(name: &str) -> Result<Found, String> {
-    let found = bt::scan_until(FIND_SECS, |f| wanted(f, name));
+/// Scans for the device `name` names (`heard` says how long), and picks it.
+fn find(name: &str, writes: bool) -> Result<Found, String> {
+    let found = bt::scan_until(FIND_SECS, |f| heard(f, name, writes));
     let found = found.map_err(|e| format!("scan failed: {e}"))?;
     Ok(pick(&found, name)?.clone())
 }
@@ -248,7 +251,7 @@ fn start(f: &Found) -> Result<Dev, String> {
 
 /// One attempt: the scan, the device `name` names, the link. `watch` repeats it until it works.
 fn connect(name: &str) -> Result<Dev, String> {
-    start(&find(name)?)
+    start(&find(name, false)?)
 }
 
 /// `find` once, then `attempt` on what it found, up to `n` times (`with_retries`). Only the
@@ -267,8 +270,8 @@ fn connect_with<F, T>(
 /// The scan once, then up to `ATTEMPTS` times the link and the wait for the handshake and a
 /// frame of each block in `need`. Nothing is sent to the BMS before this returns, so an attempt
 /// repeated can never repeat a write.
-fn connect_ready(name: &str, need: &[Block]) -> Result<Dev, String> {
-    connect_with(|| find(name), ATTEMPTS, RETRY, |f| {
+fn connect_ready(name: &str, need: &[Block], writes: bool) -> Result<Dev, String> {
+    connect_with(|| find(name, writes), ATTEMPTS, RETRY, |f| {
         let mut d = start(f)?;
         d.wait_ready(need)?;
         Ok(d)
@@ -442,7 +445,7 @@ fn shown(f: &Field, v: &Value) -> String {
 }
 
 fn info(name: &str, reveal: bool) -> Result<(), String> {
-    let d = connect_ready(name, &[Block::Settings, Block::Info])?;
+    let d = connect_ready(name, &[Block::Settings, Block::Info], false)?;
     for f in FIELDS.iter().filter(|f| f.block != Block::Telemetry) {
         println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), reveal));
     }
@@ -452,7 +455,7 @@ fn info(name: &str, reveal: bool) -> Result<(), String> {
 fn get(name: &str, keys: &[&str]) -> Result<(), String> {
     let fs = keys.iter().map(|k| known(k)).collect::<Result<Vec<_>, _>>()?;
     let need: Vec<Block> = fs.iter().map(|f| f.block).collect();
-    let d = connect_ready(name, &need)?;
+    let d = connect_ready(name, &need, false)?;
     for f in fs {
         println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), false));
     }
@@ -470,7 +473,7 @@ fn set(
     let w = f.write.as_ref().ok_or_else(|| format!("{key} is read only"))?;
     let v = f.parse(value)?;
     let req = f.request(&v)?;
-    let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block])?;
+    let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block], true)?;
     let settings = *d.frame(Block::Settings).expect("waited for");
     let info = *d.frame(Block::Info).expect("waited for");
     let was = f.show(d.frame(f.block).expect("waited for"), false);
@@ -511,7 +514,7 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
         _ => command_request(c, v.as_ref()),
     };
     request()?;
-    let mut d = connect_ready(name, &[Block::Info])?;
+    let mut d = connect_ready(name, &[Block::Info], true)?;
     println!("{key}: {}", c.label.0);
     if !fields::listed(d.frame(Block::Info).expect("waited for"), c.code) {
         let code = c.code;
@@ -537,7 +540,7 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
     };
     // A failed first link is a drop like any other: keep trying. A NAME that matches none or
     // several ends the command at once (once it has worked, a drop that finds none is retried).
-    let mut d = connect_with(|| find(name), FOREVER, RETRY, start)?;
+    let mut d = connect_with(|| find(name, false), FOREVER, RETRY, start)?;
     let t0 = Instant::now();
     loop {
         match d.next(Duration::from_secs(60)) {
@@ -736,15 +739,26 @@ mod tests {
     fn scan_stops_when_the_name_is_heard() {
         let seen = [dev("JK-01", "AA:BB:CC:00:00:01"), dev("JK-02", "AA:BB:CC:00:00:02")];
         // Nothing heard yet, or only other batteries: keep scanning.
-        assert!(!wanted(&[], "JK-02"));
-        assert!(!wanted(&seen[..1], "JK-02"));
+        assert!(!heard(&[], "JK-02", false));
+        assert!(!heard(&seen[..1], "JK-02", false));
         // The name, or the id (in any case, as `pick` takes it): done.
-        assert!(wanted(&seen, "JK-02"));
-        assert!(wanted(&seen, "aa:bb:cc:00:00:02"));
+        assert!(heard(&seen, "JK-02", false));
+        assert!(heard(&seen, "aa:bb:cc:00:00:02", false));
         // A prefix is no name.
-        assert!(!wanted(&seen, "JK"));
+        assert!(!heard(&seen, "JK", false));
         // Whatever stops the scan is what `pick` then finds.
         assert_eq!(pick(&seen, "JK-02"), Ok(&seen[1]));
+    }
+
+    #[test]
+    fn a_write_scans_to_the_end() {
+        let first = [dev("JK-01", "AA:BB:CC:00:00:01")];
+        let both = [first[0].clone(), dev("JK-01", "AA:BB:CC:00:00:02")];
+        // Heard, but a write keeps listening, so the second battery of that name is seen...
+        assert!(!heard(&first, "JK-01", true));
+        assert!(!heard(&both, "JK-01", true));
+        // ...and `pick` refuses to choose between the two.
+        assert!(pick(&both, "JK-01").is_err());
     }
 
     #[test]

@@ -161,12 +161,9 @@ impl App {
     /// the bar's own sense is below its widgets, so they keep their clicks.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) {
         let l = self.lang;
+        let need = tabs_need(ui, l, self.page);
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
         let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
-        let bar_tab = |ui: &mut egui::Ui, text: &str, selected, size, h| {
-            ui.add(theme::tab_button(p, text, selected, size, h).sense(frame::tab_sense()))
-                .clicked()
-        };
         let row = |ui: &mut egui::Ui| {
             // The row's height first, so the right side centres on the tabs.
             ui.set_min_height(34.0);
@@ -177,34 +174,19 @@ impl App {
                     ui.add_space(14.0);
                 }
                 for (x, name) in [(Lang::En, "Eng"), (Lang::Uk, "Укр")] {
-                    if bar_tab(ui, name, self.lang == x, 13.0, 22.0) {
+                    if bar_tab(ui, p, name, self.lang == x, 13.0, 22.0) {
                         self.lang = x;
                     }
                 }
                 if let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) {
                     ui.add_space(10.0);
-                    link(ui, p, l, d);
+                    link(ui, p, l, d, need);
                 }
-                ui.add_space(12.0);
+                ui.add_space(CHIP_GAP);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
-                    let name = RichText::new("JK Pulse").size(17.0).family(bold()).color(p.text);
-                    // Tight spacing and a slot of the text's own width: the Ukrainian tabs (the
-                    // widest) fit one row at 1152 pt, this screen's clamp of the 1280 pt window
-                    // (the shots' width); a fixed slot for "JK Pulse" and the old spacing did not.
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let font = FontId::new(17.0, bold());
-                    let w = ui.ctx().fonts_mut(|f| {
-                        f.layout_no_wrap("JK Pulse".into(), font, p.text).size().x
-                    });
-                    // The title is the bar's: a drag on it moves the window, not selects it.
-                    let title = egui::Label::new(name).selectable(!frame::OWN);
-                    ui.add_sized(vec2(w.ceil(), 34.0), title);
-                    ui.add_space(14.0);
-                    for pg in Page::ALL {
-                        if bar_tab(ui, pg.title(l), self.page == pg, 14.5, 34.0) {
-                            self.page = pg;
-                        }
+                    if let Some(pg) = tab_row(ui, p, l, self.page) {
+                        self.page = pg;
                     }
                 });
             });
@@ -296,30 +278,97 @@ fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, state: &LinkState, age: Duration) {
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
-/// The widest the device's name gets in the top bar; a longer one ends in "…" and the hover shows
-/// it whole. The bar's room is the tabs' first: with this cap the Ukrainian row (the widest) stays
-/// on one row at 1152 pt (this screen's clamp of the 1280 pt window) whatever the name; at the
-/// weakest signal (-100 dBm) too.
-const NAME_MAX: f32 = 68.0;
+/// The top bar's tab row: the brand, then the pages. Its sizes and gaps are shared by the drawing
+/// (`top_bar`) and the measure (`tabs_need`).
+const BRAND_SIZE: f32 = 17.0;
+const TAB_SIZE: f32 = 14.5;
+/// The row's item spacing, and the gap after the brand.
+const TAB_GAP: f32 = 6.0;
+const BRAND_GAP: f32 = 14.0;
+/// Between the device chip and the tab row.
+const CHIP_GAP: f32 = 12.0;
+/// The link's dot.
+const DOT: f32 = 10.0;
+/// The device name's least width: below it the tabs wrap (as in a narrow window).
+const NAME_MIN: f32 = 68.0;
 
-/// The device's name, at most `NAME_MAX` wide.
-fn name_chip(ui: &mut egui::Ui, p: Pal, name: &str) -> egui::Response {
+/// A tab of the bar: the page tabs and the language switch.
+fn bar_tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {
+    ui.add(theme::tab_button(p, text, selected, size, h).sense(frame::tab_sense())).clicked()
+}
+
+/// The brand and the pages, left to right, wrapping when the room is short (`tabs_need` is its
+/// width on one line): the page clicked. Tight spacing and a slot of the brand's own width: the
+/// Ukrainian tabs (the widest) fit one row at 1152 pt, this screen's clamp of the 1280 pt window
+/// (the shots' width); a fixed slot for "JK Pulse" and the old spacing did not.
+fn tab_row(ui: &mut egui::Ui, p: Pal, l: Lang, page: Page) -> Option<Page> {
+    ui.spacing_mut().item_spacing.x = TAB_GAP;
+    let name = RichText::new("JK Pulse").size(BRAND_SIZE).family(bold()).color(p.text);
+    // The title is the bar's: a drag on it moves the window, not selects it.
+    let title = egui::Label::new(name).selectable(!frame::OWN);
+    ui.add_sized(vec2(brand_width(ui), 34.0), title);
+    ui.add_space(BRAND_GAP);
+    let mut clicked = None;
+    for pg in Page::ALL {
+        if bar_tab(ui, p, pg.title(l), page == pg, TAB_SIZE, 34.0) {
+            clicked = Some(pg);
+        }
+    }
+    clicked
+}
+
+/// `text`'s width unwrapped.
+fn text_width(ui: &egui::Ui, text: &str, size: f32, family: egui::FontFamily) -> f32 {
+    let font = FontId::new(size, family);
+    ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.into(), font, egui::Color32::PLACEHOLDER).size().x)
+}
+
+/// The brand's slot: its text's width, whole points.
+fn brand_width(ui: &egui::Ui) -> f32 {
+    text_width(ui, "JK Pulse", BRAND_SIZE, bold()).ceil()
+}
+
+/// The tab row's width on one line, as `tab_row` draws it (`page` selected), with a point over
+/// for rounding. A tab is its text and the padding less the style's own frame stroke (egui keeps
+/// a stroke out of the layout), plus the selected tab's own stroke (`theme::tab_button`).
+fn tabs_need(ui: &egui::Ui, l: Lang, page: Page) -> f32 {
+    let pad = 2.0 * (ui.spacing().button_padding.x - ui.visuals().widgets.inactive.bg_stroke.width);
+    let tab = |pg: Page| {
+        let selected = pg == page;
+        let family = if selected { bold() } else { egui::FontFamily::Proportional };
+        text_width(ui, pg.title(l), TAB_SIZE, family) + pad + if selected { 2.0 } else { 0.0 }
+    };
+    let tabs: f32 = Page::ALL.into_iter().map(tab).sum();
+    let gaps = TAB_GAP * Page::ALL.len() as f32; // after the brand and between the pages
+    brand_width(ui) + BRAND_GAP + tabs + gaps + 1.0
+}
+
+/// The device name's width: all the bar has free, but `NAME_MIN` at least.
+fn name_cap(free: f32) -> f32 {
+    free.max(NAME_MIN)
+}
+
+/// The device's name, at most `cap` wide; a longer one ends in "…" and the hover shows it whole.
+fn name_chip(ui: &mut egui::Ui, p: Pal, name: &str, cap: f32) -> egui::Response {
     let text = RichText::new(name).size(14.0).family(bold()).color(p.text);
     ui.scope(|ui| {
-        ui.set_max_width(NAME_MAX);
+        ui.set_max_width(cap);
         ui.add(egui::Label::new(text).truncate())
     })
     .inner
 }
 
 /// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
-/// state in words on hover).
-fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+/// state in words on hover). The name gets what is left of the row once the dot, the gap and the
+/// tab row (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
+fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, tabs: f32) {
     if let Some(r) = d.found.rssi {
         let rssi = format!("{r} {}", l.t("dBm", "дБм")).replace('-', "\u{2212}");
         ui.label(RichText::new(rssi).size(13.0).color(p.muted));
     }
-    name_chip(ui, p, &d.found.name);
+    let spacing = ui.spacing().item_spacing.x;
+    let free = ui.available_width() - tabs - (spacing + DOT + spacing + CHIP_GAP);
+    name_chip(ui, p, &d.found.name, name_cap(free));
     let (dot, words) = match d.state {
         LinkState::Ready => (p.green, l.t("Connected", "Підключено")),
         LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключення")),
@@ -328,7 +377,7 @@ fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
         }
         LinkState::Off => (p.muted, l.t("Disconnected", "Відключено")),
     };
-    let (r, resp) = ui.allocate_exact_size(vec2(10.0, 10.0), Sense::hover());
+    let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
     resp.on_hover_text(words);
 }
@@ -500,6 +549,8 @@ struct Shot {
     max: bool,
     /// The device chip's widest case: a 16-character dummy name at -100 dBm.
     long_name: bool,
+    /// 1600 × 900 (a screen may clamp it): the name has room to spare.
+    wide: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -566,8 +617,8 @@ fn shot_list() -> Vec<Shot> {
         let l = if lang == Lang::Uk { "uk" } else { "en" };
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
-        let (device, edit, max, long_name) = (true, None, false, false);
-        Shot { name, page, theme, lang, device, data, at, small, edit, max, long_name }
+        let (device, edit, max, long_name, wide) = (true, None, false, false, false);
+        Shot { name, page, theme, lang, device, data, at, small, edit, max, long_name, wide }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
@@ -618,6 +669,9 @@ fn shot_list() -> Vec<Shot> {
         let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
         v.push(Shot { max: true, ..max });
     }
+    // Before the small ones, which keep the window small.
+    let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
+    v.push(Shot { long_name: true, wide: true, ..wide });
     for lang in [Lang::Uk, Lang::En] {
         for page in readouts {
             v.push(shot("min-", page, Light, lang, Busy, Align::Min, true));
@@ -679,6 +733,8 @@ impl App {
             ctx.set_theme(s.theme);
             if s.small {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(900.0, 600.0)));
+            } else if s.wide {
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1600.0, 900.0)));
             }
         }
         if t == 15 {
@@ -1075,26 +1131,100 @@ mod tests {
         }
     }
 
-    /// The device's name in the top bar is at most `NAME_MAX` wide however long it is, and a
-    /// short one is drawn whole (so the Ukrainian tabs keep their one row).
+    /// One frame of `app` in a window `w` wide: the texts drawn in the top bar, with their
+    /// positions.
+    fn bar_texts(ctx: &egui::Context, app: &mut App, w: f32) -> Vec<(String, egui::Pos2)> {
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(w, 860.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        out.textures_delta.clear(); // no painter takes them
+        let bar = out.shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.pos.y < 58.0 => Some((t.galley.text().to_string(), t.pos)),
+            _ => None,
+        });
+        bar.collect()
+    }
+
+    /// The name's cap is the free room, never below its floor.
+    #[test]
+    fn name_cap_is_the_free_space_above_a_floor() {
+        assert_eq!(name_cap(300.0), 300.0);
+        assert_eq!(name_cap(NAME_MIN + 0.5), NAME_MIN + 0.5);
+        assert_eq!(name_cap(NAME_MIN), NAME_MIN);
+        assert_eq!(name_cap(NAME_MIN - 1.0), NAME_MIN);
+        assert_eq!(name_cap(-40.0), NAME_MIN);
+    }
+
+    /// The device chip's name is at most its cap wide however long it is, and a short one is
+    /// drawn whole.
     #[test]
     fn device_name_is_capped_in_the_bar() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         let p = theme::pal(&ctx);
-        let width = |name: &str| {
+        let width = |name: &str, cap: f32| {
             let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 100.0));
             let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
             let mut w = 0.0;
             let right = Layout::right_to_left(Align::Center);
             let mut out = ctx.run_ui(input, |ui| {
-                ui.with_layout(right, |ui| w = name_chip(ui, p, name).rect.width());
+                ui.with_layout(right, |ui| w = name_chip(ui, p, name, cap).rect.width());
             });
             out.textures_delta.clear(); // no painter takes them
             w
         };
-        let (short, long) = (width("JK"), width("JK-TEST-LONGNAME-AND-MORE"));
-        assert!(short < NAME_MAX - 20.0, "{short}");
-        assert!(long <= NAME_MAX && long > NAME_MAX - 20.0, "{long}");
+        let long = "JK-TEST-LONGNAME-AND-MORE";
+        for cap in [NAME_MIN, 150.0] {
+            let (short, cut) = (width("JK", cap), width(long, cap));
+            assert!(short < NAME_MIN - 20.0, "{short}");
+            assert!(cut <= cap && cut > cap - 20.0, "{cut} of {cap}");
+        }
+    }
+
+    /// `tabs_need` is the row `tab_row` draws, to the point kept for rounding: the name's room
+    /// is computed from it. Both languages, a page of each width selected.
+    #[test]
+    fn tabs_need_is_the_row_drawn() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let p = theme::pal(&ctx);
+        for l in [Lang::Uk, Lang::En] {
+            for page in [Page::Devices, Page::Settings, Page::Charts] {
+                let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 100.0));
+                let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let (mut need, mut drawn) = (0.0, 0.0);
+                let left = Layout::left_to_right(Align::Center);
+                let mut out = ctx.run_ui(input, |ui| {
+                    need = tabs_need(ui, l, page);
+                    ui.with_layout(left, |ui| {
+                        tab_row(ui, p, l, page);
+                        drawn = ui.min_rect().width();
+                    });
+                });
+                out.textures_delta.clear(); // no painter takes them
+                assert!((need - 1.0 - drawn).abs() < 0.01, "{l:?} {page:?}: {need} for {drawn}");
+            }
+        }
+    }
+
+    /// A device name too long for the bar leaves the tabs their one row: the name takes what
+    /// is free, not more (Ukrainian, the widest row).
+    #[test]
+    fn long_name_leaves_the_tabs_one_row() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut hub = demo_hub();
+        hub.devices[0].found.name = "JK-TEST-LONGNAME".repeat(12);
+        hub.devices[0].found.rssi = Some(-100);
+        let mut app = App::with(Lang::Uk, Page::Overview, hub, Some(0));
+        let texts = bar_texts(&ctx, &mut app, 1500.0);
+        let tab = |pg: &Page| {
+            // A tab on a second row is lower than the bar's texts taken.
+            texts.iter().find(|t| t.0 == pg.title(Lang::Uk)).expect("a tab in the bar").1.y
+        };
+        let ys: Vec<f32> = Page::ALL.iter().map(tab).collect();
+        let (lo, hi) = ys.iter().fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+        assert!(hi - lo < 4.0, "the tabs are on more than one row: {ys:?}");
     }
 }

@@ -543,6 +543,15 @@ fn drain_telemetry() -> [u8; 300] {
     t
 }
 
+/// The info vector with an empty command map (0x1490–0x14AF): no code listed.
+#[cfg(debug_assertions)]
+fn unlisted_info() -> [u8; 300] {
+    let mut i = *INFO;
+    let at = jkpulse::fields::byte(jkpulse::fields::Block::Info, 0x1490);
+    i[at..at + 32].fill(0);
+    i
+}
+
 /// What a shot's device sends.
 #[cfg(debug_assertions)]
 #[derive(Clone, Copy, PartialEq)]
@@ -577,6 +586,8 @@ struct Shot {
     long_name: bool,
     /// 1600 × 900 (a screen may clamp it): the name has room to spare.
     wide: bool,
+    /// The info frame's command map empty: every command "not listed by this BMS".
+    unlisted: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -700,7 +711,21 @@ fn shot_list() -> Vec<Shot> {
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
         let (device, edit, max, long_name, wide) = (true, None, false, false, false);
-        Shot { name, page, theme, lang, device, data, at, small, edit, max, long_name, wide }
+        Shot {
+            name,
+            page,
+            theme,
+            lang,
+            device,
+            data,
+            at,
+            small,
+            edit,
+            max,
+            long_name,
+            wide,
+            unlisted: false,
+        }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
@@ -800,6 +825,8 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { at: Align::Center, ..sync }); // the Clock card, mid-page in one column
         let restart = demo_cmd("restart", "", &name);
         v.push(on("min-svc-right-", Page::Service, Light, lang, restart, true));
+        let none = shot("min-unlisted-", Page::Service, Light, lang, Vector, Align::Min, true);
+        v.push(Shot { unlisted: true, ..none });
     }
     v
 }
@@ -848,6 +875,7 @@ impl App {
             (d.settings_at, d.write) = (Some(Instant::now()), None);
             d.state = LinkState::Ready;
             d.found = demo_found();
+            d.info = Some(if s.unlisted { unlisted_info() } else { *INFO }.into());
             if s.long_name {
                 (d.found.name, d.found.rssi) = ("JK-TEST-LONGNAME".into(), Some(-100));
             }
@@ -1146,6 +1174,15 @@ mod tests {
                 }
             }
         }
+        // Every command unlisted: two marks on every row, the tick on every command.
+        app.hub.devices[0].info = Some(unlisted_info().into());
+        for lang in [Lang::Uk, Lang::En] {
+            for (page, e) in edits.iter().filter(|(pg, _)| *pg == svc) {
+                (app.lang, app.page, app.edit) = (lang, *page, e.clone());
+                draw(&mut app);
+            }
+        }
+        app = App::with(Lang::En, dev, demo_hub(), Some(0));
         for page in [dev, svc] {
             app.page = page;
             let d = &mut app.hub.devices[0];

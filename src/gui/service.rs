@@ -8,7 +8,7 @@
 use super::edit::{Edit, Stage};
 use super::i18n::Lang;
 use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked, said, small};
-use super::theme::{GAP, Pal, bold, card, note, pill, row, value};
+use super::theme::{GAP, Pal, bold, card, note, pill, row, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
 use jkpulse::hub::Hub;
@@ -39,7 +39,15 @@ pub fn show(
     let lock = locked(edit, i).map(|e| lock_text(l, e));
     let mut act = None;
     card(ui, p, |ui| {
-        title(ui, p, l.t("Emergency start", "Аварійний пуск"));
+        // Both commands are code 0x6B: its marks by the title (a pill cannot wrap in a row).
+        ui.horizontal(|ui| {
+            let t = RichText::new(l.t("Emergency start", "Аварійний пуск")).size(16.0);
+            ui.label(t.family(bold()).color(p.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                marks(ui, p, l, command_of(EMERGENCY[0]), info);
+            });
+        });
+        ui.add_space(6.0);
         let why = l.t(
             "The discharge MOSFET turns on even while a protection is active, for the time set \
              on the Settings page (Alarm and Emergency).",
@@ -64,7 +72,6 @@ pub fn show(
                     act = Some(Act::Start(Edit::new_command(i, c)));
                 }
             }
-            marks(ui, p, l, command_of(EMERGENCY[0]), info);
         });
         for key in EMERGENCY {
             if let Some(e) = edit.as_mut().filter(|e| e.key == key && e.device == i) {
@@ -84,12 +91,11 @@ pub fn show(
                     command(ui, p, l, e, frames, busy, &mut act);
                     ui.add_space(6.0);
                 }
-                None => row(ui, p, l.t(c.label.0, c.label.1), n + 1 == rows.len(), |ui| {
-                    if small(ui, p, l.t("Run…", "Виконати…"), lock.as_deref()) {
+                None => {
+                    if command_row(ui, p, l, c, info, lock.as_deref(), n + 1 == rows.len()) {
                         act = Some(Act::Start(Edit::new_command(i, c)));
                     }
-                    marks(ui, p, l, c, info);
-                }),
+                }
             }
         }
     });
@@ -112,15 +118,43 @@ fn time_left(l: Lang, s: f64) -> String {
 }
 
 /// A command's marks, as pills (added right to left): not tried on a device; not in this BMS's
-/// command map. Each in a scope of its own, as on the Overview: not stretched to the row.
+/// command map.
 fn marks(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Command, info: &[u8; 300]) {
     if !listed(info, c.code) {
-        let t = l.t("not listed by this BMS", "немає у списку цієї BMS");
-        ui.scope(|ui| pill(ui, t, p.warn, p.warn_bg));
+        pill(ui, l.t("not listed by this BMS", "немає у списку цієї BMS"), p.warn, p.warn_bg);
     }
     if !c.verified {
-        ui.scope(|ui| pill(ui, l.t("not verified", "не перевірено"), p.muted, p.grey_bg));
+        pill(ui, l.t("not verified", "не перевірено"), p.muted, p.grey_bg);
     }
+}
+
+/// A command's row (`theme::row`'s look): "Run…" and the marks at the right first, the label in
+/// what is left, wrapped on a narrow page rather than under them; true when Run… was clicked.
+fn command_row(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    c: &Command,
+    info: &[u8; 300],
+    lock: Option<&str>,
+    last: bool,
+) -> bool {
+    let mut run = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            run = small(ui, p, l.t("Run…", "Виконати…"), lock);
+            marks(ui, p, l, c, info);
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let t = RichText::new(l.t(c.label.0, c.label.1)).size(14.5).color(p.muted);
+                ui.add(egui::Label::new(t).wrap());
+            });
+        });
+    });
+    if !last {
+        separator(ui, p);
+    }
+    run
 }
 
 /// What a refused value of `c` should look like.

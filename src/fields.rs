@@ -90,6 +90,8 @@ pub enum Enc {
     Flag,
     /// Length = character count, ASCII from byte 6, at most 12 characters.
     Text,
+    /// Length 6: a date as `YYMMDD` digits, ASCII from byte 6.
+    Date,
     /// Code 0x23 as the app sends it: length 5, the u32 in bytes 6–9, the cell index in byte 10,
     /// then `WIRE_TAIL` (the doc's example has length 4 and zeros there).
     WireRes { cell: u8 },
@@ -116,7 +118,7 @@ pub struct Write {
     pub range: Option<(f64, f64)>,
     /// Place in the rule chain: 0 power-off … 7 OVP (`CHAIN`).
     pub chain: Option<u8>,
-    /// Sent over Bluetooth to a device and accepted.
+    /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
@@ -130,6 +132,14 @@ fn text_ok(s: &str) -> Result<(), String> {
     let printable = s.chars().all(|c| c.is_ascii_graphic() || c == ' ');
     if s.is_empty() || s.len() > 12 || !printable {
         return Err("1 to 12 printable ASCII characters are allowed".into());
+    }
+    Ok(())
+}
+
+/// A date as the BMS takes it: exactly 6 digits, `YYMMDD`. Written once, so a typo stays.
+fn date_ok(s: &str) -> Result<(), String> {
+    if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the date is 6 digits, YYMMDD".into());
     }
     Ok(())
 }
@@ -155,11 +165,16 @@ fn with_unit(n: f64, unit: &str) -> String {
 /// encoding cannot hold, is an error: never rounded or cut to fit.
 fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> {
     let n = match (enc, v) {
-        (Enc::Text, Value::Text(s)) => {
+        (Enc::Text | Enc::Date, Value::Text(s)) => {
             text_ok(s)?;
+            if enc == Enc::Date {
+                date_ok(s)?;
+            }
             return build(code, s.len() as u8, s.as_bytes());
         }
-        (Enc::Text, Value::Num(_)) => return Err("a text is needed, not a number".into()),
+        (Enc::Text | Enc::Date, Value::Num(_)) => {
+            return Err("a text is needed, not a number".into());
+        }
         (_, Value::Text(_)) => return Err("a number is needed, not a text".into()),
         (_, &Value::Num(n)) if !whole(to_raw(n, scale)) => {
             return Err(format!("{n} is not a whole number of steps of {scale}"));
@@ -172,7 +187,7 @@ fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> 
         Enc::U16 => (0.0, u16::MAX as f64, 2),
         Enc::Byte => (0.0, u8::MAX as f64, 1),
         Enc::I8 => (i8::MIN as f64, i8::MAX as f64, 1),
-        Enc::Text => unreachable!("handled above"),
+        Enc::Text | Enc::Date => unreachable!("handled above"),
     };
     // `contains` is false for NaN too.
     if !(lo..=hi).contains(&n) {
@@ -216,6 +231,9 @@ impl Field {
     pub fn parse(&self, s: &str) -> Result<Value, String> {
         if let Text(_) = self.kind {
             text_ok(s)?;
+            if self.write.as_ref().is_some_and(|w| w.enc == Enc::Date) {
+                date_ok(s)?;
+            }
             return Ok(Value::Text(s.into()));
         }
         // Strip on the lowercased copy: lowercasing may change a string's byte length.
@@ -344,6 +362,8 @@ impl Field {
 
     /// The field's value in a frame of its block.
     pub fn read(&self, f: &[u8; 300]) -> Value {
+        let (want, got) = (self.block as u8, f[4]);
+        debug_assert!(want == got, "{} read from a frame of type {got}, not {want}", self.key);
         if let Text(_) = self.kind {
             let b = self.bytes(f);
             let end = b.iter().position(|&c| c == 0).unwrap_or(b.len());
@@ -405,7 +425,7 @@ pub struct Command {
     pub enc: Option<Enc>,
     /// (English, Ukrainian); a value's unit is named here.
     pub label: (&'static str, &'static str),
-    /// Sent over Bluetooth to a device and accepted.
+    /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
@@ -1205,7 +1225,7 @@ pub static FIELDS: &[Field] = &[
     Field { key: "manufacturing_date", addr: 0x1448, kind: Text(8),
         label: ("Manufacturing date (YYMMDD)", "Дата виготовлення (РРММДД)"),
         group: DEVICE,
-        write: Some(Write { guard: MADE_ON, ..string(0x9E) }), ..INF },
+        write: Some(Write { guard: MADE_ON, enc: Enc::Date, ..string(0x9E) }), ..INF },
     Field { key: "total_run_time", addr: 0x1420, kind: U32, unit: "s",
         label: ("Total run time", "Загальний час роботи"), group: DEVICE, ..INF },
     Field { key: "power_on_count", addr: 0x1424, kind: U32,
@@ -1589,23 +1609,59 @@ mod tests {
         assert!(field("serial").unwrap().request(&Value::Text("x".into())).is_err());
     }
 
+    /// Every Careful and every Service key, both ways: a guard added, dropped or changed in
+    /// the table fails here (spec 6, rulings R12 and the Task 4 guard list).
     #[test]
     fn guards_per_spec() {
-        let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
-        let careful = [
-            "cell_count", "bt_passcode", "setup_passcode", "nominal_capacity", "port_switch",
+        let keys = |want: fn(&Guard) -> bool| {
+            let has = |f: &&Field| f.write.as_ref().is_some_and(|w| want(&w.guard));
+            let mut k: Vec<&str> = FIELDS.iter().filter(has).map(|f| f.key).collect();
+            k.sort_unstable();
+            k
+        };
+        let mut careful = [
+            // the rule chain and RFV
+            "power_off_voltage", "cell_uvp", "soc_0_voltage", "cell_uvp_recovery",
+            "cell_ovp_recovery", "soc_100_voltage", "cell_rcv", "cell_ovp", "cell_rfv",
+            // MOS and balancer switches, capacity, cell count, the shared port
+            "charge_mos_enable", "discharge_mos_enable", "balancer_enable", "nominal_capacity",
+            "cell_count", "port_switch",
+            // protocol selectors, factory settings
+            "can_protocol", "uart1_protocol", "uart2_protocol", "uart3_protocol", "uart4_protocol",
+            "current_range", "device_address", "distributor_id",
+            // R12, the passcodes
             "bt_name", "manufacturing_date", "disable_temp_sensors", "disable_mos_temp",
-            "gps_lock_charge", "gps_lock_discharge",
+            "gps_lock_charge", "gps_lock_discharge", "bt_passcode", "setup_passcode",
         ];
-        for k in careful {
-            assert!(matches!(guard(k), Guard::Careful { .. }), "{k}");
-        }
-        assert_eq!(guard("emergency_duration"), Guard::Service);
+        careful.sort_unstable();
+        assert_eq!(keys(|g| matches!(g, Guard::Careful { .. })), careful);
+        assert_eq!(keys(|g| *g == Guard::Service), ["emergency_duration"]);
+        let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
         assert_eq!(guard("balance_trigger_delta"), Guard::Normal);
     }
 
-    /// A write is `verified` only after it was sent to a device, accepted and read back (bench
-    /// runs on a V19.30, 2026-12-20). Flip a flag only with such a run, and list its code here.
+    #[test]
+    fn manufacturing_date_is_six_digits() {
+        let f = field("manufacturing_date").unwrap();
+        assert_eq!(&req("manufacturing_date", "251220")[4..12], b"\x9E\x06251220");
+        for s in ["2512", "2512201", "20251220", "25-12-20", "25122O", " 51220"] {
+            assert!(f.parse(s).is_err(), "{s}");
+            assert!(f.request(&Value::Text(s.into())).is_err(), "{s}");
+        }
+    }
+
+    /// A field read from a frame of another block is a bug: caught in debug builds.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "read from a frame of type 2")]
+    fn read_checks_the_block() {
+        field("cell_ovp").unwrap().read(&telemetry());
+    }
+
+    /// A write is `verified` once its encoding was exercised on a device (bench, V19.30,
+    /// 2026-12-20): 0x06, 0x23, 0x2B, 0x37 and 0xA2 accepted and read back; 0x30 accepted with
+    /// the value it already had; 0x13 refused as out of range. Flip a flag only with such a run,
+    /// and list its code here.
     #[test]
     fn verified_writes_are_the_benched_ones() {
         let mut codes: Vec<u8> = FIELDS
@@ -1641,7 +1697,7 @@ mod tests {
             let ok = match (f.kind, w.enc) {
                 (U32, Enc::WireRes { cell }) => f.addr == 0x1088 + 4 * cell as u16,
                 (U32, Enc::U32 | Enc::Flag) | (I32, Enc::I32) | (U8, Enc::Byte) => true,
-                (I8, Enc::I8) | (U16, Enc::U16) | (Text(_), Enc::Text) => true,
+                (I8, Enc::I8) | (U16, Enc::U16) | (Text(_), Enc::Text | Enc::Date) => true,
                 (Bit { .. }, Enc::Flag | Enc::Byte) => true,
                 _ => false,
             };

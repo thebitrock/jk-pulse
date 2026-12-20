@@ -232,8 +232,8 @@ fn connect_with<F, T>(
 }
 
 /// The scan once, then up to `ATTEMPTS` times the link and the wait for the handshake and a
-/// frame of each block in `need`. Nothing is sent to the BMS before this returns, so an attempt
-/// repeated can never repeat a write.
+/// frame of each block in `need`. The handshake reads go out, but no user request is queued
+/// before this returns, so an attempt repeated can never repeat a write.
 fn connect_ready(name: &str, need: &[Block], writes: bool) -> Result<Dev, String> {
     connect_with(|| find(name, writes), ATTEMPTS, RETRY, |f| {
         let mut d = start(f)?;

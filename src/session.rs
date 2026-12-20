@@ -171,7 +171,9 @@ impl Session {
         }
         if !self.silent && now.saturating_duration_since(self.last_rx) >= SILENCE {
             self.silent = true;
+            // The end: nothing more is sent, so nothing unsent is reported in flight.
             out.push(Action::Emit(Event::Silent));
+            return out;
         }
         self.pump(now, &mut out);
         out
@@ -539,6 +541,17 @@ mod tests {
         assert!(matches!(a.as_slice(), [Action::Emit(Event::Frame(_))]), "{a:?}");
         assert_eq!(s.tick(ms(t0, 60_999)), vec![]);
         assert_eq!(s.tick(ms(t0, 61_000)), vec![Action::Emit(Event::Silent)]);
+    }
+
+    /// Silent ends the session: nothing is sent with it, so nothing that never went out is
+    /// reported in flight.
+    #[test]
+    fn nothing_goes_with_silent() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0); // Ready at 400 ms, no frame since
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 20_400)), vec![Action::Emit(Event::Silent)]);
+        assert_eq!(s.in_flight(), None);
     }
 
     #[test]

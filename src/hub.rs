@@ -40,6 +40,8 @@ pub enum LinkState {
     Ready,
     /// The link dropped or did not open; the next connect starts at `retry_at`.
     Lost { reason: String, retry_at: Instant },
+    /// Disconnected by the window: no thread, no link (`reconnect` starts it again).
+    Off,
 }
 
 /// The window's last write to a device, and what became of it.
@@ -124,7 +126,7 @@ pub struct Device {
 }
 
 impl Device {
-    fn new(found: Found, state: LinkState, msgs: Receiver<Msg>) -> Device {
+    fn new(found: Found, state: LinkState) -> Device {
         Device {
             found,
             state,
@@ -137,7 +139,7 @@ impl Device {
             csv_error: None,
             #[cfg(any(test, debug_assertions))]
             last_sent: None,
-            msgs,
+            msgs: channel().1,
             requests: None,
             worker: None,
             csv: None,
@@ -153,11 +155,7 @@ impl Device {
         match m {
             Msg::State(s) => {
                 if let LinkState::Lost { .. } = s {
-                    self.requests = None;
-                    // Whatever `drive` said was in flight: the write may still have been queued.
-                    if let Some(WriteState::Sent { code }) = self.write {
-                        self.write = Some(WriteState::Lost { code });
-                    }
+                    self.link_gone();
                 }
                 self.state = s;
             }
@@ -177,6 +175,24 @@ impl Device {
             },
             // The thread's Lost follows, with the wait.
             Msg::Event(DeviceEvent::Lost { .. }, ..) => {}
+        }
+    }
+
+    /// No more requests go; a write still waiting for its answer has an unknown result, whatever
+    /// `drive` said was in flight (it may still have been queued).
+    fn link_gone(&mut self) {
+        self.requests = None;
+        if let Some(WriteState::Sent { code }) = self.write {
+            self.write = Some(WriteState::Lost { code });
+        }
+    }
+
+    /// Stops the device's thread without waiting for it (the window never waits): its link closes
+    /// within `drive`'s 100-ms poll, or once an open in progress returns.
+    fn stop(&mut self) {
+        if let Some((stop, thread)) = self.worker.take() {
+            stop.store(true, Relaxed);
+            thread.unpark();
         }
     }
 
@@ -214,15 +230,23 @@ impl Device {
     }
 }
 
-/// Stops the device's thread without waiting for it (the window never waits): its link closes
-/// within `drive`'s 100-ms poll, or once an open in progress returns.
 impl Drop for Device {
     fn drop(&mut self) {
-        if let Some((stop, thread)) = &self.worker {
-            stop.store(true, Relaxed);
-            thread.unpark();
-        }
+        self.stop();
     }
+}
+
+/// Starts `d`'s thread: it connects to `d.found` and keeps it connected (open, `drive`, then after
+/// a drop a wait of 3 s, 10 s, then 30 s each time, the count reset by a Ready).
+fn start(d: &mut Device, opener: &Opener, waits: [Duration; 3]) {
+    // ponytail: unbounded while nobody polls (~3 events/s per device; the window repaints every
+    // 250 ms while connected, also minimized): a bound if a window ever stops polling.
+    let (tx, msgs) = channel();
+    let stop = Arc::new(AtomicBool::new(false));
+    let (found, open, flag) = (d.found.clone(), opener.clone(), stop.clone());
+    let t = thread::spawn(move || run(found, open, tx, flag, waits));
+    (d.msgs, d.state) = (msgs, LinkState::Connecting);
+    d.worker = Some((stop, t.thread().clone()));
 }
 
 /// Every BMS the window connected to. `poll` it often (every frame): nothing here waits.
@@ -253,38 +277,45 @@ impl Hub {
     /// takes a request (see `last_sent`), nothing answers it.
     #[cfg(any(test, debug_assertions))]
     pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
-        let mut d = Device::new(found, LinkState::Ready, channel().1);
+        let mut d = Device::new(found, LinkState::Ready);
         (d.settings, d.telemetry, d.info) = (Some(settings), Some(telemetry), Some(info));
         d.frames_seen = 3;
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
     }
 
-    /// Starts a thread that connects to `f` and keeps it connected (open, `drive`, then after a
-    /// drop a wait of 3 s, 10 s, then 30 s each time, the count reset by a Ready) until
-    /// `disconnect`. Returns the device's index; a device in the list already keeps its own.
+    /// Starts a thread that connects to `f` and keeps it connected until `disconnect`; returns
+    /// the device's index. Indices never move: a device already in the list keeps its slot (one
+    /// that is `Off` is started again, as `reconnect`).
     pub fn connect(&mut self, f: Found) -> usize {
         if let Some(i) = self.devices.iter().position(|d| d.found.id == f.id) {
+            if self.devices[i].state == LinkState::Off {
+                self.devices[i].found = f;
+                self.reconnect(i);
+            }
             return i;
         }
-        // ponytail: unbounded while nobody polls (~0.8 KB/s per device): the window keeps
-        // polling while minimized, or this needs a bound.
-        let (tx, msgs) = channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (found, open, flag) = (f.clone(), self.opener.clone(), stop.clone());
-        let waits = self.backoff;
-        let t = thread::spawn(move || run(found, open, tx, flag, waits));
-        let mut d = Device::new(f, LinkState::Connecting, msgs);
-        d.worker = Some((stop, t.thread().clone()));
+        let mut d = Device::new(f, LinkState::Off);
+        start(&mut d, &self.opener, self.backoff);
         self.devices.push(d);
         self.devices.len() - 1
     }
 
-    /// Stops device `i`'s thread (its link closes) and takes it out of the list: the devices
-    /// after it move down by one.
+    /// Stops device `i`'s thread (its link closes) and leaves it `Off` in its slot, with its last
+    /// frames and history: the window keys edits and the shown passcodes by index, so no other
+    /// device ever moves into it.
     pub fn disconnect(&mut self, i: usize) {
-        if i < self.devices.len() {
-            self.devices.remove(i);
+        let Some(d) = self.devices.get_mut(i) else { return };
+        d.stop();
+        d.link_gone();
+        // The thread's last messages go with its channel: nothing comes after Off.
+        (d.msgs, d.state) = (channel().1, LinkState::Off);
+    }
+
+    /// Starts device `i` again if it is `Off` (the back-off count from the start).
+    pub fn reconnect(&mut self, i: usize) {
+        if let Some(d) = self.devices.get_mut(i).filter(|d| d.state == LinkState::Off) {
+            start(d, &self.opener, self.backoff);
         }
     }
 
@@ -317,7 +348,8 @@ impl Hub {
         }
         match &d.requests {
             Some(tx) => tx.send(r).map_err(|_| LOST.to_string())?,
-            // The demo device: no thread, the request is only noted.
+            // The demo device: Ready with no thread (any other has one whenever it is Ready),
+            // the request is only noted.
             #[cfg(any(test, debug_assertions))]
             None if d.worker.is_none() => {}
             None => return Err("the device is not connected".into()),
@@ -431,6 +463,10 @@ mod tests {
 
     fn found() -> Found {
         Found { name: "JK-TEST".into(), id: "test-1".into(), rssi: Some(-60), random: false }
+    }
+
+    fn other() -> Found {
+        Found { name: "JK-TEST-2".into(), id: "test-2".into(), ..found() }
     }
 
     /// Balance trigger delta 11 mV: a Normal write.
@@ -697,7 +733,7 @@ mod tests {
         assert_eq!(rig.opens.load(Relaxed), 5);
         assert!(hub.devices[0].settings.is_some(), "the session ran");
         hub.disconnect(0);
-        assert!(hub.devices.is_empty());
+        assert_eq!(hub.devices[0].state, LinkState::Off);
         assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the 60-s wait goes on");
         rig.shut(hub);
     }
@@ -717,12 +753,71 @@ mod tests {
         let sent = rig.link(Bms::Accepts);
         assert!(until(&mut hub, |d| d.state == LinkState::Ready));
         hub.disconnect(0);
-        assert!(hub.devices.is_empty());
+        assert_eq!(hub.devices[0].state, LinkState::Off);
         // Well before the session's 20-s silence: the link is closed (the fake dropped) and the
         // thread has ended (it held the opener).
         assert!(wait(|| Arc::strong_count(&sent) == 1), "the link is still open");
         assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the thread still runs");
         assert_eq!(rig.opens.load(Relaxed), 1, "no reconnect");
+        rig.shut(hub);
+    }
+
+    /// Ruling P5: indices never move, so an edit or a shown passcode of one device can never
+    /// land on another.
+    #[test]
+    fn disconnect_keeps_the_slot() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        let links = [rig.link(Bms::Accepts), rig.link(Bms::Accepts)];
+        assert_eq!((hub.connect(found()), hub.connect(other())), (0, 1));
+        let ready = |h: &Hub| h.devices.iter().all(|d| d.state == LinkState::Ready);
+        assert!(wait(|| {
+            hub.poll(Instant::now());
+            ready(&hub)
+        }));
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        hub.disconnect(0);
+        let d = &hub.devices[0];
+        assert_eq!((d.found.id.as_str(), &d.state), ("test-1", &LinkState::Off));
+        assert!(d.settings.is_some() && d.info.is_some() && !d.history.is_empty(), "kept");
+        assert_eq!(d.write, Some(WriteState::Lost { code }), "its answer will never come");
+        assert!(hub.send(0, write()).is_err(), "off");
+        let d = &hub.devices[1];
+        assert_eq!((d.found.id.as_str(), &d.state), ("test-2", &LinkState::Ready));
+        // One link closed and one thread ended; the other device's still run.
+        let open = || links.iter().filter(|l| Arc::strong_count(l) == 2).count();
+        assert!(wait(|| open() == 1), "{} links open", open());
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 3), "device 0's thread still runs");
+        // Nothing its thread sent last (the drop, a Lost) turns Off into anything else.
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].state, LinkState::Off);
+        rig.shut(hub);
+    }
+
+    #[test]
+    fn reconnect_restarts() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        for again in 2..=3 {
+            hub.disconnect(0);
+            assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the old thread still runs");
+            // Once by `reconnect`, once by `connect` of the same id: the same slot either way.
+            if again == 2 {
+                hub.reconnect(0);
+            } else {
+                assert_eq!(hub.connect(found()), 0);
+            }
+            assert_eq!(hub.devices[0].state, LinkState::Connecting);
+            rig.link(Bms::Accepts);
+            assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+            assert_eq!((hub.devices.len(), rig.opens.load(Relaxed)), (1, again));
+        }
+        hub.reconnect(0);
+        assert_eq!(hub.devices[0].state, LinkState::Ready, "not Off: nothing to restart");
         rig.shut(hub);
     }
 

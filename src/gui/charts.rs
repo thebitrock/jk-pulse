@@ -1,0 +1,549 @@
+//! The Charts page: the current device's history (the last 2 hours of this session, x in
+//! minutes before now), one plot per quantity stacked as in FlatJack's history: pack voltage,
+//! current, SOC, cell spread, temperatures; and the CSV recording (rfd's save dialog, then
+//! `Hub::record`), its state, its file and Stop.
+
+use super::i18n::Lang;
+use super::settings::button;
+use super::theme::{GAP, Pal, bold, card, note, pill, primary};
+use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, pos2, vec2};
+use egui_plot::{GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints};
+use std::sync::Arc;
+use jkpulse::hub::{Device, HISTORY_KEYS, LinkState, Sample};
+use std::collections::VecDeque;
+use std::io;
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, Instant};
+
+/// A gap between two frames longer than this breaks a line: a lost link shows as a break, not
+/// as a slope.
+const GAP_FRAMES: Duration = Duration::from_secs(10);
+/// Buckets across a plot: a line has at most two points in each.
+const BUCKETS: f64 = 600.0;
+/// Room above and below the lines, a fraction of the range.
+const MARGIN: f64 = 0.08;
+/// The y axis's width, the same on every plot so their x axes line up.
+const Y_AXIS: f32 = 52.0;
+
+/// What a click on the page asks for.
+pub enum Act {
+    /// Choose a file (rfd's save dialog) and record into it.
+    Record,
+    Stop,
+}
+
+/// How a line is drawn.
+#[derive(Clone, Copy)]
+enum Look {
+    Solid,
+    Dashed,
+    Dotted,
+    /// Green above zero (charging), orange below (discharging), each washed down to zero.
+    Polarity,
+}
+
+/// One plot: its title, its lines (a history key, its name in the key, its look), the hover's
+/// unit and decimals, the scale from the history's unit, the least span of its y range, whether
+/// the range holds zero, and its bounds.
+struct Panel {
+    title: (&'static str, &'static str),
+    lines: &'static [(&'static str, (&'static str, &'static str), Look)],
+    unit: &'static str,
+    decimals: usize,
+    scale: f64,
+    span: f64,
+    zero: bool,
+    bounds: (f64, f64),
+}
+
+const ANY: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
+const NONE: (&str, &str) = ("", "");
+
+const PANELS: [Panel; 5] = [
+    Panel {
+        title: ("Pack voltage, V", "Напруга батареї, В"),
+        lines: &[("pack_voltage", NONE, Look::Solid)],
+        unit: "V",
+        decimals: 3,
+        scale: 1.0,
+        span: 0.2,
+        zero: false,
+        bounds: ANY,
+    },
+    Panel {
+        title: ("Current, A (+ charge, − discharge)", "Струм, А (+ заряд, − розряд)"),
+        lines: &[("pack_current", NONE, Look::Polarity)],
+        unit: "A",
+        decimals: 2,
+        scale: 1.0,
+        span: 2.0,
+        zero: true,
+        bounds: ANY,
+    },
+    Panel {
+        title: ("SOC, %", "SOC, %"),
+        lines: &[("soc", NONE, Look::Solid)],
+        unit: "%",
+        decimals: 0,
+        scale: 1.0,
+        span: 2.0,
+        zero: false,
+        bounds: (0.0, 100.0),
+    },
+    Panel {
+        title: ("Cell spread, mV", "Різниця комірок, мВ"),
+        lines: &[("cell_delta", NONE, Look::Solid)],
+        unit: "mV",
+        decimals: 0,
+        scale: 1000.0,
+        span: 10.0,
+        zero: false,
+        bounds: (0.0, f64::INFINITY),
+    },
+    Panel {
+        title: ("Temperature, °C", "Температура, °C"),
+        lines: &[
+            ("temperature_1", ("battery 1", "батарея 1"), Look::Solid),
+            ("temperature_2", ("battery 2", "батарея 2"), Look::Dashed),
+            ("mos_temperature", ("MOSFET", "MOSFET"), Look::Dotted),
+        ],
+        unit: "°C",
+        decimals: 1,
+        scale: 1.0,
+        span: 2.0,
+        zero: false,
+        bounds: ANY,
+    },
+];
+
+/// The page for device `d`: the recording, then the plots. `saving`: a save dialog is open;
+/// `error`: why the last recording could not start.
+pub fn show(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    d: &Device,
+    saving: bool,
+    error: Option<&io::Error>,
+) -> Option<Act> {
+    let mut act = None;
+    card(ui, p, |ui| act = recording(ui, p, l, d, saving, error));
+    ui.add_space(GAP);
+    card(ui, p, |ui| plots(ui, p, l, &d.history, Instant::now()));
+    act
+}
+
+/// The CSV recording: Start… or, while it runs, its file, Stop and what it waits for.
+fn recording(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    d: &Device,
+    saving: bool,
+    error: Option<&io::Error>,
+) -> Option<Act> {
+    let mut act = None;
+    ui.horizontal(|ui| {
+        ui.set_min_height(34.0);
+        let t = RichText::new(l.t("CSV recording", "Запис у CSV")).size(16.0).family(bold());
+        ui.label(t.color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| match d.recording() {
+            Some(path) => {
+                if button(ui, p, l.t("Stop", "Зупинити")) {
+                    act = Some(Act::Stop);
+                }
+                let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
+                let t = RichText::new(name).size(14.5).family(bold()).color(p.text);
+                ui.label(t).on_hover_text(path.display().to_string());
+                pill(ui, l.t("● Recording", "● Запис"), p.danger, p.grey_bg);
+            }
+            None => {
+                let open = l.t("Choose the file in the dialog", "Виберіть файл у діалозі");
+                if primary(ui, p, l.t("Start…", "Почати…"), saving.then_some(open)) {
+                    act = Some(Act::Record);
+                }
+            }
+        });
+    });
+    let what = l.t(
+        "One row per telemetry frame: the time and every reading; no settings, names or \
+         passcodes.",
+        "Рядок на кожен кадр телеметрії: час і всі показники; без налаштувань, назв і паролів.",
+    );
+    note(ui, p, what, 13.0);
+    let danger = |ui: &mut egui::Ui, t: String| {
+        ui.label(RichText::new(t).size(13.5).color(p.danger));
+    };
+    if d.recording().is_some() && d.state != LinkState::Ready {
+        let t = match d.state {
+            LinkState::Off => l.t(
+                "The device is disconnected: no rows until it is connected again.",
+                "Пристрій відключено: рядків не буде, доки його не підключите знову.",
+            ),
+            _ => l.t(
+                "No link now: the rows go on once it is back.",
+                "Зараз немає зв'язку: рядки підуть далі, щойно він відновиться.",
+            ),
+        };
+        ui.label(RichText::new(t).size(13.5).color(p.warn));
+    }
+    if let Some(e) = &d.csv_error {
+        danger(ui, format!("{} {e}", l.t("The recording stopped:", "Запис зупинився:")));
+    }
+    if let Some(e) = error {
+        let t = match e.kind() {
+            io::ErrorKind::AlreadyExists => l
+                .t(
+                    "That file exists: an earlier capture is never overwritten. Choose a new \
+                     name.",
+                    "Такий файл уже є: попередній запис ніколи не перезаписується. Виберіть нову \
+                     назву.",
+                )
+                .into(),
+            _ => {
+                let no = l.t("Cannot record into that file:", "Не вдається писати в цей файл:");
+                format!("{no} {e}")
+            }
+        };
+        danger(ui, t);
+    }
+    act
+}
+
+/// rfd's save dialog for a new CSV file. Built here, on the GUI thread (macOS wants it there),
+/// and awaited on a thread of its own (rfd's `examples/async.rs`), so the window goes on
+/// polling the hub while it is open. The path chosen (None: cancelled) comes on the channel.
+pub fn ask_file(ctx: &egui::Context, l: Lang) -> Receiver<Option<PathBuf>> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(l.t("Record to CSV", "Запис у CSV"))
+        .add_filter("CSV", &["csv"])
+        .set_file_name(file_name(crate::unix_now() as i64))
+        .save_file();
+    let (tx, rx) = channel();
+    let ctx = ctx.clone();
+    std::thread::spawn(move || {
+        let path = futures::executor::block_on(dialog).map(|f| f.path().to_path_buf());
+        let _ = tx.send(path);
+        ctx.request_repaint();
+    });
+    rx
+}
+
+/// The file name offered: the time in UTC, "jkpulse-2026-12-21-1012.csv".
+fn file_name(unix: i64) -> String {
+    let t = super::device::utc(unix);
+    format!("jkpulse-{}.csv", t[..16].replace(' ', "-").replace(':', ""))
+}
+
+/// The plots of history `h`, `now` the right edge.
+fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, h: &VecDeque<Sample>, now: Instant) {
+    // From the oldest sample (a minute at least) to now.
+    let age = |s: &Sample| now.saturating_duration_since(s.t).as_secs_f64() / 60.0;
+    let span = h.front().map_or(1.0, age).max(1.0);
+    let width = span / BUCKETS;
+    let col = |key: &str| HISTORY_KEYS.iter().position(|k| *k == key).expect("a history key");
+    // The plots with a reading, each with its lines that have one.
+    let shown: Vec<_> = PANELS
+        .iter()
+        .filter_map(|pl| {
+            type Spec = (&'static str, (&'static str, &'static str), Look);
+            let line = |&(key, name, look): &Spec| {
+                (l.t(name.0, name.1), look, runs(h, now, col(key), pl.scale, width))
+            };
+            let lines: Vec<_> =
+                pl.lines.iter().map(line).filter(|(.., r)| !r.is_empty()).collect();
+            let ys: Vec<f64> =
+                lines.iter().flat_map(|(.., r)| r.iter().flatten().map(|q| q[1])).collect();
+            let range = y_range(&ys, pl.span, pl.zero, pl.bounds)?;
+            Some((pl, lines, range))
+        })
+        .collect();
+    if shown.is_empty() {
+        let none = l.t(
+            "No readings yet: the charts fill in as the telemetry comes.",
+            "Даних ще немає: графіки заповнюються, щойно надходить телеметрія.",
+        );
+        return note(ui, p, none, 14.5);
+    }
+    // One cursor across the plots: the same moment in each.
+    let (n, group) = (shown.len(), ui.make_persistent_id("charts"));
+    for (k, (pl, lines, (lo, hi))) in shown.into_iter().enumerate() {
+        let last = k + 1 == n;
+        let title = RichText::new(l.t(pl.title.0, pl.title.1)).size(13.5).family(bold());
+        ui.label(title.color(p.text));
+        if lines.len() > 1 {
+            key(ui, p, lines.iter().map(|(name, look, _)| (*name, *look)));
+        }
+        // The top mark's label reaches above the plot.
+        ui.add_space(6.0);
+        let unit = l.unit(pl.unit);
+        let dec = pl.decimals;
+        let hover = move |h: &HoverPosition| match h {
+            HoverPosition::NearDataPoint { plot_name, position, .. } => {
+                let v = format!("{:.dec$} {unit}", position.y).replace('-', "\u{2212}");
+                let name = match plot_name.is_empty() {
+                    true => String::new(),
+                    false => format!("{plot_name}: "),
+                };
+                let (min, back) = (l.t("min", "хв"), l.t("ago", "тому"));
+                let ago = format!("{:.1} {min} {back}", -position.x);
+                Some(format!("{name}{v}\n{ago}"))
+            }
+            HoverPosition::Elsewhere { .. } => None,
+        };
+        let plot = Plot::new(("chart", k))
+            .height(if last { 132.0 } else { 104.0 })
+            .show_background(false)
+            .show_axes([last, true])
+            .allow_drag(false)
+            .allow_zoom(false)
+            .allow_scroll(false)
+            .allow_boxed_zoom(false)
+            .allow_double_click_reset(false)
+            .allow_axis_zoom_drag(false)
+            .sense(Sense::hover())
+            .y_axis_min_width(Y_AXIS)
+            .grid_color(p.border)
+            .grid_fade(0.0)
+            .x_grid_spacer(minutes)
+            .y_grid_spacer(steps)
+            .x_axis_formatter(move |m, _| ago(l, m))
+            .y_axis_formatter(|m, _| tick(m))
+            .label_formatter(hover)
+            .link_cursor(group, [true, false]);
+        plot.show(ui, |pu| {
+            // Room right of now for its label.
+            pu.set_plot_bounds_x(-span..=span * 0.025);
+            pu.set_plot_bounds_y(lo..=hi);
+            for (name, look, runs) in lines {
+                for r in runs {
+                    draw(pu, p, name, look, r);
+                }
+            }
+            if pl.zero {
+                pu.hline(HLine::new("", 0.0).color(p.muted).width(1.0).allow_hover(false));
+            }
+        });
+        if !last {
+            ui.add_space(8.0);
+        }
+    }
+}
+
+/// One run of a line.
+fn draw(pu: &mut egui_plot::PlotUi, p: Pal, name: &str, look: Look, r: Vec<[f64; 2]>) {
+    let line = |pts: Vec<[f64; 2]>, c: Color32| {
+        Line::new(name, PlotPoints::new(pts)).color(c).width(1.6)
+    };
+    match look {
+        Look::Polarity => {
+            let (up, down) = (p.green, p.hi);
+            let sign = Arc::new(move |q: egui_plot::PlotPoint| if q.y < 0.0 { down } else { up });
+            pu.line(line(r, up).fill(0.0).fill_alpha(0.16).gradient_color(sign, true));
+        }
+        Look::Solid => pu.line(line(r, p.text)),
+        Look::Dashed => pu.line(line(r, p.text).style(LineStyle::Dashed { length: 6.0 })),
+        Look::Dotted => pu.line(line(r, p.text).style(LineStyle::Dotted { spacing: 4.0 })),
+    }
+}
+
+/// The key of a plot with several lines: a short stroke of each look, its name.
+fn key<'a>(ui: &mut egui::Ui, p: Pal, items: impl Iterator<Item = (&'a str, Look)>) {
+    ui.horizontal(|ui| {
+        for (name, look) in items {
+            let (r, _) = ui.allocate_exact_size(vec2(22.0, 12.0), Sense::hover());
+            let (a, b) = (pos2(r.left(), r.center().y), pos2(r.right(), r.center().y));
+            let stroke = Stroke::new(1.6, p.text);
+            let shapes = match look {
+                Look::Dashed => Shape::dashed_line(&[a, b], stroke, 6.0, 3.7),
+                Look::Dotted => Shape::dotted_line(&[a, b], p.text, 4.0, 1.6),
+                _ => vec![Shape::line_segment([a, b], stroke)],
+            };
+            ui.painter().extend(shapes);
+            ui.label(RichText::new(name).size(12.5).color(p.muted));
+            ui.add_space(10.0);
+        }
+    });
+}
+
+/// The x grid: round steps of minutes (or of seconds below a minute), at most six.
+fn minutes(input: GridInput) -> Vec<GridMark> {
+    let (lo, hi) = input.bounds;
+    let steps = [0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0];
+    let step = steps.into_iter().find(|s| (hi - lo) / s <= 6.0).unwrap_or(60.0);
+    let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (first..=last).map(|k| GridMark { value: k as f64 * step, step_size: step }).collect()
+}
+
+/// The y grid: three or four marks a plot, at steps of 1, 2 or 5 times a power of ten.
+fn steps(input: GridInput) -> Vec<GridMark> {
+    let (lo, hi) = input.bounds;
+    let rough = (hi - lo) / 3.0;
+    let pow = 10f64.powf(rough.log10().floor());
+    let off = |s: &f64| (s / rough).ln().abs();
+    let nice = [1.0, 2.0, 5.0, 10.0].map(|k| k * pow);
+    let step = nice.into_iter().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(pow);
+    let (first, last) = ((lo / step).ceil() as i64, (hi / step).floor() as i64);
+    (first..=last).map(|k| GridMark { value: k as f64 * step, step_size: step }).collect()
+}
+
+/// An x mark in words: "now", "−5 min", "−30 s".
+fn ago(l: Lang, m: GridMark) -> String {
+    let t = match m.value {
+        v if v.abs() < 1e-9 => return l.t("now", "зараз").into(),
+        v if m.step_size < 1.0 => format!("{:.0} {}", v * 60.0, l.unit("s")),
+        v => format!("{v:.0} {}", l.unit("min")),
+    };
+    t.replace('-', "\u{2212}")
+}
+
+/// A y mark: as many decimals as its step needs, a typographic minus.
+fn tick(m: GridMark) -> String {
+    let d = (-m.step_size.log10()).ceil().max(0.0) as usize;
+    let v = if m.value.abs() < m.step_size / 2.0 { 0.0 } else { m.value };
+    format!("{v:.d$}").replace('-', "\u{2212}")
+}
+
+/// The points of history column `k` times `scale`, x in minutes before `now`, as runs of one line
+/// each: a run ends at an absent value (NaN, no sensor) and at a gap in the frames longer than
+/// `GAP_FRAMES` (a lost link shows as a break). At most two points per `width` minutes (the
+/// lowest and the highest), so two hours of frames draw as fast as ten minutes.
+fn runs(
+    h: &VecDeque<Sample>,
+    now: Instant,
+    k: usize,
+    scale: f64,
+    width: f64,
+) -> Vec<Vec<[f64; 2]>> {
+    let (mut out, mut open, mut prev) = (Vec::<Vec<[f64; 2]>>::new(), false, None);
+    for s in h {
+        let gap = prev.is_none_or(|t| s.t.saturating_duration_since(t) > GAP_FRAMES);
+        prev = Some(s.t);
+        if s.v[k].is_nan() {
+            open = false;
+            continue;
+        }
+        if gap || !open {
+            out.push(Vec::new());
+            open = true;
+        }
+        let x = -now.saturating_duration_since(s.t).as_secs_f64() / 60.0;
+        out.last_mut().expect("a run").push([x, f64::from(s.v[k]) * scale]);
+    }
+    out.into_iter().map(|r| thin(&r, width)).collect()
+}
+
+/// The lowest and the highest point of each `width` minutes of run `r`, in time order.
+fn thin(r: &[[f64; 2]], width: f64) -> Vec<[f64; 2]> {
+    let bucket = |q: &[f64; 2]| (q[0] / width).floor();
+    let mut out = Vec::new();
+    for chunk in r.chunk_by(|a, b| bucket(a) == bucket(b)) {
+        let (mut lo, mut hi) = (0, 0);
+        for (n, q) in chunk.iter().enumerate() {
+            if q[1] < chunk[lo][1] {
+                lo = n;
+            }
+            if q[1] > chunk[hi][1] {
+                hi = n;
+            }
+        }
+        out.push(chunk[lo.min(hi)]);
+        if lo != hi {
+            out.push(chunk[lo.max(hi)]);
+        }
+    }
+    out
+}
+
+/// The y range of a plot of values `v`: at least `span` wide (a flat reading stays readable),
+/// holding zero if `zero`, inside `bounds` (a spread is never below 0, a SOC never above
+/// 100 %), with a margin; None without a value.
+fn y_range(v: &[f64], span: f64, zero: bool, (floor, cap): (f64, f64)) -> Option<(f64, f64)> {
+    let finite = v.iter().copied().filter(|x| x.is_finite());
+    let (mut lo, mut hi) = finite.fold(None, |r: Option<(f64, f64)>, x| {
+        Some(r.map_or((x, x), |(a, b)| (a.min(x), b.max(x))))
+    })?;
+    if zero {
+        (lo, hi) = (lo.min(0.0), hi.max(0.0));
+    }
+    let pad = ((span - (hi - lo)) / 2.0).max(0.0);
+    (lo, hi) = (lo - pad, hi + pad);
+    if lo < floor {
+        (lo, hi) = (floor, hi + floor - lo);
+    }
+    if hi > cap {
+        (lo, hi) = (lo - (hi - cap), cap);
+    }
+    let m = (hi - lo) * MARGIN;
+    Some((lo - m, hi + m))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Samples whose column 0 is `v[n]`, `at[n]` seconds before `now`.
+    fn history(now: Instant, v: &[f32], at: &[u64]) -> VecDeque<Sample> {
+        let s = |(&x, &t): (&f32, &u64)| Sample { t: now - Duration::from_secs(t), v: [x; 8] };
+        v.iter().zip(at).map(s).collect()
+    }
+
+    /// A line breaks where a value is absent (NaN, no sensor) and at a gap in the frames (a lost
+    /// link), never drawn across either; x is minutes before now.
+    #[test]
+    fn runs_break_at_absent_values_and_gaps() {
+        let now = Instant::now() + Duration::from_secs(3600);
+        let nan = f32::NAN;
+        let v = [1.0, 2.0, 3.0, nan, 4.0, 5.0, 6.0, nan, nan];
+        let at = [300, 299, 298, 297, 296, 295, 240, 239, 238];
+        let r = runs(&history(now, &v, &at), now, 0, 1000.0, 0.01);
+        let lens: Vec<usize> = r.iter().map(Vec::len).collect();
+        assert_eq!(lens, [3, 2, 1], "{r:?}");
+        assert_eq!(r[0][0], [-5.0, 1000.0]);
+        assert_eq!(r[2][0], [-4.0, 6000.0]);
+        assert!(runs(&history(now, &[nan; 3], &[3, 2, 1]), now, 0, 1.0, 0.01).is_empty());
+        assert!(runs(&VecDeque::new(), now, 0, 1.0, 0.01).is_empty());
+    }
+
+    /// Two hours of frames draw as at most two points per `width` minutes, a lone spike kept.
+    #[test]
+    fn runs_keep_each_buckets_lowest_and_highest() {
+        let now = Instant::now() + Duration::from_secs(3 * 3600);
+        let at: Vec<u64> = (0..7200).rev().collect();
+        let mut v = vec![10.0f32; 7200];
+        v[3600] = 99.0;
+        v[3601] = -5.0;
+        let r = runs(&history(now, &v, &at), now, 0, 1.0, 120.0 / 600.0);
+        assert_eq!(r.len(), 1);
+        assert!(r[0].len() <= 2 * 601, "{}", r[0].len());
+        let ys: Vec<f64> = r[0].iter().map(|p| p[1]).collect();
+        assert!(ys.contains(&99.0) && ys.contains(&-5.0), "the spike kept");
+        assert!(r[0].windows(2).all(|w| w[0][0] <= w[1][0]), "in time order");
+    }
+
+    /// A flat reading still gets a readable range: the plot's least span around it, inside its
+    /// bounds (a spread is never below 0, a SOC never above 100 %); a range that must hold zero
+    /// (current) holds it.
+    #[test]
+    fn y_range_has_a_least_span() {
+        let near = |r: Option<(f64, f64)>, lo: f64, hi: f64| {
+            let (a, b) = r.expect("a range");
+            let m = (hi - lo) * MARGIN;
+            assert!((a - (lo - m)).abs() < 1e-9 && (b - (hi + m)).abs() < 1e-9, "{a}…{b}");
+        };
+        let any = (f64::NEG_INFINITY, f64::INFINITY);
+        near(y_range(&[53.2, 53.2], 0.2, false, any), 53.1, 53.3);
+        near(y_range(&[53.0, 54.0], 0.2, false, any), 53.0, 54.0);
+        near(y_range(&[2.0, 4.0], 10.0, false, (0.0, f64::INFINITY)), 0.0, 10.0);
+        near(y_range(&[98.0], 2.0, false, (0.0, 100.0)), 97.0, 99.0);
+        near(y_range(&[100.0], 2.0, false, (0.0, 100.0)), 98.0, 100.0);
+        near(y_range(&[0.0, 0.0], 2.0, true, any), -1.0, 1.0);
+        near(y_range(&[12.5], 2.0, true, any), 0.0, 12.5);
+        near(y_range(&[-20.0, -18.0], 2.0, true, any), -20.0, 0.0);
+        near(y_range(&[-0.5], 2.0, false, any), -1.5, 0.5);
+        assert_eq!(y_range(&[], 1.0, false, any), None);
+        assert_eq!(y_range(&[f64::NAN], 1.0, true, any), None);
+    }
+}

@@ -89,6 +89,25 @@ fn sample(t: &[u8; 300], at: Instant) -> Sample {
     Sample { t: at, v }
 }
 
+/// The name a module advertises once renamed from `old` to `new` (the Bluetooth name in two
+/// Info frames), if it advertised `advertised`: the module adds a suffix to the name (`-NN`, the
+/// pack address; jkbms docs), kept here. None: not renamed, or `advertised` is not `old` with a
+/// suffix (what the module adds is not known then).
+fn renamed(advertised: &str, old: &str, new: &str) -> Option<String> {
+    if old.is_empty() || new.is_empty() || old == new {
+        return None;
+    }
+    advertised.strip_prefix(old).map(|suffix| format!("{new}{suffix}"))
+}
+
+/// The Bluetooth name in Info frame `f`.
+fn bt_name(f: &[u8; 300]) -> String {
+    match field("bt_name").map(|k| k.read(f)) {
+        Some(Value::Text(t)) => t,
+        _ => String::new(),
+    }
+}
+
 /// What a device's thread tells the hub, in order.
 enum Msg {
     State(LinkState),
@@ -239,6 +258,14 @@ impl Device {
         }
         if f[4] == 1 {
             self.settings_at = Some(at);
+        }
+        // A write of the Bluetooth name renames the module (and drops the link): the name kept
+        // follows, so the chip and the Service confirmation show what it advertises now (W-5).
+        // From the jkbms docs (the `-NN` suffix); a rename is not seen on a device yet.
+        if let (3, Some(old)) = (f[4], self.info.as_deref())
+            && let Some(n) = renamed(&self.found.name, &bt_name(old), &bt_name(&f))
+        {
+            self.found.name = n;
         }
         let t = f[4];
         let slot = match t {
@@ -1032,6 +1059,41 @@ mod tests {
         give(Event::Ack { code, status: ok, certain: true }); // nothing waits for it now
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].write, Some(WriteState::NoAnswer { code }));
+    }
+
+    /// W-5: after the Bluetooth name is written the module advertises the new one, so the name
+    /// the window shows and asks to type follows the next Info frame, the suffix the module adds
+    /// (`-NN`, the pack address) kept. The first Info frame (no earlier one to compare) and one
+    /// with the same name leave the scan's name.
+    #[test]
+    fn name_follows_a_renamed_module() {
+        assert_eq!(renamed("JK-TEST-01", "JK-TEST", "JK-NEW").as_deref(), Some("JK-NEW-01"));
+        assert_eq!(renamed("JK-TEST", "JK-TEST", "JK-NEW").as_deref(), Some("JK-NEW"));
+        assert_eq!(renamed("JK-TEST-01", "JK-TEST", "JK-TEST"), None, "not renamed");
+        assert_eq!(renamed("OTHER-01", "JK-TEST", "JK-NEW"), None, "no known suffix: left");
+        assert_eq!(renamed("JK-TEST-01", "", "JK-NEW"), None);
+        assert_eq!(renamed("JK-TEST-01", "JK-TEST", ""), None);
+        let with_name = |name: &[u8]| {
+            let mut i = *INFO;
+            let f = field("bt_name").unwrap();
+            let b = byte(f.block, f.addr);
+            i[b..b + 16].fill(0);
+            i[b..b + name.len()].copy_from_slice(name);
+            frame(&i)
+        };
+        let (mut hub, tx) = fed();
+        hub.devices[0].found.name = "JK-TEST-01".into();
+        tx.send(event(with_name(b"JK-TEST"), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "JK-TEST-01", "the same name");
+        tx.send(event(with_name(b"JK-NEW"), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "JK-NEW-01");
+        // A device whose first Info frame comes now: nothing to compare with.
+        hub.devices[0].info = None;
+        tx.send(event(with_name(b"JK-NEWER"), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "JK-NEW-01");
     }
 
     #[test]

@@ -2,7 +2,9 @@
 //! Bluetooth: the hub's threads connect and talk, the window only polls what they brought.
 
 mod cells;
+mod charts;
 mod device;
+mod devices;
 mod edit;
 mod frame;
 mod i18n;
@@ -20,7 +22,10 @@ use eframe::egui::{
 };
 use i18n::Lang;
 use jkpulse::hub::{Device, Hub, LinkState};
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 use theme::{Pal, bold, note};
 
@@ -82,6 +87,12 @@ struct App {
     viewed: Option<(Page, Option<usize>)>,
     /// The passcodes the Device page shows.
     reveal: device::Reveal,
+    /// The search for BMSes nearby (the Devices page).
+    search: devices::Search,
+    /// The save dialog open for a CSV recording of this device: the path chosen comes here.
+    save: Option<(usize, Receiver<Option<PathBuf>>)>,
+    /// Why the last recording of this device could not start.
+    record_error: Option<(usize, io::Error)>,
     /// `JKPULSE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
@@ -144,6 +155,9 @@ impl App {
             after: 0,
             viewed: None,
             reveal: device::Reveal::default(),
+            search: devices::Search::Idle,
+            save: None,
+            record_error: None,
             #[cfg(debug_assertions)]
             shots: None,
             #[cfg(debug_assertions)]
@@ -234,12 +248,79 @@ impl App {
         self.reveal.view(self.page, self.cur, link);
     }
 
+    /// Makes device `i` the one the pages show, unless the window's write or command waits for
+    /// its answer (`switch_wait`). The edit of the other device is cancelled (`feed`), shown
+    /// passcodes are masked (`see`). Whether it switched.
+    fn switch(&mut self, i: usize) -> bool {
+        if self.cur != Some(i) && switch_wait(&self.edit, self.lang).is_some() {
+            return false;
+        }
+        self.cur = Some(i);
+        self.feed();
+        self.see();
+        true
+    }
+
+    /// Does what a click on the Devices page asked for.
+    fn on_devices(&mut self, ctx: &egui::Context, act: Option<devices::Act>) {
+        use devices::Act;
+        match act {
+            Some(Act::Search) => self.search.start(ctx),
+            Some(Act::Stop) => self.search.stop(),
+            Some(Act::Connect(f)) => {
+                // A search takes radio time from the link being opened (spec 5): it ends here.
+                self.search.stop();
+                let i = self.hub.connect(f);
+                if self.cur.is_none() {
+                    self.switch(i);
+                }
+            }
+            Some(Act::Disconnect(i)) => self.hub.disconnect(i),
+            Some(Act::Reconnect(i)) => self.hub.reconnect(i),
+            Some(Act::Show(i)) => {
+                if self.switch(i) {
+                    self.page = Page::Overview;
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// Does what a click on the Charts page of device `i` asked for.
+    fn on_charts(&mut self, ctx: &egui::Context, i: usize, act: Option<charts::Act>) {
+        match act {
+            Some(charts::Act::Record) if self.save.is_none() => {
+                self.record_error = None;
+                self.save = Some((i, charts::ask_file(ctx, self.lang)));
+            }
+            Some(charts::Act::Stop) => {
+                let _ = self.hub.record(i, None);
+            }
+            _ => {}
+        }
+    }
+
+    /// The save dialog's answer, if it came: the recording starts into the file chosen.
+    fn saved(&mut self) {
+        let Some((i, rx)) = &self.save else { return };
+        let (i, got) = (*i, rx.try_recv());
+        match got {
+            Ok(Some(path)) => {
+                self.record_error = self.hub.record(i, Some(&path)).err().map(|e| (i, e));
+                self.save = None;
+            }
+            Ok(None) | Err(TryRecvError::Disconnected) => self.save = None,
+            Err(TryRecvError::Empty) => {}
+        }
+    }
+
     fn page(&mut self, ui: &mut egui::Ui, p: Pal) {
         let l = self.lang;
         self.see();
-        if matches!(self.page, Page::Devices | Page::Charts) {
-            // Each page comes with its task; until then "…".
-            return note(ui, p, "…", 14.5);
+        if self.page == Page::Devices {
+            let wait = switch_wait(&self.edit, l);
+            let act = devices::show(ui, p, l, &self.hub, &self.search, self.cur, wait);
+            return self.on_devices(ui.ctx(), act);
         }
         let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) else {
             let none = l.t(
@@ -250,6 +331,11 @@ impl App {
         };
         if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
             stale(ui, p, l, &d.state, at.elapsed());
+        }
+        if self.page == Page::Charts {
+            let error = self.record_error.as_ref().filter(|(k, _)| *k == i).map(|(_, e)| e);
+            let act = charts::show(ui, p, l, d, self.save.is_some(), error);
+            return self.on_charts(ui.ctx(), i, act);
         }
         let (hub, edit) = (&mut self.hub, &mut self.edit);
         match self.page {
@@ -272,6 +358,19 @@ impl App {
             _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
         }
     }
+}
+
+/// W-6: why the device the pages show cannot change now: the window's write or command was sent
+/// and waits for its answer (3 s at most: an answer, none, or the link's drop). In every other
+/// stage a switch cancels the edit (`App::feed`).
+fn switch_wait(edit: &Option<Edit>, l: Lang) -> Option<&'static str> {
+    let sent = edit.as_ref().is_some_and(|e| matches!(e.stage, Stage::Sent { .. }));
+    sent.then(|| {
+        l.t(
+            "A request is waiting for the BMS's answer (3 s at most)",
+            "Запит чекає на відповідь BMS (щонайбільше 3 с)",
+        )
+    })
 }
 
 /// The Settings page's group where `e`'s row is; none for a command or a Device page field.
@@ -381,25 +480,34 @@ fn name_chip(ui: &mut egui::Ui, p: Pal, name: &str, cap: f32) -> egui::Response 
     .inner
 }
 
-/// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
-/// state in words on hover). The name gets what is left of the row once the dot, the gap and the
-/// tab row (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
-fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, tabs: f32) {
-    if let Some(r) = d.found.rssi {
-        let rssi = format!("{r} {}", l.t("dBm", "дБм")).replace('-', "\u{2212}");
-        ui.label(RichText::new(rssi).size(13.0).color(p.muted));
-    }
-    let spacing = ui.spacing().item_spacing.x;
-    let free = ui.available_width() - tabs - (spacing + DOT + spacing + CHIP_GAP);
-    name_chip(ui, p, &d.found.name, name_cap(free));
-    let (dot, words) = match d.state {
+/// A signal strength as the pages write it: "−85 dBm".
+fn rssi(l: Lang, r: i16) -> String {
+    format!("{r} {}", l.t("dBm", "дБм")).replace('-', "\u{2212}")
+}
+
+/// A link's state in words, and its colour.
+fn link_words(p: Pal, l: Lang, s: &LinkState) -> (egui::Color32, &'static str) {
+    match s {
         LinkState::Ready => (p.green, l.t("Connected", "Підключено")),
         LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключення")),
         LinkState::Lost { .. } => {
             (p.muted, l.t("Link lost, reconnecting", "Зв'язок втрачено, перепідключення"))
         }
         LinkState::Off => (p.muted, l.t("Disconnected", "Відключено")),
-    };
+    }
+}
+
+/// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
+/// state in words on hover). The name gets what is left of the row once the dot, the gap and the
+/// tab row (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
+fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, tabs: f32) {
+    if let Some(r) = d.found.rssi {
+        ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
+    }
+    let spacing = ui.spacing().item_spacing.x;
+    let free = ui.available_width() - tabs - (spacing + DOT + spacing + CHIP_GAP);
+    name_chip(ui, p, &d.found.name, name_cap(free));
+    let (dot, words) = link_words(p, l, &d.state);
     let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
     resp.on_hover_text(words);
@@ -411,9 +519,19 @@ impl eframe::App for App {
     /// are written as the frames come.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.hub.poll(Instant::now());
+        // The shots set the search's state themselves: no thread sends to it.
+        #[cfg(debug_assertions)]
+        let shot = self.shots.is_some();
+        #[cfg(not(debug_assertions))]
+        let shot = false;
+        if !shot {
+            self.search.poll();
+        }
+        self.saved();
         self.feed();
         self.see();
-        if self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
+        let waits = self.search.running() || self.save.is_some();
+        if waits || self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
     }
@@ -503,6 +621,86 @@ fn demo_hub() -> Hub {
     Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into())
 }
 
+/// Another BMS a search finds (a dummy name and id).
+#[cfg(debug_assertions)]
+fn other_found() -> jkpulse::bt::Found {
+    let (name, id) = ("JK-TEST-2".into(), "demo-2".into());
+    jkpulse::bt::Found { name, id, rssi: Some(-72), random: false }
+}
+
+/// The demo hub with a second Ready device (`other_found`, the same frames) in slot 1.
+#[cfg(debug_assertions)]
+fn demo_hub2() -> Hub {
+    let mut hub = demo_hub();
+    let (s, t, i) = ((*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into());
+    hub.devices.append(&mut Hub::demo(other_found(), s, t, i).devices);
+    hub
+}
+
+/// Ten minutes of history up to `now`, a sample a second: five minutes charging at about 12 A,
+/// then discharging at about 20 A, the voltage and SOC following; the link lost for 30 s.
+#[cfg(debug_assertions)]
+fn demo_history(now: Instant) -> std::collections::VecDeque<jkpulse::hub::Sample> {
+    let sample = |k: u64| {
+        let t = now.checked_sub(Duration::from_secs(600 - k))?;
+        let (x, w) = (k as f32, (k as f32 / 23.0).sin());
+        let (i, v) = match k < 300 {
+            true => (12.5 + 1.2 * (x / 9.0).sin(), 53.20 + 0.0006 * x + 0.01 * w),
+            false => (-20.0 + 1.5 * (x / 7.0).sin(), 53.38 - 0.0012 * (x - 300.0) + 0.01 * w),
+        };
+        let soc = match k < 300 {
+            true => 96.0 + (x / 300.0).floor(),
+            false => 97.0 - ((x - 300.0) / 200.0).floor(),
+        };
+        let spread = 0.004 + 0.002 * w + if k < 300 { 0.0 } else { 0.002 };
+        let (t1, t2, mos) = (20.0 + x / 400.0, 19.6 + x / 600.0 + 0.1 * w, 21.0 + x / 200.0);
+        Some(jkpulse::hub::Sample { t, v: [v, i, v * i, soc, spread, mos, t1, t2] })
+    };
+    (0..600).filter(|k| !(200..230).contains(k)).filter_map(sample).collect()
+}
+
+/// A search's state as a shot shows it.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, PartialEq)]
+enum Scan {
+    Idle,
+    /// 4 s in, one BMS heard so far.
+    Running,
+    /// Three BMSes, the demo device first.
+    Found,
+    /// Nothing found.
+    Nothing,
+    /// No adapter.
+    Failed,
+}
+
+#[cfg(debug_assertions)]
+impl Scan {
+    fn search(self) -> devices::Search {
+        use devices::Search;
+        let third = jkpulse::bt::Found {
+            name: "JK-TEST-3".into(),
+            id: "demo-3".into(),
+            rssi: Some(-91),
+            random: false,
+        };
+        let near = vec![demo_found(), other_found(), third];
+        let now = Instant::now();
+        match self {
+            Scan::Idle => Search::Idle,
+            Scan::Running => Search::Running {
+                rx: std::sync::mpsc::channel().1,
+                stop: Arc::default(),
+                since: now.checked_sub(Duration::from_secs(4)).unwrap_or(now),
+                heard: near[..1].to_vec(),
+            },
+            Scan::Found => Search::Done(Ok(near)),
+            Scan::Nothing => Search::Done(Ok(vec![])),
+            Scan::Failed => Search::Done(Err(io::Error::other("no Bluetooth adapter"))),
+        }
+    }
+}
+
 /// `key`'s bytes of a frame replaced by `le`.
 #[cfg(debug_assertions)]
 fn poke(f: &mut [u8; 300], key: &str, le: &[u8]) {
@@ -590,6 +788,12 @@ struct Shot {
     wide: bool,
     /// The info frame's command map empty: every command "not listed by this BMS".
     unlisted: bool,
+    /// The devices in the hub: none, the demo device, or it and `other_found` (Ready).
+    devices: usize,
+    /// The Devices page's search.
+    scan: Scan,
+    /// The demo device records a CSV (into the shots' folder).
+    rec: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -727,6 +931,9 @@ fn shot_list() -> Vec<Shot> {
             long_name,
             wide,
             unlisted: false,
+            devices: 1,
+            scan: Scan::Idle,
+            rec: false,
         }
     };
     let mut v = Vec::new();
@@ -812,6 +1019,33 @@ fn shot_list() -> Vec<Shot> {
         let s = on("calib-", Page::Service, Light, lang, calib, false);
         v.push(Shot { at: Align::Center, ..s });
     }
+    // The Devices page: nothing connected, a search running, what it found, two devices (the
+    // first recording), nothing found, a failed search; the Charts page recording.
+    for theme in [Light, Dark] {
+        for lang in [Lang::Uk, Lang::En] {
+            let dev = |prefix: &str, devices, scan| {
+                let s = shot(prefix, Page::Devices, theme, lang, Vector, Align::Min, false);
+                Shot { devices, scan, device: devices > 0, rec: devices == 2, ..s }
+            };
+            v.push(dev("empty-", 0, Scan::Idle));
+            v.push(dev("searching-", 0, Scan::Running));
+            v.push(dev("found-", 1, Scan::Found));
+            v.push(dev("two-", 2, Scan::Found));
+            v.push(dev("nothing-", 0, Scan::Nothing));
+            v.push(dev("failed-", 0, Scan::Failed));
+            let rec = shot("rec-", Page::Charts, theme, lang, Vector, Align::Min, false);
+            v.push(Shot { rec: true, ..rec });
+        }
+    }
+    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
+        // The temperatures and the time axis.
+        v.push(shot("bottom-", Page::Charts, theme, lang, Vector, Align::Max, false));
+    }
+    for lang in [Lang::Uk, Lang::En] {
+        // Recording while the link is lost: its state and Stop.
+        let rec = shot("rec-stale-", Page::Charts, Light, lang, Data::Stale, Align::Min, false);
+        v.push(Shot { rec: true, ..rec });
+    }
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
         v.push(Shot { max: true, ..max });
@@ -836,6 +1070,9 @@ fn shot_list() -> Vec<Shot> {
         v.push(on("min-svc-right-", Page::Service, Light, lang, restart, true));
         let none = shot("min-unlisted-", Page::Service, Light, lang, Vector, Align::Min, true);
         v.push(Shot { unlisted: true, ..none });
+        let two = shot("min-two-", Page::Devices, Light, lang, Vector, Align::Min, true);
+        v.push(Shot { devices: 2, scan: Scan::Found, rec: true, ..two });
+        v.push(shot("min-", Page::Charts, Light, lang, Vector, Align::Min, true));
     }
     v
 }
@@ -855,7 +1092,10 @@ impl App {
             // What a plain start shows, before the walk sets its own.
             eprintln!("theme at start: {:?}", ctx.options(|o| o.theme_preference));
         }
+        let csv = dir.join("jkpulse-demo.csv");
         let Some(s) = shot_list().into_iter().nth(k) else {
+            let _ = self.hub.record(0, None);
+            let _ = std::fs::remove_file(&csv);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         };
@@ -866,6 +1106,11 @@ impl App {
             self.edit = s.edit;
             self.scroll = Some(s.at);
             self.shot_max = s.max;
+            // The demo device in slot 0 (a shot before may have left none, or two).
+            self.hub.devices.truncate(1);
+            if self.hub.devices.is_empty() {
+                self.hub.devices.append(&mut demo_hub().devices);
+            }
             let mut tel = match s.data {
                 Data::Vector => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
@@ -898,6 +1143,19 @@ impl App {
                 let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
                 d.state = LinkState::Lost { reason, retry_at };
             }
+            d.history = demo_history(Instant::now());
+            let _ = self.hub.record(0, None);
+            let _ = std::fs::remove_file(&csv);
+            if s.rec {
+                // A new file of the header only: the demo device sends no frames.
+                let _ = self.hub.record(0, Some(&csv));
+            }
+            match s.devices {
+                0 => self.hub.devices.clear(),
+                2 => self.hub.devices.append(&mut demo_hub2().devices.split_off(1)),
+                _ => {}
+            }
+            self.search = s.scan.search();
             ctx.set_theme(s.theme);
             if s.small {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(900.0, 600.0)));
@@ -1007,6 +1265,128 @@ mod tests {
         (app.edit, app.cur) = (Some(e), Some(1));
         app.feed();
         assert!(app.edit.is_none(), "a command");
+    }
+
+    /// W-6: Show (the Devices page) changes the device the pages show, except while the
+    /// window's write or command waits for its answer (Sent: 3 s at most). In every other stage
+    /// the switch cancels the edit, never applying it to the other device, and masks a shown
+    /// passcode.
+    #[test]
+    fn switch_waits_only_for_a_sent_answer() {
+        use jkpulse::fields::Value;
+        use jkpulse::frame::AckStatus::Accepted;
+        use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
+        let (ctx, name, code) = (egui::Context::default(), demo_found().name, 0x06);
+        let mut write = demo_edit("balance_trigger_delta", "0.011");
+        write.sent(code, Some(Value::Num(0.010)));
+        let mut cmd = demo_cmd("emergency_on", "", &name);
+        cmd.sent(0x6B, None);
+        for sent in [write, cmd] {
+            let mut app = App::with(Lang::En, Page::Devices, demo_hub2(), Some(0));
+            app.edit = Some(sent);
+            app.on_devices(&ctx, Some(devices::Act::Show(1)));
+            assert_eq!((app.cur, app.page), (Some(0), Page::Devices), "waits for the answer");
+            assert!(app.edit.is_some(), "kept: its answer is seen");
+            assert!(app.switch(0), "the same device is no switch");
+        }
+        let answers = [
+            None,
+            Some(Answered { code, status: Accepted, certain: true }),
+            Some(NoAnswer { code }),
+            Some(Lost { code }),
+        ];
+        for w in answers {
+            let mut app = App::with(Lang::En, Page::Device, demo_hub2(), Some(0));
+            let mut e = demo_edit("balance_trigger_delta", "0.011");
+            if let Some(w) = w {
+                e.sent(code, Some(Value::Num(0.010)));
+                e.on_write(&w);
+            }
+            app.edit = Some(e);
+            app.see();
+            app.reveal.toggle("bt_passcode");
+            app.see();
+            assert!(app.reveal.shown("bt_passcode"));
+            assert!(app.switch(1), "{w:?}");
+            assert_eq!((app.cur, app.page), (Some(1), Page::Device));
+            assert!(app.edit.is_none(), "cancelled: {w:?}");
+            assert!(!app.reveal.shown("bt_passcode"), "masked: {w:?}");
+        }
+        // Show also opens the device's Overview.
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub2(), Some(0));
+        app.on_devices(&ctx, Some(devices::Act::Show(1)));
+        assert_eq!((app.cur, app.page), (Some(1), Page::Overview));
+    }
+
+    /// The Devices and Charts pages draw every state without a panic, in both languages: each
+    /// search, two devices in each link state (one recording), none; the charts with no
+    /// history, one sample, a sensor absent, flat readings, two hours of frames, the device off
+    /// or its link lost while recording, a recording stopped or refused, a dialog open.
+    #[test]
+    fn devices_and_charts_pages_draw_every_state() {
+        use jkpulse::hub::Sample;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut draw = |app: &mut App| {
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+        };
+        let dir = std::env::temp_dir().join(format!("jkpulse-gui-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = Instant::now();
+        let lost = || LinkState::Lost { reason: "x".into(), retry_at: now + REPAINT };
+        let states = [LinkState::Ready, LinkState::Connecting, LinkState::Handshake, lost()];
+        let at = |secs: u64| now.checked_sub(Duration::from_secs(secs)).unwrap_or(now);
+        let flat: std::collections::VecDeque<Sample> =
+            (0..100).map(|k| Sample { t: at(100 - k), v: [0.0; 8] }).collect();
+        let long = (0..7200).map(|k| Sample { t: at(7200 - k), v: [k as f32; 8] }).collect();
+        let mut absent = demo_history(now);
+        absent.iter_mut().for_each(|s| s.v[7] = f32::NAN);
+        let mut none = demo_history(now);
+        none.iter_mut().for_each(|s| s.v = [f32::NAN; 8]);
+        let one = demo_history(now).split_off(560);
+        let histories = [Default::default(), one, absent, none, flat, long, demo_history(now)];
+        for lang in [Lang::Uk, Lang::En] {
+            let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
+            app.hub.record(0, Some(&dir.join(format!("{lang:?}.csv")))).unwrap();
+            for scan in [Scan::Idle, Scan::Running, Scan::Found, Scan::Nothing, Scan::Failed] {
+                app.search = scan.search();
+                for s in states.iter().chain([&LinkState::Off]) {
+                    app.hub.devices[1].state = s.clone();
+                    draw(&mut app);
+                }
+            }
+            app.cur = None;
+            draw(&mut app);
+            app.hub.devices.clear();
+            draw(&mut app);
+            let mut app = App::with(lang, Page::Charts, demo_hub(), Some(0));
+            for h in histories.clone() {
+                app.hub.devices[0].history = h;
+                draw(&mut app);
+            }
+            app.hub.record(0, Some(&dir.join(format!("{lang:?}-2.csv")))).unwrap();
+            for s in [LinkState::Off, lost(), LinkState::Ready] {
+                app.hub.devices[0].state = s;
+                draw(&mut app);
+            }
+            app.hub.record(0, None).unwrap();
+            app.hub.devices[0].csv_error = Some("no space left on device".into());
+            draw(&mut app);
+            for e in [io::ErrorKind::AlreadyExists, io::ErrorKind::PermissionDenied] {
+                app.record_error = Some((0, e.into()));
+                draw(&mut app);
+            }
+            app.save = Some((0, std::sync::mpsc::channel().1));
+            draw(&mut app);
+            app.cur = None;
+            draw(&mut app);
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn command(key: &str) -> &'static jkpulse::fields::Command {

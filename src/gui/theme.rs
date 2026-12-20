@@ -318,6 +318,18 @@ pub fn big_value(ui: &mut egui::Ui, p: Pal, label: &str, value: impl Into<String
     });
 }
 
+/// The page's main button: the accent fill, white bold text; off while `off` says why (on
+/// hover); true when clicked.
+pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) -> bool {
+    let t = RichText::new(text).size(14.5).family(bold()).color(Color32::WHITE);
+    let b = egui::Button::new(t).fill(p.accent).corner_radius(8).min_size(vec2(110.0, 32.0));
+    let r = ui.add_enabled(off.is_none(), b);
+    match off {
+        Some(why) => r.on_disabled_hover_text(why).clicked(),
+        None => r.clicked(),
+    }
+}
+
 /// A tab as a pill `h` px high (34 in the top bar), filled, bordered and bold when selected;
 /// true when clicked.
 pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {

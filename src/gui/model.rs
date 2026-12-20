@@ -39,8 +39,9 @@ pub struct Overview {
     pub charge_mos: bool,
     pub discharge_mos: bool,
     pub balancing: bool,
-    /// Bulk, Absorption or Float.
-    pub stage: Option<&'static str>,
+    /// Bulk, Absorption or Float as (English, Ukrainian). The byte is 0 (Bulk) whenever float
+    /// charging is off, so a page may show it only while charging.
+    pub stage: Option<(&'static str, &'static str)>,
     /// To full while charging, to empty while discharging.
     pub time_left: Option<Duration>,
     /// The set alarms that are faults; `alarms(t)` has every set bit.
@@ -55,8 +56,21 @@ pub struct Cell {
     /// From the average, in whole millivolts.
     pub dev_mv: f64,
     pub lead_mohm: f64,
+    /// The lead's resistance alarm (its bit of 0x128C).
+    pub lead_fault: bool,
     pub is_min: bool,
     pub is_max: bool,
+}
+
+/// Which way the BMS balances (`balance_state`). The app marks the cell being worked on: the
+/// highest one (`is_max`) for state 1, the lowest one (`is_min`) for state 2.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Balance {
+    Off,
+    /// State 1: the highest cell is being discharged.
+    MaxDischarging,
+    /// State 2: the lowest cell is being charged.
+    MinCharging,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -66,7 +80,11 @@ pub struct Cells {
     pub spread_mv: f64,
     /// The deviation bars' end: at least 6 mV, else the largest deviation rounded up.
     pub scale_mv: f64,
+    /// `balance != Balance::Off`.
     pub balancing: bool,
+    pub balance: Balance,
+    /// The balancing current (`balance_current`), signed as the BMS reports it.
+    pub balance_a: f64,
 }
 
 /// A frame's number by its table key; the keys are the table's, so a wrong one is a bug.
@@ -124,9 +142,9 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
         discharge_mos: num(t, "discharge_mos_on") != 0.0,
         balancing: num(t, "balance_state") != 0.0,
         stage: match num(t, "charge_stage") as u32 {
-            0 => Some("Bulk"),
-            1 => Some("Absorption"),
-            2 => Some("Float"),
+            0 => Some(("Bulk", "Основний")),
+            1 => Some(("Absorption", "Насичення")),
+            2 => Some(("Float", "Підтримка")),
             _ => None,
         },
         time_left: time_left(flow, amps, remaining_ah, nominal_ah),
@@ -137,6 +155,7 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
 pub fn cells(t: &[u8; 300]) -> Cells {
     let mask = num(t, "cell_mask") as u32;
     let (min_i, max_i) = (num(t, "cell_min_index") as usize, num(t, "cell_max_index") as usize);
+    let faults = num(t, "lead_resistance_alarms") as u32;
     let mut cells: Vec<Cell> = (0..32usize)
         .filter(|i| mask >> i & 1 == 1)
         .map(|i| Cell {
@@ -144,6 +163,7 @@ pub fn cells(t: &[u8; 300]) -> Cells {
             volts: num(t, &format!("cell_{:02}", i + 1)),
             dev_mv: 0.0,
             lead_mohm: num(t, &format!("lead_resistance_{:02}", i + 1)),
+            lead_fault: faults >> i & 1 == 1,
             is_min: i == min_i,
             is_max: i == max_i,
         })
@@ -158,12 +178,19 @@ pub fn cells(t: &[u8; 300]) -> Cells {
         c.dev_mv = mv(c.volts) - mv(avg);
     }
     let widest = cells.iter().map(|c| c.dev_mv.abs()).fold(0.0, f64::max);
+    let balance = match num(t, "balance_state") as u32 {
+        1 => Balance::MaxDischarging,
+        2 => Balance::MinCharging,
+        _ => Balance::Off, // 0, and any state the map does not describe
+    };
     Cells {
         cells,
         avg,
         spread_mv: mv(num(t, "cell_delta")),
         scale_mv: widest.ceil().max(6.0),
-        balancing: num(t, "balance_state") != 0.0,
+        balancing: balance != Balance::Off,
+        balance,
+        balance_a: num(t, "balance_current"),
     }
 }
 
@@ -282,7 +309,7 @@ mod tests {
         close(o.remaining_ah, 98.251);
         assert_eq!((o.cycles, o.soh), (2, 100.0));
         assert!(o.charge_mos && o.discharge_mos && !o.balancing);
-        assert_eq!(o.stage, Some("Bulk"));
+        assert_eq!(o.stage, Some(("Bulk", "Основний")));
         assert_eq!(o.time_left, None);
         assert!(o.alarms.is_empty());
     }
@@ -311,8 +338,10 @@ mod tests {
         let t = with(T, "balance_state", &[2]);
         assert!(overview(&t, S).balancing);
         assert!(cells(&t).balancing);
+        let t = with(T, "charge_stage", &[1]);
+        assert_eq!(overview(&t, S).stage, Some(("Absorption", "Насичення")));
         let t = with(T, "charge_stage", &[2]);
-        assert_eq!(overview(&t, S).stage, Some("Float"));
+        assert_eq!(overview(&t, S).stage, Some(("Float", "Підтримка")));
         let t = with(T, "charge_stage", &[9]);
         assert_eq!(overview(&t, S).stage, None);
     }
@@ -325,6 +354,9 @@ mod tests {
         close(c.spread_mv, 2.0);
         close(c.scale_mv, 6.0);
         assert!(!c.balancing);
+        assert_eq!(c.balance, Balance::Off);
+        close(c.balance_a, 0.0);
+        assert!(c.cells.iter().all(|c| !c.lead_fault));
         let one = &c.cells[0];
         assert_eq!(one.n, 1);
         close(one.volts, 3.326);
@@ -335,6 +367,24 @@ mod tests {
         let max: Vec<_> = c.cells.iter().filter(|c| c.is_max).map(|c| c.n).collect();
         assert_eq!((min, max), (vec![1], vec![8]));
         close(c.cells[7].dev_mv, 1.0);
+    }
+
+    #[test]
+    fn cells_lead_fault_and_balance() {
+        // Bit 2 of 0x128C: cell 3's lead. 1.5 A of balancing, direction by the state.
+        let t = with(T, "lead_resistance_alarms", &0b100u32.to_le_bytes());
+        let t = with(&t, "balance_current", &1500i16.to_le_bytes());
+        let t = with(&t, "balance_state", &[1]);
+        let c = cells(&t);
+        let flagged: Vec<_> = c.cells.iter().filter(|c| c.lead_fault).map(|c| c.n).collect();
+        assert_eq!(flagged, [3]);
+        close(c.balance_a, 1.5);
+        assert_eq!((c.balance, c.balancing), (Balance::MaxDischarging, true));
+        let t = with(&t, "balance_state", &[2]);
+        assert_eq!(cells(&t).balance, Balance::MinCharging);
+        // A fault bit of a cell that is not in the mask shows nowhere.
+        let t = with(&t, "cell_mask", &0b011u32.to_le_bytes());
+        assert!(cells(&t).cells.iter().all(|c| !c.lead_fault));
     }
 
     #[test]

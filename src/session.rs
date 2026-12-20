@@ -113,7 +113,11 @@ impl Session {
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
                 if !is_read(code) {
-                    self.reread(); // what the BMS did with it is unknown: read it back
+                    // What the BMS did with it is unknown: read it back before anything else
+                    // goes (a late ack of this request then completes the harmless 0x96).
+                    let r = read_settings();
+                    self.queue.retain(|q| *q != r);
+                    self.queue.push_front(r);
                 }
             }
         }
@@ -315,6 +319,33 @@ mod tests {
             ]
         );
         assert!(!rest.contains(&Action::Send(write_0x6b())));
+    }
+
+    #[test]
+    fn read_back_goes_first_after_no_answer() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        let write_0x6c = build(0x6C, 4, &[1, 0, 0, 0]).unwrap();
+        s.queue(write_0x6b());
+        s.queue(write_0x6c);
+        assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(write_0x6b())]);
+        // No ack for 0x6B: the read-back goes before the write queued behind it.
+        assert_eq!(
+            s.tick(ms(t0, 3500)),
+            vec![Action::Emit(Event::NoAnswer { code: 0x6B }), Action::Send(read_settings())]
+        );
+        // Its ack (accepted) queues no second read-back; then 0x6C goes.
+        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 3600));
+        assert_eq!(
+            a,
+            vec![
+                Action::Emit(Event::Ack { code: 0x96, status: AckStatus::Accepted }),
+                Action::Send(write_0x6c),
+            ]
+        );
+        // 0x6C acked: its read-back is the last thing queued.
+        let a = s.on_rx(ack(AckStatus::Accepted), ms(t0, 3700));
+        assert_eq!(a.last(), Some(&Action::Send(read_settings())), "{a:?}");
     }
 
     #[test]

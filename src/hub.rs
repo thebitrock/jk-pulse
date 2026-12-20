@@ -1,7 +1,7 @@
-//! The BMSes the window is connected to. One thread per device opens its link, runs plan 1's
-//! `drive` and reconnects when the link drops; `poll` takes in what came (the last frame of each
-//! type, a 2-hour history of the main readings, the answer to the window's last write) and never
-//! waits.
+//! The BMSes the window is connected to. Each device has a thread that opens its link, runs plan
+//! 1's `drive` on a second thread (passing its events on) and reconnects when the link drops;
+//! `poll` takes in what came (the last frame of each type, a 2-hour history of the main readings,
+//! the answer to the window's last write) and never waits.
 
 use crate::bt::Found;
 use crate::csv;
@@ -151,6 +151,16 @@ impl Device {
         self.csv.as_ref().map(|(p, _)| p.as_path())
     }
 
+    /// Takes in every message the thread sent so far; whether there was any.
+    fn drain(&mut self) -> bool {
+        let mut any = false;
+        while let Ok(m) = self.msgs.try_recv() {
+            self.take(m);
+            any = true;
+        }
+        any
+    }
+
     fn take(&mut self, m: Msg) {
         match m {
             Msg::State(s) => {
@@ -187,8 +197,10 @@ impl Device {
         }
     }
 
-    /// Stops the device's thread without waiting for it (the window never waits): its link closes
-    /// within `drive`'s 100-ms poll, or once an open in progress returns.
+    /// Stops the device's thread without waiting for it (the window never waits). Nothing more is
+    /// written to the BMS; the link closes once `drive` next reads it (Linux: within 100 ms;
+    /// btleplug on Windows / macOS: a second or so more, then its disconnect), or once an open in
+    /// progress returns.
     fn stop(&mut self) {
         if let Some((stop, thread)) = self.worker.take() {
             stop.store(true, Relaxed);
@@ -307,8 +319,10 @@ impl Hub {
     pub fn disconnect(&mut self, i: usize) {
         let Some(d) = self.devices.get_mut(i) else { return };
         d.stop();
+        // What came is kept (a write's answer, the last frames); what the thread sends after this
+        // goes with its channel, so nothing comes after Off.
+        d.drain();
         d.link_gone();
-        // The thread's last messages go with its channel: nothing comes after Off.
         (d.msgs, d.state) = (channel().1, LinkState::Off);
     }
 
@@ -324,10 +338,7 @@ impl Hub {
     pub fn poll(&mut self, now: Instant) -> bool {
         let (keep, mut changed) = (self.keep, false);
         for d in &mut self.devices {
-            while let Ok(m) = d.msgs.try_recv() {
-                d.take(m);
-                changed = true;
-            }
+            changed |= d.drain();
             while d.history.front().is_some_and(|s| now.saturating_duration_since(s.t) > keep) {
                 d.history.pop_front();
                 changed = true;
@@ -429,22 +440,30 @@ fn run(
     }
 }
 
-/// A device's link that reads as lost once the device is dropped, so `drive` returns within its
-/// poll instead of at the next frame or the 20-s silence.
+/// A device's link that is lost once the device is stopped: nothing more is written, and `drive`
+/// returns at its next read instead of at the next frame or the 20-s silence.
 struct Stoppable {
     link: Box<dyn Link>,
     stop: Arc<AtomicBool>,
 }
 
+impl Stoppable {
+    fn stopped(&self) -> io::Result<()> {
+        match self.stop.load(Relaxed) {
+            true => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "disconnected")),
+            false => Ok(()),
+        }
+    }
+}
+
 impl Link for Stoppable {
     fn send(&mut self, req: &Request) -> io::Result<()> {
+        self.stopped()?;
         self.link.send(req)
     }
 
     fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
-        if self.stop.load(Relaxed) {
-            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "disconnected"));
-        }
+        self.stopped()?;
         self.link.recv(wait)
     }
 }
@@ -487,6 +506,8 @@ mod tests {
     enum Bms {
         /// Accepts every write.
         Accepts,
+        /// Never answers a write.
+        Mute,
         /// The link drops at the first write, before its answer.
         DropsOnWrite,
         /// The link drops right after the answer to 0x96.
@@ -526,6 +547,7 @@ mod tests {
                     self.lost |= self.bms == Bms::DropsAfterReady;
                 }
                 (_, Bms::DropsOnWrite) => self.lost = true,
+                (_, Bms::Mute) => {}
                 _ => self.pending.push_back(ack()),
             }
             Ok(())
@@ -768,9 +790,13 @@ mod tests {
     fn disconnect_keeps_the_slot() {
         let rig = rig();
         let mut hub = rig.hub([10, 10, 10]);
-        let links = [rig.link(Bms::Accepts), rig.link(Bms::Accepts)];
+        // Mute: the write's answer never comes, so it is Lost however late the disconnect is.
+        let links = [rig.link(Bms::Mute), rig.link(Bms::Mute)];
         assert_eq!((hub.connect(found()), hub.connect(other())), (0, 1));
-        let ready = |h: &Hub| h.devices.iter().all(|d| d.state == LinkState::Ready);
+        // The handshake's telemetry comes after Ready.
+        let ready = |h: &Hub| {
+            h.devices.iter().all(|d| d.state == LinkState::Ready && !d.history.is_empty())
+        };
         assert!(wait(|| {
             hub.poll(Instant::now());
             ready(&hub)
@@ -781,7 +807,7 @@ mod tests {
         let d = &hub.devices[0];
         assert_eq!((d.found.id.as_str(), &d.state), ("test-1", &LinkState::Off));
         assert!(d.settings.is_some() && d.info.is_some() && !d.history.is_empty(), "kept");
-        assert_eq!(d.write, Some(WriteState::Lost { code }), "its answer will never come");
+        assert_eq!(d.write, Some(WriteState::Lost { code }), "no answer came");
         assert!(hub.send(0, write()).is_err(), "off");
         let d = &hub.devices[1];
         assert_eq!((d.found.id.as_str(), &d.state), ("test-2", &LinkState::Ready));
@@ -793,6 +819,23 @@ mod tests {
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].state, LinkState::Off);
         rig.shut(hub);
+    }
+
+    /// What came before the disconnect and was not polled yet is taken in, not dropped.
+    #[test]
+    fn disconnect_keeps_what_came() {
+        let (mut hub, tx) = fed();
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        let ack = Event::Ack { code, status: AckStatus::Accepted, certain: true };
+        tx.send(Msg::Event(DeviceEvent::Session(ack), Instant::now(), SystemTime::now())).unwrap();
+        tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+        hub.disconnect(0);
+        let d = &hub.devices[0];
+        let answered = WriteState::Answered { code, status: AckStatus::Accepted, certain: true };
+        assert_eq!((&d.state, d.write, d.history.len()), (&LinkState::Off, Some(answered), 1));
+        // Sent after the disconnect: never seen.
+        assert!(tx.send(event(frame(TELEMETRY), Instant::now())).is_err());
     }
 
     #[test]

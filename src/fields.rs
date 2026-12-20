@@ -655,7 +655,7 @@ const fn wire(key: &'static str, addr: u16) -> Field {
         label: ("Connection wire resistance", "Опір з'єднувального дроту"), group: WIRES,
         write: Some(Write {
             code: 0x23, enc: Enc::WireRes { cell: ((addr - 0x1088) / 4) as u8 },
-            range: Some((0.0, 2000.0)), ..W
+            range: Some((0.0, 2000.0)), verified: true, ..W
         }),
         ..SET
     }
@@ -882,7 +882,7 @@ pub static FIELDS: &[Field] = &[
         write: Some(Write { guard: GPS_DISCHARGE, ..flag(0x36) }), ..SET },
     Field { key: "display_always_on", addr: 0x1114, kind: Bit { bit: 4, of: 2 },
         label: ("Display always on", "Дисплей завжди увімкнений"), group: BASIC,
-        write: Some(flag(0x2B)), ..SET },
+        write: Some(Write { verified: true, ..flag(0x2B) }), ..SET },
     Field { key: "port_switch", addr: 0x1114, kind: Bit { bit: 3, of: 2 },
         label: ("Shared port (0 CAN, 1 RS485)", "Спільний порт (0 CAN, 1 RS485)"),
         group: BASIC,
@@ -1042,7 +1042,7 @@ pub static FIELDS: &[Field] = &[
     Field { key: "heating_start", addr: 0x1116, kind: I8, unit: "°C",
         label: ("Heating start temperature", "Температура увімкнення підігріву"),
         group: HEATING,
-        write: Some(celsius8(0x37)), ..SET },
+        write: Some(Write { verified: true, ..celsius8(0x37) }), ..SET },
 
     Field { key: "intermittent_alarm", addr: 0x1114, kind: Bit { bit: 11, of: 2 },
         label: ("Dry-contact alarm intermittent", "Переривчаста тривога сухого контакту"),
@@ -1115,7 +1115,7 @@ pub static FIELDS: &[Field] = &[
         write: Some(string(0x9F)), ..INF },
     Field { key: "user_data", addr: 0x1480, kind: Text(16),
         label: ("User data (user data 2)", "Дані користувача 2"), group: DATA,
-        write: Some(string(0xA2)), ..INF },
+        write: Some(Write { verified: true, ..string(0xA2) }), ..INF },
     Field { key: "can_protocol", addr: 0x14B3, kind: U8,
         label: ("CAN protocol number", "Номер протоколу CAN"), group: DATA,
         write: Some(Write { guard: PROTOCOL, ..w8(0xA6, 0.0, 127.0) }), ..INF },
@@ -1602,6 +1602,26 @@ mod tests {
         }
         assert_eq!(guard("emergency_duration"), Guard::Service);
         assert_eq!(guard("balance_trigger_delta"), Guard::Normal);
+    }
+
+    /// A write is `verified` only after it was sent to a device, accepted and read back (bench
+    /// runs on a V19.30, 2026-12-20). Flip a flag only with such a run, and list its code here.
+    #[test]
+    fn verified_writes_are_the_benched_ones() {
+        let mut codes: Vec<u8> = FIELDS
+            .iter()
+            .filter_map(|f| f.write.as_ref())
+            .filter(|w| w.verified)
+            .map(|w| w.code)
+            .collect();
+        codes.sort_unstable();
+        codes.dedup();
+        assert_eq!(codes, [0x06, 0x13, 0x23, 0x2B, 0x30, 0x37, 0xA2]);
+        // 0x23 is one code for every wire: all 32 count, not the one that was tried.
+        for f in FIELDS.iter().filter(|f| f.key.starts_with("wire_resistance_")) {
+            assert!(f.write.as_ref().is_some_and(|w| w.verified), "{}", f.key);
+        }
+        assert!(COMMANDS.iter().all(|c| !c.verified), "no command has been tried");
     }
 
     /// Typos in the hand-typed table: the codes follow the docs' numbering, the encoding fits

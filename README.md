@@ -22,7 +22,9 @@ jkble cmd NAME KEY [VALUE] --service NAME
 ```
 
 - `NAME` is the device's advertised name or its id, as `scan` shows them; exactly one device must
-  match, otherwise the command lists what it saw and does nothing.
+  match, otherwise the command lists what it saw and does nothing. The name must be unique among
+  nearby devices: the scan before a connect stops as soon as the device is heard, so a second one
+  with the same name may go unseen (use the id then).
 - `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
 - `--csv FILE` must be a new file: an existing one is refused, never overwritten.
 - Passcodes stay masked except in `info --show-passcodes`.

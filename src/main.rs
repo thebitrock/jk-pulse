@@ -26,6 +26,7 @@ const USAGE: &str = "usage:
   jkble cmd NAME KEY [VALUE] --service NAME
                                       send a command (`clock` with no VALUE: now)
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
+      NAME must be unique among nearby devices: the scan stops at the first match.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --csv FILE      a new file: an existing one is refused, never overwritten
 --confirm KEY   needed by a Careful field and by any write with a warning
@@ -34,8 +35,10 @@ Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
 written. Passcodes stay masked except in `info --show-passcodes`.";
 
-/// How long `scan`, and the scan before every connect, listen.
-const SCAN_SECS: u64 = 5;
+/// How long `scan` listens (a bench BMS at -85 dBm was missed in 5 s, found in 10).
+const SCAN_SECS: u64 = 12;
+/// The longest the scan before a connect listens; it stops as soon as the device is heard.
+const FIND_SECS: u64 = 20;
 /// The longest wait for the handshake and the frames a command needs (the session itself gives
 /// up 20 s after the start without Ready).
 const READY_WAIT: Duration = Duration::from_secs(30);
@@ -129,6 +132,17 @@ fn list(found: &[Found]) -> String {
     found.iter().map(line).collect::<Vec<_>>().join("\n")
 }
 
+/// Whether `f` is the device `name` names: its advertised name, or its id in any case.
+fn named(f: &Found, name: &str) -> bool {
+    f.name == name || f.id.eq_ignore_ascii_case(name)
+}
+
+/// Whether the device `name` names has been heard: the scan before a connect stops there. A
+/// second device with the same name, heard later, is missed (`pick` can refuse only what it sees).
+fn wanted(found: &[Found], name: &str) -> bool {
+    found.iter().any(|f| named(f, name))
+}
+
 /// The device whose advertised name or id is exactly `name`. None or several: refused, with
 /// every device seen listed (never a guess between two batteries).
 pub fn pick<'a>(found: &'a [Found], name: &str) -> Result<&'a Found, String> {
@@ -136,8 +150,7 @@ pub fn pick<'a>(found: &'a [Found], name: &str) -> Result<&'a Found, String> {
     if name.is_empty() {
         return Err("NAME is empty".into());
     }
-    let hits: Vec<&Found> =
-        found.iter().filter(|f| f.name == name || f.id.eq_ignore_ascii_case(name)).collect();
+    let hits: Vec<&Found> = found.iter().filter(|f| named(f, name)).collect();
     match hits.as_slice() {
         [one] => Ok(*one),
         [] => Err(format!("no device named {name:?}; seen:\n{}", list(found))),
@@ -186,7 +199,8 @@ struct Dev {
 
 /// Scans, picks the device `name` names, connects and starts its driver.
 fn connect(name: &str) -> Result<Dev, String> {
-    let found = bt::scan(SCAN_SECS).map_err(|e| format!("scan failed: {e}"))?;
+    let found = bt::scan_until(FIND_SECS, |f| wanted(f, name));
+    let found = found.map_err(|e| format!("scan failed: {e}"))?;
     let f = pick(&found, name)?.clone();
     eprintln!("connecting to {} ({})", f.name, f.id);
     let link = bt::open(&f).map_err(|e| format!("cannot connect to {}: {e}", f.id))?;
@@ -566,6 +580,21 @@ mod tests {
         assert!(pick(&[], "JK-01").is_err());
         // An empty NAME (an unset shell variable) never picks a device that has no name.
         assert!(pick(&[dev("", "id-4")], "").is_err());
+    }
+
+    #[test]
+    fn scan_stops_when_the_name_is_heard() {
+        let seen = [dev("JK-01", "AA:BB:CC:00:00:01"), dev("JK-02", "AA:BB:CC:00:00:02")];
+        // Nothing heard yet, or only other batteries: keep scanning.
+        assert!(!wanted(&[], "JK-02"));
+        assert!(!wanted(&seen[..1], "JK-02"));
+        // The name, or the id (in any case, as `pick` takes it): done.
+        assert!(wanted(&seen, "JK-02"));
+        assert!(wanted(&seen, "aa:bb:cc:00:00:02"));
+        // A prefix is no name.
+        assert!(!wanted(&seen, "JK"));
+        // Whatever stops the scan is what `pick` then finds.
+        assert_eq!(pick(&seen, "JK-02"), Ok(&seen[1]));
     }
 
     #[test]

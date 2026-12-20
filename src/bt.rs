@@ -7,7 +7,7 @@ use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFil
 use btleplug::platform::{Adapter, Manager};
 use std::cmp::Reverse;
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use uuid::Uuid;
 
@@ -54,27 +54,60 @@ async fn adapter() -> io::Result<Adapter> {
     adapters.into_iter().next().ok_or_else(none)
 }
 
-/// Scans for `secs` seconds; the devices that advertise FFE0, strongest first. On Linux btleplug
-/// also lists every device BlueZ remembers; those not heard in this scan have no RSSI (seen on
-/// the bench, BlueZ 5.88) and are dropped, so `open` never waits on a battery that is not there.
+/// How often a scan looks at what it has heard.
+const POLL: Duration = Duration::from_millis(500);
+
+/// Scans for `secs` seconds; the devices that advertise FFE0, strongest first.
 pub fn scan(secs: u64) -> io::Result<Vec<Found>> {
+    scan_until(secs, |_| false)
+}
+
+/// Scans for at most `max_secs` seconds, looking at what it has heard every 500 ms; returns as
+/// soon as `done` says so about it. The devices that advertise FFE0, strongest first. On Linux
+/// btleplug also lists every device BlueZ remembers; those not heard in this scan have no RSSI
+/// (seen on the bench, BlueZ 5.88) and are dropped, so `open` never waits on a battery that is
+/// not there.
+pub fn scan_until(max_secs: u64, done: impl Fn(&[Found]) -> bool) -> io::Result<Vec<Found>> {
     runtime()?.block_on(async {
         let a = adapter().await?;
         a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
-        tokio::time::sleep(Duration::from_secs(secs)).await;
-        let mut seen = Vec::new();
-        for p in a.peripherals().await.map_err(io_err)? {
-            let Ok(Some(pr)) = p.properties().await else { continue };
-            // macOS gives no address: its id is CoreBluetooth's UUID. Linux's id is BlueZ's path.
-            let linux = cfg!(target_os = "linux");
-            let id = if linux { pr.address.to_string() } else { p.id().to_string() };
-            let name = pr.local_name.or(pr.advertisement_name).unwrap_or_default();
-            let random = pr.address_type == Some(AddressType::Random);
-            seen.push((name, id, pr.rssi, random, pr.services.contains(&FFE0)));
-        }
-        a.stop_scan().await.map_err(io_err)?;
-        Ok(keep(seen, cfg!(target_os = "linux")))
+        let found = listen(&a, Duration::from_secs(max_secs), done).await;
+        // Never an error: what was heard is the result. Another client may hold BlueZ's
+        // discovery or end it ("No discovery started"), and that says nothing about the scan.
+        let _ = a.stop_scan().await;
+        found
     })
+}
+
+/// Looks at the devices heard every `POLL` until `done` is satisfied or `max` has passed.
+async fn listen(
+    a: &Adapter,
+    max: Duration,
+    done: impl Fn(&[Found]) -> bool,
+) -> io::Result<Vec<Found>> {
+    let until = Instant::now() + max;
+    loop {
+        tokio::time::sleep(POLL).await;
+        let found = heard(a).await?;
+        if done(&found) || Instant::now() >= until {
+            return Ok(found);
+        }
+    }
+}
+
+/// The devices heard so far that advertise FFE0, strongest first.
+async fn heard(a: &Adapter) -> io::Result<Vec<Found>> {
+    let mut seen = Vec::new();
+    for p in a.peripherals().await.map_err(io_err)? {
+        let Ok(Some(pr)) = p.properties().await else { continue };
+        // macOS gives no address: its id is CoreBluetooth's UUID. Linux's id is BlueZ's path.
+        let linux = cfg!(target_os = "linux");
+        let id = if linux { pr.address.to_string() } else { p.id().to_string() };
+        let name = pr.local_name.or(pr.advertisement_name).unwrap_or_default();
+        let random = pr.address_type == Some(AddressType::Random);
+        seen.push((name, id, pr.rssi, random, pr.services.contains(&FFE0)));
+    }
+    Ok(keep(seen, cfg!(target_os = "linux")))
 }
 
 /// Connects to `f` with notifications on.

@@ -107,6 +107,10 @@ pub fn show(
         }
     });
     ui.add_space(12.0);
+    // An edit waiting for its answer or its read-back is closed first: another would hide it.
+    let waits =
+        |e: &Edit| !matches!(e.stage, Stage::Editing | Stage::Done { .. } | Stage::Refused(_));
+    let locked = edit.as_ref().filter(|e| e.device == i && waits(e)).map(Edit::field);
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(group)).size(16.0).family(bold()).color(p.text));
@@ -129,7 +133,7 @@ pub fn show(
                     ui.add_space(6.0);
                 }
                 None => row(ui, p, &label(l, f), n + 1 == rows.len(), |ui| {
-                    if f.write.is_some() && change(ui, p, l) {
+                    if f.write.is_some() && change(ui, p, l, locked) {
                         act = Some(Act::Edit(f));
                     }
                     let v = f.show(frame_of(f, s, info), false);
@@ -156,11 +160,18 @@ pub fn show(
     }
 }
 
-/// A row's "Edit" button; true when clicked.
-fn change(ui: &mut egui::Ui, p: Pal, l: Lang) -> bool {
+/// A row's "Edit" button, off while the edit of `locked` waits; true when clicked.
+fn change(ui: &mut egui::Ui, p: Pal, l: Lang, locked: Option<&Field>) -> bool {
     let t = RichText::new(l.t("Edit", "Змінити")).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    ui.add(b.corner_radius(8)).clicked()
+    let r = ui.add_enabled(locked.is_none(), b.corner_radius(8));
+    match locked {
+        Some(f) => {
+            let wait = l.t("Waiting for the write of", "Чекаю на результат запису");
+            r.on_disabled_hover_text(format!("{wait}: {}", label(l, f))).clicked()
+        }
+        None => r.clicked(),
+    }
 }
 
 /// A line in a coloured box, radius 8 (a warning, a stage).
@@ -188,6 +199,9 @@ fn editing(
         ui.horizontal(|ui| {
             ui.label(RichText::new(label(l, f)).size(14.5).family(bold()).color(p.text));
             if e.stage != Stage::Editing {
+                // What was written, in every stage after it.
+                let new = f.parse(&e.text).map_or_else(|_| "?".into(), |v| shown(l, f, &v));
+                ui.label(RichText::new(format!("→ {new}")).size(14.5).color(p.muted));
                 return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -272,7 +286,7 @@ fn input(
             let t = RichText::new(l.t("Write", "Записати")).size(14.5).family(bold());
             let b = egui::Button::new(t.color(Color32::WHITE)).fill(p.accent).corner_radius(8);
             let r = ui.add_enabled(c.can_write && busy.is_none(), b.min_size(vec2(110.0, 32.0)));
-            if r.on_disabled_hover_text(busy.unwrap_or_default()).clicked() {
+            if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                 *act = Some(Act::Write);
             }
             if button(ui, p, l.t("Cancel", "Скасувати")) {
@@ -337,10 +351,10 @@ fn outcome(
     let (text, fg, bg) = match &e.stage {
         Stage::Editing => return,
         Stage::Sent { before, .. } => {
-            let new = f.parse(&e.text).map_or_else(|_| e.text.clone(), |v| shown(l, f, &v));
             let sent = l.t("Sent", "Надіслано");
+            let was = l.t("was", "було");
             let wait = l.t("waiting for the answer…", "чекаю на відповідь…");
-            (format!("{sent}: {} → {new}, {wait}", shown(l, f, before)), p.muted, p.card)
+            (format!("{sent} ({was} {}): {wait}", shown(l, f, before)), p.muted, p.card)
         }
         Stage::Accepted { .. } => {
             let t = l.t(
@@ -403,12 +417,14 @@ fn outcome(
             if button(ui, p, l.t("Close", "Закрити")) {
                 *act = Some(Act::Close);
             }
-            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) {
+            // Also after an answer: the session's own read may go unanswered.
+            let unread = |s: &Stage| matches!(s, Stage::Accepted { .. } | Stage::Unsure { .. });
+            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) || unread(&e.stage) {
                 let t = RichText::new(l.t("Read back", "Прочитати")).size(14.5).color(p.text);
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(8);
                 let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
-                if r.on_disabled_hover_text(busy.unwrap_or_default()).clicked() {
+                if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                     *act = Some(Act::ReadBack);
                 }
             }

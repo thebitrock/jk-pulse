@@ -2,12 +2,15 @@
 //! Bluetooth: the hub's threads connect and talk, the window only polls what they brought.
 
 mod cells;
+mod edit;
 mod i18n;
 mod model;
 mod overview;
+mod settings;
 mod status;
 mod theme;
 
+use edit::{Edit, Stage};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
 };
@@ -64,6 +67,13 @@ struct App {
     hub: Hub,
     /// The device the pages show: an index into `hub.devices` (indices never move).
     cur: Option<usize>,
+    /// The one edit of a setting; cancelled when another device becomes the current one.
+    edit: Option<Edit>,
+    /// The Settings page's group.
+    group: &'static str,
+    /// `Device::answer_no` when the edit's write was answered: frames counted past it came
+    /// after the answer, the read-back.
+    after: u64,
     /// `JKBLE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
@@ -102,15 +112,23 @@ impl App {
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("JKBLE_SHOTS") {
             let (lang, page, hub) = (Lang::Uk, Page::Overview, demo_hub());
-            let shots = Some(dir.into());
-            return App { lang, page, hub, cur: Some(0), shots, scroll: None };
+            let mut app = App::with(lang, page, hub, Some(0));
+            app.shots = Some(dir.into());
+            return app;
         }
+        // Opens a link only when a device is connected; nothing scans or connects by itself.
+        App::with(Lang::from_env(), Page::Devices, Hub::new(Arc::new(jkble::bt::open)), None)
+    }
+
+    fn with(lang: Lang, page: Page, hub: Hub, cur: Option<usize>) -> App {
         App {
-            lang: Lang::from_env(),
-            page: Page::Devices,
-            // Opens a link only when a device is connected; nothing scans or connects by itself.
-            hub: Hub::new(Arc::new(jkble::bt::open)),
-            cur: None,
+            lang,
+            page,
+            hub,
+            cur,
+            edit: None,
+            group: settings::groups().next().unwrap_or_default(),
+            after: 0,
             #[cfg(debug_assertions)]
             shots: None,
             #[cfg(debug_assertions)]
@@ -153,13 +171,36 @@ impl App {
         });
     }
 
+    /// The edit's device's answer and the frames that came after it, into the edit. An edit of
+    /// a device that is not the current one is cancelled (Review Focus 2).
+    fn feed(&mut self) {
+        let Some(e) = &mut self.edit else { return };
+        let cur = self.cur.filter(|&c| e.on_device_switch(c));
+        let Some(d) = cur.and_then(|c| self.hub.devices.get(c)) else {
+            self.edit = None;
+            return;
+        };
+        let sent = matches!(e.stage, Stage::Sent { .. });
+        if let Some(w) = &d.write {
+            e.on_write(w);
+        }
+        if sent && !matches!(e.stage, Stage::Sent { .. }) {
+            self.after = d.answer_no;
+        }
+        for (k, f) in [(0, &d.settings), (2, &d.info)] {
+            if let Some(f) = f.as_deref().filter(|_| d.frame_no[k] > self.after) {
+                e.on_frame(f);
+            }
+        }
+    }
+
     fn page(&mut self, ui: &mut egui::Ui, p: Pal) {
         let l = self.lang;
-        if !matches!(self.page, Page::Overview | Page::Cells | Page::Status) {
+        if !matches!(self.page, Page::Overview | Page::Cells | Page::Status | Page::Settings) {
             // Each page comes with its task; until then "…".
             return note(ui, p, "…", 14.5);
         }
-        let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) else {
+        let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) else {
             let none = l.t(
                 "No device: connect one on the Devices page.",
                 "Немає пристрою: підключіть його на сторінці «Пристрої».",
@@ -170,6 +211,10 @@ impl App {
         let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
         if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
             stale(ui, p, l, &d.state, at.elapsed());
+        }
+        if self.page == Page::Settings {
+            let (hub, edit, group) = (&mut self.hub, &mut self.edit, &mut self.group);
+            return settings::show(ui, p, l, hub, i, edit, group);
         }
         match (self.page, t, s) {
             (Page::Overview, Some(t), Some(s)) => {
@@ -232,6 +277,7 @@ impl eframe::App for App {
     /// are written as the frames come.
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.hub.poll(Instant::now());
+        self.feed();
         if self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
@@ -359,12 +405,64 @@ struct Shot {
     at: Align,
     /// 900 × 600, the minimum size: these come last, the window stays small.
     small: bool,
+    /// The Settings page's edit (its group shown).
+    edit: Option<Edit>,
+}
+
+/// An edit of `key` on the demo device, `text` typed.
+#[cfg(debug_assertions)]
+fn demo_edit(key: &str, text: &str) -> Edit {
+    let f = jkble::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
+    let frame = if f.block == jkble::fields::Block::Info { INFO } else { SETTINGS };
+    let mut e = Edit::new(0, f, &f.read(frame));
+    e.text = text.into();
+    e
+}
+
+/// The balance delta written as 0.011 V (it was 0.010 V), answered `w` and read back as `back`
+/// mV, through `Edit`'s own steps.
+#[cfg(debug_assertions)]
+fn written(w: Option<jkble::hub::WriteState>, back: Option<u32>) -> Edit {
+    let key = "balance_trigger_delta";
+    let mut e = demo_edit(key, "0.011");
+    let code = e.field().write.as_ref().map_or(0, |w| w.code);
+    e.sent(code, jkble::fields::Value::Num(0.010));
+    if let Some(w) = w {
+        e.on_write(&w);
+    }
+    if let Some(mv) = back {
+        let mut s = *SETTINGS;
+        poke(&mut s, key, &mv.to_le_bytes());
+        e.on_frame(&s);
+    }
+    e
+}
+
+/// The stages a write goes through, as the shots show them: name, the answer, the read-back.
+#[cfg(debug_assertions)]
+fn stages() -> Vec<(&'static str, Option<jkble::hub::WriteState>, Option<u32>)> {
+    use jkble::frame::AckStatus::{Accepted, OutOfRange};
+    use jkble::hub::WriteState::{Answered, Lost, NoAnswer};
+    let code = 0x06;
+    let ok = Some(Answered { code, status: Accepted, certain: true });
+    vec![
+        ("sent", None, None),
+        ("accepted", ok, None),
+        ("done", ok, Some(11)),
+        ("differs", ok, Some(10)),
+        ("refused", Some(Answered { code, status: OutOfRange, certain: true }), None),
+        ("unsure", Some(Answered { code, status: OutOfRange, certain: false }), None),
+        ("unsure-done", Some(Answered { code, status: OutOfRange, certain: false }), Some(11)),
+        ("noanswer", Some(NoAnswer { code }), None),
+        ("unknown", Some(Lost { code }), None),
+    ]
 }
 
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
-/// discharging one (`stale-…`); the same at the minimum size (`min-…`, the Status page also at
-/// its middle and end).
+/// discharging one (`stale-…`); the Settings page with the mock-up's RCV edit (`edit-…`), a
+/// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the same at
+/// the minimum size (`min-…`, the Status page also at its middle and end).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -374,7 +472,7 @@ fn shot_list() -> Vec<Shot> {
         let l = if lang == Lang::Uk { "uk" } else { "en" };
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
-        Shot { name, page, theme, lang, device: true, data, at, small }
+        Shot { name, page, theme, lang, device: true, data, at, small, edit: None }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
@@ -397,6 +495,24 @@ fn shot_list() -> Vec<Shot> {
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         for page in readouts {
             v.push(shot("stale-", page, theme, lang, Stale, Align::Min, false));
+        }
+    }
+    let settings = |prefix: &str, theme, lang, e| {
+        let s = shot(prefix, Page::Settings, theme, lang, Vector, Align::Min, false);
+        Shot { edit: Some(e), ..s }
+    };
+    for (theme, lang) in [(Light, Lang::Uk), (Light, Lang::En), (Dark, Lang::Uk)] {
+        v.push(settings("edit-", theme, lang, demo_edit("cell_rcv", "3.620")));
+    }
+    let mut ticked = demo_edit("cell_rcv", "3.620");
+    ticked.understood = true;
+    v.push(settings("ticked-", Dark, Lang::En, ticked));
+    for lang in [Lang::Uk, Lang::En] {
+        let named = settings("named-", Light, lang, demo_edit("emergency_duration", "10"));
+        v.push(Shot { at: Align::Max, ..named }); // the group's last row
+        v.push(settings("bad-", Light, lang, demo_edit("balance_trigger_delta", "0.0115")));
+        for (name, w, back) in stages() {
+            v.push(settings(&format!("stage-{name}-"), Light, lang, written(w, back)));
         }
     }
     for lang in [Lang::Uk, Lang::En] {
@@ -431,6 +547,9 @@ impl App {
         };
         if t == 0 {
             (self.page, self.lang, self.cur) = (s.page, s.lang, s.device.then_some(0));
+            let first = settings::groups().next().unwrap_or_default();
+            self.group = s.edit.as_ref().map_or(first, |e| e.field().group);
+            self.edit = s.edit;
             self.scroll = Some(s.at);
             let tel = match s.data {
                 Data::Vector => *TELEMETRY,
@@ -489,14 +608,7 @@ mod tests {
 
     #[test]
     fn logic_keeps_polling_while_hidden() {
-        let mut app = App {
-            lang: Lang::En,
-            page: Page::Devices,
-            hub: demo_hub(),
-            cur: Some(0),
-            shots: None,
-            scroll: None,
-        };
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
         assert_eq!(repaints(&mut app), vec![REPAINT]);
         app.hub.disconnect(0);
         assert_eq!(repaints(&mut app), vec![]);
@@ -519,14 +631,7 @@ mod tests {
         let mut frame = eframe::Frame::_new_kittest();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
-        let mut app = App {
-            lang: Lang::En,
-            page: Page::Overview,
-            hub: demo_hub(),
-            cur: Some(0),
-            shots: None,
-            scroll: None,
-        };
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
         let readouts = [Page::Overview, Page::Cells, Page::Status];
         let frames = [Some(*TELEMETRY), Some(busy_telemetry()), Some(drain_telemetry())];
         for (i, t) in frames.into_iter().chain([Some(odd), Some(none), None]).enumerate() {
@@ -541,5 +646,120 @@ mod tests {
                 out.textures_delta.clear(); // no painter takes them
             }
         }
+    }
+
+    /// Review Focus 2: another device becomes the current one, or none, while an edit is open
+    /// (sent or not): the edit is cancelled, never applied to it.
+    #[test]
+    fn edit_of_another_device_is_cancelled() {
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        for (sent, cur) in [(false, Some(1)), (true, Some(1)), (false, None)] {
+            let mut e = demo_edit("balance_trigger_delta", "0.011");
+            if sent {
+                e.sent(0x06, jkble::fields::Value::Num(0.010));
+            }
+            (app.edit, app.cur) = (Some(e), Some(0));
+            app.feed();
+            assert!(app.edit.is_some(), "the same device");
+            app.cur = cur;
+            app.feed();
+            assert!(app.edit.is_none(), "sent: {sent}, now {cur:?}");
+        }
+    }
+
+    /// The read-back is a frame counted after the answer, whether one poll took in both or not;
+    /// a frame from before the answer is not one.
+    #[test]
+    fn read_back_is_a_frame_after_the_answer() {
+        use jkble::frame::AckStatus::Accepted;
+        use jkble::hub::WriteState::{Answered, Lost};
+        let key = "balance_trigger_delta";
+        let mut back = *SETTINGS;
+        poke(&mut back, key, &11u32.to_le_bytes());
+        for lost in [false, true] {
+            let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+            let mut e = demo_edit(key, "0.011");
+            settings::write(&mut app.hub, &mut e);
+            app.edit = Some(e);
+            let d = &mut app.hub.devices[0];
+            assert_eq!(d.write, Some(jkble::hub::WriteState::Sent { code: 0x06 }));
+            // The answer, and a settings frame that came just before it.
+            let answer = Answered { code: 0x06, status: Accepted, certain: true };
+            d.write = Some(if lost { Lost { code: 0x06 } } else { answer });
+            (d.settings, d.frame_no[0], d.answer_no) = (Some(back.into()), 7, 7);
+            app.feed();
+            let stage = &app.edit.as_ref().unwrap().stage;
+            let waits = if lost { Stage::Unknown } else { Stage::Accepted { code: 0x06 } };
+            assert_eq!(stage, &waits, "a frame from before the answer is no read-back");
+            // The read-back; a later read of the user's own does not move the mark.
+            let d = &mut app.hub.devices[0];
+            (d.frame_no[0], d.write, d.answer_no) = (8, Some(answer), 9);
+            app.feed();
+            let done = Stage::Done { read_back: jkble::fields::Value::Num(0.011), matches: true };
+            assert_eq!(app.edit.as_ref().unwrap().stage, done);
+        }
+    }
+
+    /// Review Focus 1: an edit whose write was sent is never sent again, whatever its answer;
+    /// a new edit is.
+    #[test]
+    fn write_goes_once_per_edit() {
+        let mut hub = demo_hub();
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        settings::write(&mut hub, &mut e);
+        assert!(hub.devices[0].last_sent.take().is_some());
+        let lost = jkble::hub::WriteState::Lost { code: 0x06 };
+        hub.devices[0].write = Some(lost);
+        e.on_write(&lost);
+        settings::write(&mut hub, &mut e);
+        assert_eq!((&e.stage, hub.devices[0].last_sent), (&Stage::Unknown, None));
+        let mut again = demo_edit("balance_trigger_delta", "0.011");
+        settings::write(&mut hub, &mut again);
+        assert!(hub.devices[0].last_sent.is_some(), "a new edit");
+    }
+
+    /// The Settings page draws every group, an edit of each kind and in each stage, in both
+    /// languages; and with no device or no frames.
+    #[test]
+    fn settings_page_draws_every_group_and_stage() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        let mut edits: Vec<Option<Edit>> = vec![None];
+        for (key, text) in [
+            ("cell_rcv", "3.620"),
+            ("emergency_duration", "10"),
+            ("device_name", "pack 1"),
+            ("heating", "2"),
+            ("discharge_utp", "-41"),
+            ("wire_resistance_03", "1.5"),
+            ("balance_trigger_delta", "x"),
+        ] {
+            edits.push(Some(demo_edit(key, text)));
+        }
+        edits.extend(stages().into_iter().map(|(_, w, back)| Some(written(w, back))));
+        let mut draw = |app: &mut App| {
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+        };
+        for lang in [Lang::Uk, Lang::En] {
+            app.lang = lang;
+            for g in settings::groups() {
+                (app.group, app.edit) = (g, None);
+                draw(&mut app);
+            }
+            for e in &edits {
+                app.group = e.as_ref().map_or("Basic", |e| e.field().group);
+                app.edit = e.clone();
+                draw(&mut app);
+            }
+        }
+        app.cur = None;
+        draw(&mut app);
+        (app.cur, app.hub.devices[0].settings) = (Some(0), None);
+        draw(&mut app);
     }
 }

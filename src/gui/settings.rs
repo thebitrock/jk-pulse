@@ -1,0 +1,417 @@
+//! The Settings page: the fields of the settings and device-info blocks by group, in the app's
+//! order; each row its value and "Edit". The row being edited (the approved mock-up's): the
+//! input, was → becomes, the firmware range, the warnings, the Careful consequence, the tick or
+//! the name, Cancel / Write; after Write, the BMS's answer and the value read back in words.
+
+use super::edit::{Check, Edit, Stage, plain};
+use super::i18n::Lang;
+use super::theme::{Pal, bold, card, note, row, tab, value};
+use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
+use jkble::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
+use jkble::frame::{AckStatus, read_settings};
+use jkble::guard::Missing;
+use jkble::hub::{Hub, LinkState, WriteState};
+
+/// The groups of this page in the app's order: those with fields outside the telemetry, but
+/// the Device group (its own page: the passcodes).
+pub fn groups() -> impl Iterator<Item = &'static str> {
+    let here = |g: &&str| FIELDS.iter().any(|f| f.group == *g && f.block != Block::Telemetry);
+    GROUPS.iter().copied().filter(|&g| g != "Device").filter(here)
+}
+
+/// What a click asks for, done once the page is drawn.
+enum Act {
+    Edit(&'static Field),
+    /// Cancel, or Close once sent.
+    Close,
+    Write,
+    ReadBack,
+}
+
+fn frame_of<'a>(f: &Field, settings: &'a [u8; 300], info: &'a [u8; 300]) -> &'a [u8; 300] {
+    if f.block == Block::Info { info } else { settings }
+}
+
+/// The label; a wire resistance's with its cell number.
+fn label(l: Lang, f: &Field) -> String {
+    let base = l.t(f.label.0, f.label.1);
+    match f.key.strip_prefix("wire_resistance_") {
+        Some(n) => format!("{base} {}", n.trim_start_matches('0')),
+        None => base.into(),
+    }
+}
+
+/// `v` with the field's decimals and unit, in this language; a passcode masked.
+fn shown(l: Lang, f: &Field, v: &Value) -> String {
+    match v {
+        _ if f.secret => "••••••".into(),
+        Value::Text(s) => s.clone(),
+        Value::Num(_) if f.unit.is_empty() => l.shown(&plain(f, v), ""),
+        Value::Num(_) => l.shown(&format!("{} {}", plain(f, v), f.unit), f.unit),
+    }
+}
+
+/// Wire resistances only of the cells there are: past them a write once switched both MOS off.
+fn listed(f: &Field, settings: &[u8; 300]) -> bool {
+    let cells = field("cell_count").map(|c| c.read(settings));
+    match (f.key.strip_prefix("wire_resistance_"), cells) {
+        (None, _) => true,
+        (Some(n), Some(Value::Num(c))) => n.parse::<f64>().is_ok_and(|n| n <= c),
+        _ => false,
+    }
+}
+
+/// Sends `e`'s write if it may go: its check passes and the hub takes it. Never twice: a sent
+/// edit is past `Editing`, and only a new edit writes again.
+pub fn write(hub: &mut Hub, e: &mut Edit) {
+    let Some(d) = hub.devices.get(e.device) else { return };
+    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else { return };
+    let f = e.field();
+    let c = e.check(s, info, &d.found.name);
+    let (true, Ok(v)) = (c.can_write, &c.value) else { return };
+    let Ok(req) = f.request(v) else { return };
+    let before = f.read(frame_of(f, s, info));
+    if hub.send(e.device, req).is_ok() {
+        e.sent(req.code(), before);
+    }
+}
+
+/// The page for device `i`; `edit` is the window's one edit, `group` the group shown.
+pub fn show(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    hub: &mut Hub,
+    i: usize,
+    edit: &mut Option<Edit>,
+    group: &mut &'static str,
+) {
+    let d = &hub.devices[i];
+    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
+        return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
+    };
+    // Why Write and Read back cannot go now.
+    let busy = match (&d.state, d.write) {
+        (LinkState::Ready, Some(WriteState::Sent { .. })) => {
+            Some(l.t("A write is still waiting for its answer", "Запис ще чекає на відповідь"))
+        }
+        (LinkState::Ready, _) => None,
+        _ => Some(l.t("The device is not connected", "Пристрій не підключено")),
+    };
+    let name = d.found.name.as_str();
+    ui.horizontal_wrapped(|ui| {
+        for g in groups() {
+            if tab(ui, p, l.group(g), *group == g, 14.0, 30.0) {
+                *group = g;
+            }
+        }
+    });
+    ui.add_space(12.0);
+    let mut act = None;
+    card(ui, p, |ui| {
+        ui.label(RichText::new(l.group(group)).size(16.0).family(bold()).color(p.text));
+        if *group == "Voltage" {
+            let chain = l.t(
+                "Chain: power-off < UVP < SOC 0 % < UVP recovery < OVP recovery < SOC 100 % < RCV \
+                 < OVP",
+                "Ланцюжок: вимкнення < UVP < SOC 0 % < відновлення UVP < відновлення OVP < \
+                 SOC 100 % < RCV < OVP",
+            );
+            note(ui, p, chain, 12.5);
+        }
+        ui.add_space(6.0);
+        let rows: Vec<&'static Field> =
+            FIELDS.iter().filter(|f| f.group == *group && listed(f, s)).collect();
+        for (n, &f) in rows.iter().enumerate() {
+            match edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
+                Some(e) => {
+                    editing(ui, p, l, e, (s, info, name), busy, &mut act);
+                    ui.add_space(6.0);
+                }
+                None => row(ui, p, &label(l, f), n + 1 == rows.len(), |ui| {
+                    if f.write.is_some() && change(ui, p, l) {
+                        act = Some(Act::Edit(f));
+                    }
+                    let v = f.show(frame_of(f, s, info), false);
+                    value(ui, p, if let Kind::Text(_) = f.kind { v } else { l.shown(&v, f.unit) });
+                }),
+            }
+        }
+    });
+    let current = |f: &Field| f.read(frame_of(f, s, info));
+    match act {
+        Some(Act::Edit(f)) => *edit = Some(Edit::new(i, f, &current(f))),
+        Some(Act::Close) => *edit = None,
+        Some(Act::Write) => {
+            if let Some(e) = edit {
+                write(hub, e);
+            }
+        }
+        Some(Act::ReadBack) => {
+            // A read, not a write: the frames it brings come after the answer, so the edit
+            // takes them as its read-back.
+            let _ = hub.send(i, read_settings());
+        }
+        None => {}
+    }
+}
+
+/// A row's "Edit" button; true when clicked.
+fn change(ui: &mut egui::Ui, p: Pal, l: Lang) -> bool {
+    let t = RichText::new(l.t("Edit", "Змінити")).size(13.5).color(p.accent);
+    let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
+    ui.add(b.corner_radius(8)).clicked()
+}
+
+/// A line in a coloured box, radius 8 (a warning, a stage).
+fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
+    Frame::new().fill(bg).corner_radius(8).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(text).size(13.5).color(fg));
+    });
+}
+
+/// The row being edited, in the page's background colour.
+fn editing(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    e: &mut Edit,
+    (s, info, name): (&[u8; 300], &[u8; 300], &str),
+    busy: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let f = e.field();
+    let c = e.check(s, info, name);
+    Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label(l, f)).size(14.5).family(bold()).color(p.text));
+            if e.stage != Stage::Editing {
+                return;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
+                let w = if let Kind::Text(_) = f.kind { 180.0 } else { 90.0 };
+                let r = ui.add_sized(vec2(w, 30.0), egui::TextEdit::singleline(&mut e.text));
+                // A tick is for what it was given to: a new value is judged again.
+                if r.changed() {
+                    e.understood = false;
+                }
+            });
+        });
+        if e.stage == Stage::Editing {
+            let was = f.read(frame_of(f, s, info));
+            input(ui, p, l, e, &c, &was, name, busy, act);
+        } else {
+            outcome(ui, p, l, e, busy, act);
+        }
+    });
+}
+
+/// Was → becomes, the range, the warnings, the guards, Cancel / Write.
+#[allow(clippy::too_many_arguments)]
+fn input(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    e: &mut Edit,
+    c: &Check,
+    was: &Value,
+    name: &str,
+    busy: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let f = e.field();
+    let w = f.write.as_ref().expect("only a written field is edited");
+    let dot = "   ·   ";
+    let mut line = format!("{} {}", l.t("Was", "Було"), shown(l, f, was));
+    if let Ok(v) = &c.value {
+        line += &format!("  →  {} {}", l.t("becomes", "стане"), shown(l, f, v));
+    }
+    if let Some((lo, hi)) = w.range {
+        let range = format!("{}…{}", plain(f, &Value::Num(lo)), shown(l, f, &Value::Num(hi)));
+        let firmware = l.t("firmware range", "межа прошивки");
+        line += &format!("{dot}{firmware} {}", l.shown(&range, ""));
+    }
+    if !w.verified {
+        line += &format!("{dot}{}", l.t("not verified", "не перевірено"));
+    }
+    note(ui, p, line, 13.5);
+    if c.value.is_err() {
+        let what = l.t("Not a value this field takes", "Таке значення не записати");
+        let t = RichText::new(format!("{what}: {}", hint(l, f)));
+        ui.label(t.size(13.5).color(p.danger));
+    }
+    for x in &c.warnings {
+        boxed(ui, format!("⚠ {}", x.text(l == Lang::Uk)), p.warn, p.warn_bg);
+    }
+    if let Guard::Careful { why } = w.guard {
+        let t = format!("{}: {}", l.t("Careful", "Обережно"), l.t(why.0, why.1));
+        ui.label(RichText::new(t).size(13.5).color(p.danger));
+    }
+    if c.missing == Some(Missing::NoName) {
+        let t = l.t(
+            "This device advertises no name: a Service write cannot be confirmed",
+            "Цей пристрій не має назви: службовий запис не підтвердити",
+        );
+        ui.label(RichText::new(t).size(13.5).color(p.danger));
+    } else if c.need_name {
+        ui.horizontal(|ui| {
+            let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
+            ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
+            ui.add_sized(vec2(180.0, 30.0), egui::TextEdit::singleline(&mut e.typed_name));
+        });
+    }
+    ui.horizontal(|ui| {
+        if c.need_understood {
+            let t = RichText::new(l.t("I understand", "Я розумію")).size(14.0).color(p.text);
+            ui.checkbox(&mut e.understood, t);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            let t = RichText::new(l.t("Write", "Записати")).size(14.5).family(bold());
+            let b = egui::Button::new(t.color(Color32::WHITE)).fill(p.accent).corner_radius(8);
+            let r = ui.add_enabled(c.can_write && busy.is_none(), b.min_size(vec2(110.0, 32.0)));
+            if r.on_disabled_hover_text(busy.unwrap_or_default()).clicked() {
+                *act = Some(Act::Write);
+            }
+            if button(ui, p, l.t("Cancel", "Скасувати")) {
+                *act = Some(Act::Close);
+            }
+        });
+    });
+}
+
+/// A bordered button with the text colour; true when clicked.
+fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
+    let t = RichText::new(text).size(14.5).color(p.text);
+    let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
+    ui.add(b.corner_radius(8).min_size(vec2(0.0, 32.0))).clicked()
+}
+
+/// What a typed value that is refused should look like.
+fn hint(l: Lang, f: &Field) -> String {
+    let enc = f.write.as_ref().map(|w| w.enc);
+    match f.kind {
+        _ if enc == Some(Enc::Date) => l.t("6 digits, YYMMDD", "6 цифр, РРММДД").into(),
+        Kind::Text(_) => {
+            let uk = "від 1 до 12 друкованих символів ASCII";
+            l.t("1 to 12 printable ASCII characters", uk).into()
+        }
+        Kind::Bit { .. } => l.t("0 or 1", "0 або 1").into(),
+        _ if enc == Some(Enc::Flag) => l.t("0 or 1", "0 або 1").into(),
+        _ => format!(
+            "{} {}",
+            l.t("a number in steps of", "число з кроком"),
+            shown(l, f, &Value::Num(f.scale))
+        ),
+    }
+}
+
+/// The BMS's answer in words.
+fn said(l: Lang, s: AckStatus) -> String {
+    match s {
+        AckStatus::Accepted => l.t("accepted", "прийнято").into(),
+        AckStatus::OutOfRange => l.t("out of range", "поза межами").into(),
+        AckStatus::Unsupported => l.t("not supported", "не підтримується").into(),
+        AckStatus::Other(a, b) => {
+            format!("{} {a:02X} {b:02X}", l.t("unknown answer", "невідома відповідь"))
+        }
+    }
+}
+
+/// After Write: the stage in words, Read back while the result is not known, Close.
+fn outcome(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    e: &Edit,
+    busy: Option<&str>,
+    act: &mut Option<Act>,
+) {
+    let f = e.field();
+    let maybe = l.t(
+        "but the answer may belong to an earlier request: check the value read back",
+        "але ця відповідь може бути на попередній запит: перевірте прочитане значення",
+    );
+    let (text, fg, bg) = match &e.stage {
+        Stage::Editing => return,
+        Stage::Sent { before, .. } => {
+            let new = f.parse(&e.text).map_or_else(|_| e.text.clone(), |v| shown(l, f, &v));
+            let sent = l.t("Sent", "Надіслано");
+            let wait = l.t("waiting for the answer…", "чекаю на відповідь…");
+            (format!("{sent}: {} → {new}, {wait}", shown(l, f, before)), p.muted, p.card)
+        }
+        Stage::Accepted { .. } => {
+            let t = l.t(
+                "The BMS accepted: reading the value back…",
+                "BMS прийняла: читаю значення…",
+            );
+            (t.into(), p.green, p.green_bg)
+        }
+        Stage::Unsure { status, .. } => {
+            let t = l.t("The BMS answered", "BMS відповіла");
+            (format!("{t} «{}», {maybe}", said(l, *status)), p.warn, p.warn_bg)
+        }
+        Stage::Refused(s) => {
+            let t = l.t("Not written: the BMS answered", "Не записано: BMS відповіла");
+            (format!("{t} «{}»", said(l, *s)), p.danger, p.card)
+        }
+        Stage::NoAnswer => {
+            let t = l.t(
+                "The BMS did not answer: reading the value back…",
+                "BMS не відповіла: читаю значення…",
+            );
+            (t.into(), p.warn, p.warn_bg)
+        }
+        Stage::Unknown => {
+            let t = l.t(
+                "The link dropped before the answer: whether it was written is unknown. The value \
+                 is read back once the link is up again.",
+                "Зв'язок обірвався до відповіді: чи записано, невідомо. Значення прочитається, \
+                 щойно зв'язок відновиться.",
+            );
+            (t.into(), p.warn, p.warn_bg)
+        }
+        Stage::Done { read_back, matches } => {
+            let answer = match e.answer {
+                Some(WriteState::Answered { status, certain: true, .. }) => said(l, status),
+                Some(WriteState::Answered { status, .. }) => {
+                    let earlier =
+                        l.t("may be an earlier request's", "можливо, на попередній запит");
+                    format!("«{}» ({earlier})", said(l, status))
+                }
+                Some(WriteState::NoAnswer { .. }) => l.t("no answer", "без відповіді").into(),
+                _ => l.t("the link dropped", "зв'язок обірвався").into(),
+            };
+            let how = match matches {
+                true => l.t("as written", "як записано"),
+                false => l.t("NOT as written", "НЕ те, що записано"),
+            };
+            let back = shown(l, f, read_back);
+            let t = format!("BMS: {answer}; {} {back}, {how}", l.t("read back:", "прочитано:"));
+            match matches {
+                true => (t, p.green, p.green_bg),
+                false => (t, p.danger, p.card),
+            }
+        }
+    };
+    boxed(ui, text, fg, bg);
+    // In a row: the page is unbounded below, a layout centred in it would be at NaN.
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if button(ui, p, l.t("Close", "Закрити")) {
+                *act = Some(Act::Close);
+            }
+            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) {
+                let t = RichText::new(l.t("Read back", "Прочитати")).size(14.5).color(p.text);
+                let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
+                let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(8);
+                let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
+                if r.on_disabled_hover_text(busy.unwrap_or_default()).clicked() {
+                    *act = Some(Act::ReadBack);
+                }
+            }
+        });
+    });
+}

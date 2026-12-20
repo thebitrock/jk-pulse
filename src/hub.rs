@@ -114,6 +114,11 @@ pub struct Device {
     pub write: Option<WriteState>,
     /// Frames stored so far.
     pub frames_seen: u64,
+    /// When the last frame of each type (0x01, 0x02, 0x03) came and when the window's write was
+    /// answered (or lost), as counts of `frames_seen`: a frame whose count is the larger came
+    /// after the answer, a read-back (one `poll` may take in both, in either order).
+    pub frame_no: [u64; 3],
+    pub answer_no: u64,
     /// Why the CSV recording stopped by itself (a failed write).
     pub csv_error: Option<String>,
     /// The last request `send` took (the screenshots' demo device answers none).
@@ -139,6 +144,8 @@ impl Device {
             telemetry_at: None,
             write: None,
             frames_seen: 0,
+            frame_no: [0; 3],
+            answer_no: 0,
             csv_error: None,
             #[cfg(any(test, debug_assertions))]
             last_sent: None,
@@ -197,6 +204,7 @@ impl Device {
         self.requests = None;
         if let Some(WriteState::Sent { code }) = self.write {
             self.write = Some(WriteState::Lost { code });
+            self.answer_no = self.frames_seen;
         }
     }
 
@@ -216,6 +224,7 @@ impl Device {
     fn answer(&mut self, code: u8, w: WriteState) {
         if self.write == Some(WriteState::Sent { code }) {
             self.write = Some(w);
+            self.answer_no = self.frames_seen;
         }
     }
 
@@ -225,7 +234,8 @@ impl Device {
             self.telemetry_at = Some(at);
             self.row(&f, wall);
         }
-        let slot = match f[4] {
+        let t = f[4];
+        let slot = match t {
             1 => &mut self.settings,
             2 => &mut self.telemetry,
             3 => &mut self.info,
@@ -233,6 +243,7 @@ impl Device {
         };
         *slot = Some(f);
         self.frames_seen += 1;
+        self.frame_no[t as usize - 1] = self.frames_seen;
     }
 
     /// A CSV row of telemetry `t`, if recording. A failed write stops the recording, and says so.
@@ -840,6 +851,38 @@ mod tests {
         assert_eq!((&d.state, d.write, d.history.len()), (&LinkState::Off, Some(answered), 1));
         // Sent after the disconnect: never seen.
         assert!(tx.send(event(frame(TELEMETRY), Instant::now())).is_err());
+    }
+
+    /// A settings frame that came after the write's answer is told from one that came before,
+    /// though one poll takes in both.
+    #[test]
+    fn frame_counts_tell_a_read_back() {
+        let code = write().code();
+        let ack = || {
+            let a = Event::Ack { code, status: AckStatus::Accepted, certain: true };
+            Msg::Event(DeviceEvent::Session(a), Instant::now(), SystemTime::now())
+        };
+        for ack_first in [false, true] {
+            let (mut hub, tx) = fed();
+            hub.send(0, write()).unwrap();
+            let settings = || event(frame(SETTINGS), Instant::now());
+            let msgs = if ack_first { [ack(), settings()] } else { [settings(), ack()] };
+            msgs.into_iter().for_each(|m| tx.send(m).unwrap());
+            tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+            hub.poll(Instant::now());
+            let d = &hub.devices[0];
+            assert_eq!(d.frame_no[0] > d.answer_no, ack_first, "ack first: {ack_first}");
+            assert!(d.frame_no[1] > d.frame_no[0]);
+        }
+        // Lost while waiting: the frames of the next session come after it.
+        let (mut hub, tx) = fed();
+        hub.send(0, write()).unwrap();
+        tx.send(event(frame(SETTINGS), Instant::now())).unwrap();
+        let (reason, retry_at) = (LOST.to_string(), Instant::now());
+        tx.send(Msg::State(LinkState::Lost { reason, retry_at })).unwrap();
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        assert_eq!((d.write, d.frame_no[0]), (Some(WriteState::Lost { code }), d.answer_no));
     }
 
     #[test]

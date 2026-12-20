@@ -62,7 +62,6 @@ impl Lang {
 
     /// A group name of the field table (English) in this language; the settings groups' short
     /// Ukrainian names are the approved mock-up's.
-    #[allow(dead_code)] // until the Settings page uses it
     pub fn group(self, g: &str) -> &str {
         if self == Lang::En {
             return g;

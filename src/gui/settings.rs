@@ -246,7 +246,8 @@ pub(super) fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
 }
 
 /// The row being edited, in the page's background colour. `reveal`: the Device page's Show of
-/// this passcode (a Show / Hide button by the input; the input masked unless shown).
+/// this passcode and why it cannot be pressed now (a Show / Hide button by the input, off while
+/// the link is down as the row's own; the input masked unless shown).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn editing(
     ui: &mut egui::Ui,
@@ -255,7 +256,7 @@ pub(super) fn editing(
     e: &mut Edit,
     (s, info, name): (&[u8; 300], &[u8; 300], &str),
     busy: Option<&str>,
-    reveal: Option<&mut bool>,
+    reveal: Option<(&mut bool, Option<&str>)>,
     act: &mut Option<Act>,
 ) {
     let Some(f) = e.field() else { return };
@@ -273,8 +274,8 @@ pub(super) fn editing(
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
                 let mut masked = f.secret;
-                if let Some(on) = reveal.filter(|_| f.secret) {
-                    if small(ui, p, show_hide(l, *on), None) {
+                if let Some((on, off)) = reveal.filter(|_| f.secret) {
+                    if small(ui, p, show_hide(l, *on), off) {
                         *on = !*on;
                     }
                     masked = !*on;

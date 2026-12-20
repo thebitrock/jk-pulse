@@ -7,8 +7,11 @@ use jkpulse::fields::{Command, Field, Value, Warning, command_request, listed};
 use jkpulse::frame::{AckStatus, Request};
 use jkpulse::guard::{Missing, guard_ok, service_ok};
 use jkpulse::hub::WriteState;
+use std::fmt;
 
-#[derive(Debug, Clone, PartialEq)]
+/// Its `Debug` masks every text value: one may be a passcode (`Stage::Sent::before`,
+/// `Stage::Done::read_back`).
+#[derive(Clone, PartialEq)]
 pub enum Stage {
     /// Typing: Write goes once the value is one the field takes and the guards are met.
     Editing,
@@ -40,8 +43,9 @@ enum Target {
 }
 
 /// The edit of one field (or one command) of one device. Once sent it is never sent again:
-/// Write is for the `Editing` stage only, and a new edit starts at `Editing`.
-#[derive(Debug, Clone)]
+/// Write is for the `Editing` stage only, and a new edit starts at `Editing`. Its `Debug` masks
+/// a passcode's text, as `Stage`'s masks the values.
+#[derive(Clone)]
 pub struct Edit {
     pub device: usize,
     /// The field's or the command's key (no command's is a field's).
@@ -56,6 +60,58 @@ pub struct Edit {
     t: Target,
     /// The warnings shown when the tick was given.
     ticked: Vec<Warning>,
+}
+
+/// A value in a `Debug`: a number as it is, a text masked (it may be a passcode).
+struct Masked<'a>(&'a Value);
+
+impl fmt::Debug for Masked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self.0 {
+            Value::Num(n) => write!(f, "Num({n})"),
+            Value::Text(_) => f.write_str("Text(••••••)"),
+        }
+    }
+}
+
+impl fmt::Debug for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Stage::Editing => f.write_str("Editing"),
+            Stage::Sent { code, before } => {
+                let before = before.as_ref().map(Masked);
+                f.debug_struct("Sent").field("code", code).field("before", &before).finish()
+            }
+            Stage::Accepted { code } => f.debug_struct("Accepted").field("code", code).finish(),
+            Stage::Unsure { code, status } => {
+                f.debug_struct("Unsure").field("code", code).field("status", status).finish()
+            }
+            Stage::Done { read_back, matches } => f
+                .debug_struct("Done")
+                .field("read_back", &Masked(read_back))
+                .field("matches", matches)
+                .finish(),
+            Stage::Refused(s) => f.debug_tuple("Refused").field(s).finish(),
+            Stage::NoAnswer => f.write_str("NoAnswer"),
+            Stage::Unknown => f.write_str("Unknown"),
+        }
+    }
+}
+
+impl fmt::Debug for Edit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let secret = self.field().is_some_and(|x| x.secret);
+        let text: &dyn fmt::Debug = if secret { &"••••••" } else { &self.text };
+        f.debug_struct("Edit")
+            .field("device", &self.device)
+            .field("key", &self.key)
+            .field("text", text)
+            .field("understood", &self.understood)
+            .field("typed_name", &self.typed_name)
+            .field("stage", &self.stage)
+            .field("answer", &self.answer)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What is typed, judged: the value, its warnings, what the guards need and still miss.
@@ -453,7 +509,7 @@ mod tests {
     }
 
     fn cmd(key: &str) -> Edit {
-        Edit::new_command(0, COMMANDS.iter().find(|c| c.key == key).unwrap())
+        Edit::new_command(0, jkpulse::fields::command(key).unwrap())
     }
 
     /// The rows of both pages are found by key: a command's is never a field's.
@@ -559,6 +615,28 @@ mod tests {
         assert!(!e.result());
         e.on_frame(SETTINGS);
         assert!(e.result());
+    }
+
+    /// A `{:?}` of an edit (a log line, an assert message) never prints a passcode: neither the
+    /// new one typed nor the stored one sent or read back.
+    #[test]
+    fn debug_never_shows_a_passcode() {
+        let mut e = edit("bt_passcode", "123456");
+        e.sent(0x9C, Some(Value::Text("1111".into())));
+        let sent = format!("{e:?}");
+        e.on_write(&WriteState::Answered { code: 0x9C, status: Accepted, certain: true });
+        e.on_frame(INFO);
+        let done = format!("{e:?} {:?}", e.stage);
+        assert!(matches!(e.stage, Stage::Done { .. }), "{done}");
+        for s in [&sent, &done] {
+            assert!(!s.contains("123456") && !s.contains("1111"), "{s}");
+        }
+        // Not a passcode: the text and the number as they are.
+        assert!(format!("{:?}", edit("device_name", "pack 1")).contains("pack 1"));
+        let (mut e, code) = written("0.011");
+        e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
+        e.on_frame(&settings_with(DELTA, 11));
+        assert!(format!("{:?}", e.stage).contains("0.011"), "{:?}", e.stage);
     }
 
     /// Review Focus 2: another device becomes the current one while editing.

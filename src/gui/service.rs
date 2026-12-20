@@ -3,7 +3,8 @@
 //! until tried on a device and "not listed by this BMS" when its command map lacks the code (a
 //! warning, never a refusal); each is confirmed by typing the device's name, and its answer is
 //! shown in words. A command goes through the window's one edit (`settings::apply`, `write`):
-//! one write or command at a time, its result seen before the next.
+//! one write or command at a time, its result seen before the next. 0x6B may toggle (a second
+//! command cancels it): On and Off go only as the fresh time left says.
 
 use super::edit::{Edit, Stage};
 use super::i18n::Lang;
@@ -11,14 +12,64 @@ use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked
 use super::theme::{GAP, Pal, bold, card, note, pill, row, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
-use jkpulse::hub::Hub;
+use jkpulse::hub::{Hub, LinkState};
 use std::time::Duration;
 
 /// The emergency start's two commands, side by side.
 const EMERGENCY: [&str; 2] = ["emergency_on", "emergency_off"];
+/// Telemetry older than this is not fresh: the emergency buttons do not go by it.
+const FRESH: Duration = Duration::from_secs(5);
 
 fn command_of(key: &str) -> &'static Command {
-    COMMANDS.iter().find(|c| c.key == key).unwrap_or_else(|| panic!("no command {key}"))
+    jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"))
+}
+
+/// What a command's row offers for its value (a command with an encoding).
+pub(super) enum Input {
+    /// The input, and beside it the present reading it replaces (a calibration's).
+    Typed(Option<String>),
+    /// Nothing to type: the value is this PC's time when sent (the Device page's Sync).
+    Now,
+}
+
+/// Why the emergency command `key` cannot be started now; `None`: it can (and for any other
+/// command). 0x6B may toggle (a second command cancels it), so On only while the time left
+/// (`left`, from fresh telemetry) is 0, Off only while it is above 0, neither while unknown.
+fn emergency_off(l: Lang, key: &str, left: Option<f64>) -> Option<&'static str> {
+    let running = match (EMERGENCY.contains(&key), left) {
+        (false, _) => return None,
+        (true, None) => {
+            let en = "No fresh readings: the time left is unknown";
+            return Some(l.t(en, "Немає свіжих даних: залишок невідомий"));
+        }
+        (true, Some(s)) => s > 0.0,
+    };
+    match (key == EMERGENCY[0], running) {
+        (true, true) => Some(l.t(
+            "It is running already: a second 0x6B may cancel it",
+            "Аварійний пуск уже діє: друга команда 0x6B може його скасувати",
+        )),
+        (false, false) => Some(l.t(
+            "It is not running: 0x6B may start it",
+            "Аварійний пуск не діє: команда 0x6B може його увімкнути",
+        )),
+        _ => None,
+    }
+}
+
+/// The present reading a calibration replaces, in the unit its value is typed in ("—" with no
+/// telemetry); `None` for any other command.
+fn reading(l: Lang, key: &str, t: Option<&[u8; 300]>) -> Option<String> {
+    let (src, k, unit) = match key {
+        "voltage_calibration" => ("pack_voltage", 1000.0, l.unit("mV")),
+        "current_calibration" => ("pack_current", 1000.0, l.unit("mA")),
+        "soc_calibration" => ("soc", 1.0, "%"),
+        "soh_calibration" => ("soh", 1.0, "%"),
+        "cycle_capacity_calibration" => ("total_cycle_capacity", 1000.0, l.t("mAh", "мА·год")),
+        _ => return None,
+    };
+    let Some(n) = t.and_then(|t| num(src, t)) else { return Some("—".into()) };
+    Some(format!("{:.0} {unit}", n * k).replace('-', "\u{2212}"))
 }
 
 /// The page for device `i`; `edit` is the window's one edit.
@@ -36,6 +87,11 @@ pub fn show(
     };
     let frames = (s, info, d.found.name.as_str());
     let busy = busy(l, d);
+    let t = d.telemetry.as_deref();
+    let left = t.and_then(|t| num("emergency_time_left", t));
+    let fresh = d.state == LinkState::Ready && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH);
+    // Why each emergency button cannot go now (0x6B may toggle).
+    let gate = |key| emergency_off(l, key, left.filter(|_| fresh));
     let lock = locked(edit, i).map(|e| lock_text(l, e));
     let mut act = None;
     card(ui, p, |ui| {
@@ -56,7 +112,6 @@ pub fn show(
         );
         note(ui, p, why, 13.0);
         ui.add_space(4.0);
-        let left = d.telemetry.as_deref().and_then(|t| num("emergency_time_left", t));
         row(ui, p, l.t("Time left", "Залишилось"), false, |ui| {
             value(ui, p, left.map_or_else(|| "—".into(), |s| time_left(l, s)));
         });
@@ -68,7 +123,7 @@ pub fn show(
         ui.horizontal_wrapped(|ui| {
             for key in EMERGENCY {
                 let c = command_of(key);
-                if small(ui, p, l.t(c.label.0, c.label.1), lock.as_deref()) {
+                if small(ui, p, l.t(c.label.0, c.label.1), lock.as_deref().or(gate(key))) {
                     act = Some(Act::Start(Edit::new_command(i, c)));
                 }
             }
@@ -76,7 +131,9 @@ pub fn show(
         for key in EMERGENCY {
             if let Some(e) = edit.as_mut().filter(|e| e.key == key && e.device == i) {
                 ui.add_space(6.0);
-                command(ui, p, l, e, frames, busy, &mut act);
+                // Run is off as the button is, should the time left change meanwhile.
+                let busy = busy.or(gate(key));
+                command(ui, p, l, e, frames, busy, Input::Typed(None), &mut act);
             }
         }
     });
@@ -88,7 +145,8 @@ pub fn show(
         for (n, &c) in rows.iter().enumerate() {
             match edit.as_mut().filter(|e| e.key == c.key && e.device == i) {
                 Some(e) => {
-                    command(ui, p, l, e, frames, busy, &mut act);
+                    let input = Input::Typed(reading(l, c.key, t));
+                    command(ui, p, l, e, frames, busy, input, &mut act);
                     ui.add_space(6.0);
                 }
                 None => {
@@ -161,8 +219,8 @@ fn command_row(
 fn hint(l: Lang, c: &Command) -> &'static str {
     match c.enc {
         _ if c.key == "clock" => l.t(
-            "unix seconds since 2020, or empty for now",
-            "секунди Unix від 2020 року, або порожньо — зараз",
+            "unix time in seconds (2020 or later); empty for now",
+            "час Unix у секундах (не раніше 2020 року); порожньо — зараз",
         ),
         Some(Enc::Byte) => l.t("a whole number from 0 to 255", "ціле число від 0 до 255"),
         _ => l.t("a whole number from 0 to 4294967295", "ціле число від 0 до 4294967295"),
@@ -170,8 +228,9 @@ fn hint(l: Lang, c: &Command) -> &'static str {
 }
 
 /// The row of a command being confirmed (here and the Device page's Sync), in the page's
-/// background colour: its value, marks, the warning, the name to type, Cancel / Run; after
-/// Run, the BMS's answer in words.
+/// background colour: its value (`input`), marks, the warning, the name to type, Cancel / Run;
+/// after Run, the BMS's answer in words.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn command(
     ui: &mut egui::Ui,
     p: Pal,
@@ -179,9 +238,19 @@ pub(super) fn command(
     e: &mut Edit,
     (s, info, name): (&[u8; 300], &[u8; 300], &str),
     busy: Option<&str>,
+    input: Input,
     act: &mut Option<Act>,
 ) {
     let Some(cmd) = e.command() else { return };
+    let reading = match input {
+        Input::Typed(r) => Some(r),
+        // Nothing typed is sent: an empty clock value is this PC's time, taken when sent.
+        Input::Now if e.stage == Stage::Editing => {
+            e.text.clear();
+            None
+        }
+        Input::Now => None,
+    };
     let c = e.check(s, info, name);
     let clock = cmd.key == "clock";
     Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -192,13 +261,14 @@ pub(super) fn command(
             if cmd.enc.is_none() {
                 return;
             }
-            if e.stage != Stage::Editing {
-                // What was sent, in every stage after it.
+            // What is sent: after Write, and with nothing to type.
+            if e.stage != Stage::Editing || reading.is_none() {
                 let now = l.t("this PC's time", "час цього ПК");
                 let v = if clock && e.text.trim().is_empty() { now } else { e.text.trim() };
                 ui.label(RichText::new(format!("→ {v}")).size(14.5).color(p.muted));
                 return;
             }
+            let Some(reading) = &reading else { return };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let w = f32::min(if clock { 130.0 } else { 110.0 }, ui.available_width());
                 let mut input = egui::TextEdit::singleline(&mut e.text);
@@ -207,6 +277,11 @@ pub(super) fn command(
                 }
                 if ui.add_sized(vec2(w.max(60.0), 30.0), input).changed() {
                     e.understand(false, &[]);
+                }
+                // The reading the typed value replaces.
+                if let Some(r) = reading {
+                    let now = format!("{} {r}", l.t("now:", "зараз:"));
+                    ui.label(RichText::new(now).size(14.0).color(p.muted));
                 }
             });
         });
@@ -220,11 +295,14 @@ pub(super) fn command(
             line += &format!("{dot}{}", l.t("not verified", "не перевірено"));
         }
         if clock {
-            let empty = l.t(
-                "empty: this PC's time when sent",
-                "порожньо: час цього ПК у мить надсилання",
-            );
-            line += &format!("{dot}{empty}");
+            let when = match reading {
+                Some(_) => l.t(
+                    "empty: this PC's time when sent",
+                    "порожньо: час цього ПК у мить надсилання",
+                ),
+                None => l.t("this PC's time when sent", "час цього ПК у мить надсилання"),
+            };
+            line += &format!("{dot}{when}");
         }
         note(ui, p, line, 13.5);
         if c.value.is_err() {
@@ -280,6 +358,14 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
         }
     };
     boxed(ui, text, fg, bg);
+    // 0x6B may toggle: what it did shows only in the time left.
+    if e.result() && e.command().is_some_and(|c| c.code == 0x6B) {
+        let check = l.t(
+            "Check «Time left» above: it shows whether the emergency start runs.",
+            "Перевірте «Залишилось» вище: там видно, чи діє аварійний пуск.",
+        );
+        note(ui, p, check, 13.5);
+    }
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -288,6 +374,49 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 0x6B may toggle (a second command cancels): Off only while it runs, On only while it
+    /// does not, neither without fresh readings.
+    #[test]
+    fn emergency_buttons_follow_the_time_left() {
+        let (on, off) = ("emergency_on", "emergency_off");
+        for l in [Lang::En, Lang::Uk] {
+            assert_eq!(emergency_off(l, on, Some(0.0)), None);
+            assert_eq!(emergency_off(l, off, Some(754.0)), None);
+            for (key, left) in [(on, Some(1.0)), (off, Some(0.0)), (on, None), (off, None)] {
+                let why = emergency_off(l, key, left);
+                assert!(why.is_some_and(|w| !w.is_empty()), "{key} {left:?}");
+            }
+        }
+        assert_eq!(emergency_off(Lang::En, "restart", Some(0.0)), None, "not 0x6B");
+    }
+
+    /// The reading a calibration replaces, in the unit its value is typed in.
+    #[test]
+    fn calibration_shows_the_reading_it_replaces() {
+        let t: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
+        let r = |key| reading(Lang::En, key, Some(t));
+        assert_eq!(r("voltage_calibration").as_deref(), Some("53229 mV"));
+        assert_eq!(r("current_calibration").as_deref(), Some("0 mA"));
+        assert_eq!(r("soc_calibration").as_deref(), Some("98 %"));
+        assert_eq!(r("soh_calibration").as_deref(), Some("100 %"));
+        let cap = reading(Lang::Uk, "cycle_capacity_calibration", Some(t)).unwrap();
+        assert!(cap.ends_with(" мА·год"), "{cap}");
+        assert_eq!(reading(Lang::En, "soc_calibration", None).as_deref(), Some("—"));
+        assert_eq!(r("restart"), None);
+        assert_eq!(r("clock"), None);
+        let mut minus = *t;
+        let f = field("pack_current").unwrap();
+        let b = jkpulse::fields::byte(f.block, f.addr);
+        minus[b..b + 4].copy_from_slice(&(-20_000i32).to_le_bytes());
+        let ma = reading(Lang::Uk, "current_calibration", Some(&minus));
+        assert_eq!(ma.as_deref(), Some("\u{2212}20000 мА"));
+    }
 }
 
 /// The number of `key` in frame `f` (of its block), if the table has it.

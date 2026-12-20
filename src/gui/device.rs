@@ -13,7 +13,7 @@ use super::settings::{
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
-use jkpulse::fields::{CLOCK_EPOCH, COMMANDS, FIELDS, Field, Value, field};
+use jkpulse::fields::{CLOCK_EPOCH, FIELDS, Field, Value, command, field};
 use jkpulse::hub::{Hub, LinkState};
 use std::time::Duration;
 
@@ -39,12 +39,32 @@ impl Reveal {
         }
     }
 
+    /// Masks the passcode of `key` (its edit opened or closed: `mask_on_edit`).
+    pub fn hide(&mut self, key: &str) {
+        self.shown.retain(|&k| k != key);
+    }
+
     /// What the window shows now: `page` of `device`, whose link is `link`.
     pub fn view(&mut self, page: Page, device: Option<usize>, link: Option<&LinkState>) {
         if self.at != Some((page, device)) || link != Some(&LinkState::Ready) {
             self.shown.clear();
         }
         self.at = Some((page, device));
+    }
+}
+
+/// Show pressed in a passcode's edit row is for what is typed: when that edit opens or closes
+/// (Cancel, Close, another edit started over it), the stored passcode is masked again, never
+/// left shown by it. `edit` is the window's edit before `act` is done.
+fn mask_on_edit(reveal: &mut Reveal, edit: &Option<Edit>, act: &Option<Act>) {
+    let secret = |e: &Edit| e.field().filter(|f| f.secret).map(|f| f.key);
+    let new = match act {
+        Some(Act::Start(new)) => Some(new),
+        Some(Act::Close) => None,
+        _ => return,
+    };
+    for key in edit.iter().chain(new).filter_map(secret) {
+        reveal.hide(key);
     }
 }
 
@@ -157,8 +177,8 @@ pub fn show(
             card(ui, p, |ui| {
                 title(ui, p, l.t("Passcodes", "Паролі"));
                 let why = l.t(
-                    "The BMS does not check them: the JK app asks for them",
-                    "BMS їх не перевіряє: їх питає застосунок JK",
+                    "The BMS does not check them: only the JK app asks for them",
+                    "BMS їх не перевіряє, бо їх питає лише застосунок JK",
                 );
                 note(ui, p, why, 12.5);
                 ui.add_space(4.0);
@@ -187,6 +207,7 @@ pub fn show(
     if let Some(k) = toggle {
         reveal.toggle(k);
     }
+    mask_on_edit(reveal, edit, &act);
     settings::apply(hub, i, edit, act);
 }
 
@@ -227,10 +248,12 @@ fn shown_value(l: Lang, f: &Field, frame: &[u8; 300], shown: bool) -> String {
 fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
     let (p, l, i) = (cx.p, cx.l, cx.i);
     let shown = cx.reveal.shown(f.key);
+    // Show only while the link is up: `Reveal` masks them all again as soon as it is not.
+    let off = (!cx.ready).then(|| l.t("The device is not connected", "Пристрій не підключено"));
     match cx.edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
         Some(e) => {
             let mut on = shown;
-            let reveal = f.secret.then_some(&mut on);
+            let reveal = f.secret.then_some((&mut on, off));
             editing(ui, p, l, e, (cx.s, cx.info, cx.name), cx.busy, reveal, &mut cx.act);
             if on != shown {
                 cx.toggle = Some(f.key);
@@ -242,11 +265,8 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
             if f.write.is_some() && change(ui, p, l, cx.lock.as_deref()) {
                 cx.act = Some(Act::Start(Edit::new(i, f, &f.read(frame))));
             }
-            if f.secret {
-                let off = l.t("The device is not connected", "Пристрій не підключено");
-                if small(ui, p, show_hide(l, shown), (!cx.ready).then_some(off)) {
-                    cx.toggle = Some(f.key);
-                }
+            if f.secret && small(ui, p, show_hide(l, shown), off) {
+                cx.toggle = Some(f.key);
             }
             value(ui, p, shown_value(l, f, frame, shown));
         }),
@@ -254,10 +274,18 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
 }
 
 /// The BMS's clock and this PC's (UTC), the drift between them (from the last telemetry, as it
-/// came: it does not grow while the link is down) and Sync: the `clock` command, now.
+/// came: it does not grow while the link is down) and Sync: the `clock` command, now (no value
+/// to type here).
 fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
     let (p, l, i) = (cx.p, cx.l, cx.i);
-    title(ui, p, l.t("Clock", "Годинник"));
+    ui.label(RichText::new(l.t("Clock", "Годинник")).size(16.0).family(bold()).color(p.text));
+    // What the UTC rows rest on (the app's clock value: unix time − 1577808000).
+    let base = l.t(
+        "The BMS counts from 2020-01-01 in UTC+8",
+        "BMS рахує час від 2020-01-01 за UTC+8",
+    );
+    note(ui, p, base, 12.5);
+    ui.add_space(4.0);
     let now = crate::unix_now();
     let drift = rtc.map(|(raw, age)| drift(raw, (now - age.as_secs_f64()).round() as i64));
     let bms = drift.map_or_else(|| "—".into(), |d| utc(now as i64 + d));
@@ -272,9 +300,12 @@ fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
     });
     ui.ctx().request_repaint_after(Duration::from_secs(1));
     ui.add_space(6.0);
-    let sync = COMMANDS.iter().find(|c| c.key == "clock").expect("in the table");
+    let sync = command("clock").expect("in the table");
     match cx.edit.as_mut().filter(|e| e.key == sync.key && e.device == i) {
-        Some(e) => service::command(ui, p, l, e, (cx.s, cx.info, cx.name), cx.busy, &mut cx.act),
+        Some(e) => {
+            let frames = (cx.s, cx.info, cx.name);
+            service::command(ui, p, l, e, frames, cx.busy, service::Input::Now, &mut cx.act)
+        }
         None => {
             let t = l.t("Sync to this PC…", "Синхронізувати з цим ПК…");
             if small(ui, p, t, cx.lock.as_deref()) {
@@ -323,6 +354,42 @@ mod tests {
         r.toggle(setup);
         r.view(Page::Device, None, None);
         assert!(!r.shown(setup), "no device");
+        r.view(Page::Device, Some(0), up);
+        r.toggle(bt);
+        r.hide(bt);
+        assert!(!r.shown(bt), "hidden: its edit opened or closed");
+        r.hide(bt);
+        assert!(!r.shown(bt), "hide is not a toggle");
+    }
+
+    /// Show pressed in a passcode's edit row is for what is typed: once that edit opens or
+    /// closes (Cancel, Close, another edit started over it), the stored passcode is masked.
+    #[test]
+    fn passcode_masked_when_its_edit_opens_or_closes() {
+        let pass = |key| {
+            let f = field(key).unwrap();
+            Edit::new(0, f, &Value::Text(String::new()))
+        };
+        let other = || Edit::new(0, field("user_data").unwrap(), &Value::Text("x".into()));
+        let shown = |key| {
+            let mut r = Reveal::default();
+            r.view(Page::Device, Some(0), Some(&LinkState::Ready));
+            r.toggle(key);
+            r
+        };
+        for act in [Act::Close, Act::Start(other())] {
+            let mut r = shown("bt_passcode");
+            mask_on_edit(&mut r, &Some(pass("bt_passcode")), &Some(act));
+            assert!(!r.shown("bt_passcode"));
+        }
+        let mut r = shown("setup_passcode");
+        mask_on_edit(&mut r, &None, &Some(Act::Start(pass("setup_passcode"))));
+        assert!(!r.shown("setup_passcode"), "its edit opens");
+        let mut r = shown("setup_passcode");
+        mask_on_edit(&mut r, &Some(other()), &Some(Act::Close));
+        mask_on_edit(&mut r, &Some(pass("setup_passcode")), &Some(Act::Write));
+        mask_on_edit(&mut r, &Some(pass("setup_passcode")), &None);
+        assert!(r.shown("setup_passcode"), "not its edit closing, or no open / close");
     }
 
     #[test]

@@ -562,6 +562,8 @@ enum Data {
     Busy,
     /// `drain_telemetry`, the link lost 42 s after it.
     Stale,
+    /// The telemetry vector with the emergency start running, 754 s left.
+    Emergency,
 }
 
 /// One screenshot of `JKPULSE_SHOTS`.
@@ -604,8 +606,8 @@ fn demo_edit(key: &str, text: &str) -> Edit {
 /// warnings ticked.
 #[cfg(debug_assertions)]
 fn demo_cmd(key: &str, text: &str, typed: &str) -> Edit {
-    let c = jkpulse::fields::COMMANDS.iter().find(|c| c.key == key);
-    let mut e = Edit::new_command(0, c.unwrap_or_else(|| panic!("no command {key}")));
+    let c = jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"));
+    let mut e = Edit::new_command(0, c);
     (e.text, e.typed_name) = (text.into(), typed.into());
     let shown = e.check(SETTINGS, INFO, typed).warnings;
     e.understand(true, &shown);
@@ -803,6 +805,13 @@ fn shot_list() -> Vec<Shot> {
         }
     }
     v.push(on("svc-right-", Page::Service, Dark, Lang::En, demo_cmd("restart", "", &name), false));
+    for lang in [Lang::Uk, Lang::En] {
+        // 0x6B may toggle: Off only while it runs, On only while it does not (the shots above).
+        v.push(shot("emergency-", Page::Service, Light, lang, Data::Emergency, Align::Min, false));
+        let calib = demo_cmd("voltage_calibration", "53300", &name);
+        let s = on("calib-", Page::Service, Light, lang, calib, false);
+        v.push(Shot { at: Align::Center, ..s });
+    }
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
         v.push(Shot { max: true, ..max });
@@ -861,6 +870,11 @@ impl App {
                 Data::Vector => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Stale => drain_telemetry(),
+                Data::Emergency => {
+                    let mut t = *TELEMETRY;
+                    poke(&mut t, "emergency_time_left", &754u16.to_le_bytes());
+                    t
+                }
             };
             if s.page == Page::Device {
                 // The vector's clock is hours old: the BMS 42 s ahead of this PC instead.
@@ -996,7 +1010,7 @@ mod tests {
     }
 
     fn command(key: &str) -> &'static jkpulse::fields::Command {
-        jkpulse::fields::COMMANDS.iter().find(|c| c.key == key).unwrap()
+        jkpulse::fields::command(key).unwrap()
     }
 
     /// A command goes through the same send gate as a write: nothing without the tick (a code
@@ -1080,6 +1094,70 @@ mod tests {
         assert!(matches!(edit.as_ref().unwrap().stage, Stage::Sent { .. }));
         apply(&mut hub, 0, &mut edit, Some(Act::Start(on())));
         assert_eq!(key(&edit), Some("balance_trigger_delta"), "a sent write");
+    }
+
+    /// Every text a frame of `app` draws, one line each (the shapes' galleys).
+    fn drawn(ctx: &egui::Context, app: &mut App) -> String {
+        fn texts(s: &egui::Shape, out: &mut String) {
+            match s {
+                egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        out.textures_delta.clear(); // no painter takes them
+        let mut all = String::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+        all
+    }
+
+    /// The Device page never draws a passcode unless its Show is on: not the stored ones (the
+    /// vector's dummies "1111" and "222222" in the Info frame), not one being typed.
+    #[test]
+    fn device_page_draws_no_passcode_unless_shown() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (key, lang) in [("bt_passcode", Lang::En), ("setup_passcode", Lang::Uk)] {
+            let mut app = App::with(lang, Page::Device, demo_hub(), Some(0));
+            for _ in 0..2 {
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains("1111") && !all.contains("222222"), "{all}");
+            }
+            app.edit = Some(demo_edit(key, "4321"));
+            for _ in 0..2 {
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains("1111") && !all.contains("222222"), "{all}");
+                assert!(!all.contains("4321"), "typed, masked: {all}");
+            }
+            app.edit = None;
+            app.reveal.toggle("bt_passcode");
+            let all = drawn(&ctx, &mut app);
+            assert!(all.lines().any(|t| t == "1111"), "Show: the row's value: {all}");
+            assert!(!all.contains("222222"), "the other stays masked");
+        }
+    }
+
+    /// The Device page's Sync sends this PC's time: it has no value to type, and a value typed
+    /// for the clock elsewhere (the Service page) is not what it sends.
+    #[test]
+    fn sync_sends_now() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        app.edit = Some(demo_cmd("clock", "1797760633", &demo_found().name));
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("Set the clock") && !all.contains("1797760633"), "{all}");
+        let e = app.edit.as_mut().unwrap();
+        assert_eq!(e.text, "", "Sync's value is now");
+        settings::write(&mut app.hub, e);
+        let sent = app.hub.devices[0].last_sent.take().expect("sent");
+        let raw = u32::from_le_bytes(sent.bytes()[6..10].try_into().unwrap()) as f64;
+        let now = crate::unix_now() - jkpulse::fields::CLOCK_EPOCH;
+        assert!((raw - now).abs() < 2.0, "{raw} for {now}");
     }
 
     /// `logic` (it also runs while the window is hidden) masks a shown passcode when the link

@@ -510,6 +510,10 @@ pub fn field(key: &str) -> Option<&'static Field> {
     FIELDS.iter().find(|f| f.key == key)
 }
 
+pub fn command(key: &str) -> Option<&'static Command> {
+    COMMANDS.iter().find(|c| c.key == key)
+}
+
 /// Whether the BMS's command map (device info 0x1490–0x14AF) lists JK02 command `code`. The map
 /// is what the app shows, not what the firmware accepts.
 pub fn listed(info: &[u8; 300], code: u8) -> bool {
@@ -934,8 +938,8 @@ pub static FIELDS: &[Field] = &[
     Field { key: "sleep_time_left", addr: 0x1308, kind: U32, unit: "s",
         label: ("Time until sleep", "Час до сну"), group: STATUS, ..TEL },
     Field { key: "rtc", addr: 0x1300, kind: U32, unit: "s",
-        label: ("Clock (seconds since 2020-01-01, local time)",
-            "Годинник (секунди від 2020-01-01, місцевий час)"), group: STATUS, ..TEL },
+        label: ("Clock (seconds since 2020-01-01 00:00 UTC+8)",
+            "Годинник (секунди від 2020-01-01 00:00 за UTC+8)"), group: STATUS, ..TEL },
     Field { key: "system_ticks", addr: 0x12F0, kind: U32, scale: 0.1, unit: "s",
         label: ("System tick counter", "Лічильник тактів системи"), group: STATUS, ..TEL },
     Field { key: "detailed_log_count", addr: 0x1304, kind: U32,

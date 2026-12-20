@@ -9,8 +9,9 @@ use jkble::frame::{AckStatus, Frame, Request};
 use jkble::link::{DeviceEvent, drive};
 use jkble::session::Event;
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
-use std::io::Write as _;
+use std::fs::{File, OpenOptions};
+use std::io::{self, ErrorKind, Write as _};
+use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +27,7 @@ const USAGE: &str = "usage:
                                       send a command (`clock` with no VALUE: now)
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
+--csv FILE      a new file: an existing one is refused, never overwritten
 --confirm KEY   needed by a Careful field and by any write with a warning
 --service NAME  the device's advertised name: needed by a Service field and by every command
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
@@ -434,12 +436,13 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
 
 fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
     let mut out = match csv {
-        Some(p) => {
-            let mut file = File::create(p).map_err(|e| format!("{p}: {e}"))?;
-            let head = format!("{}\n", csv_header());
-            file.write_all(head.as_bytes()).map_err(|e| format!("{p}: {e}"))?;
-            Some((p, file))
-        }
+        Some(p) => match open_csv(p) {
+            Ok(file) => Some((p, file)),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                return Err(format!("{p} already exists: pick another name or remove it"));
+            }
+            Err(e) => return Err(format!("{p}: {e}")),
+        },
         None => None,
     };
     let mut d = connect(name)?;
@@ -461,6 +464,14 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
             _ => {}
         }
     }
+}
+
+/// A new CSV file at `path` with its header. An existing file is refused, never overwritten: it
+/// may hold an earlier capture.
+fn open_csv(path: impl AsRef<Path>) -> io::Result<File> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(format!("{}\n", csv_header()).as_bytes())?;
+    Ok(file)
 }
 
 /// Connects to `name` again, however many attempts it takes.
@@ -618,6 +629,23 @@ mod tests {
         let v = field("pack_voltage").unwrap().show(&telemetry(), false);
         let i = cols.iter().position(|&c| c == "pack_voltage").unwrap();
         assert_eq!(format!("{} V", vals[i]), v);
+    }
+
+    #[test]
+    fn csv_file_is_never_overwritten() {
+        let dir = std::env::temp_dir().join(format!("jkble-csv-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
+        std::fs::create_dir_all(&dir).unwrap();
+        // A new path: the header, once.
+        let new = dir.join("new.csv");
+        drop(open_csv(&new).unwrap());
+        assert_eq!(std::fs::read_to_string(&new).unwrap(), format!("{}\n", csv_header()));
+        // A file that is there (an earlier capture): refused, left as it was.
+        let old = dir.join("old.csv");
+        std::fs::write(&old, "time,soc\n1766000000.000,87\n").unwrap();
+        assert_eq!(open_csv(&old).unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "time,soc\n1766000000.000,87\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

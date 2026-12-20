@@ -801,6 +801,8 @@ mod tests {
             assert!(b >= 6 && b + width(f.kind) <= 298, "{} outside the body", f.key);
             if let Kind::Bit { bit, of } = f.kind {
                 assert!(bit < of * 8, "{}", f.key);
+                let same = |o: &Field| o.block == f.block && o.addr == f.addr && o.kind == f.kind;
+                assert!(!FIELDS[..n].iter().any(same), "{} repeats a bit", f.key);
                 continue;
             }
             for o in FIELDS.iter().filter(|o| o.block == f.block && o.key != f.key) {

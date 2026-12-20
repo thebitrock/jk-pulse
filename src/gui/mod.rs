@@ -182,16 +182,16 @@ impl App {
                     }
                 }
                 if let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) {
-                    ui.add_space(14.0);
+                    ui.add_space(10.0);
                     link(ui, p, l, d);
                 }
-                ui.add_space(18.0);
+                ui.add_space(12.0);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
                     let name = RichText::new("JK Pulse").size(17.0).family(bold()).color(p.text);
                     // Tight spacing and a slot of the text's own width: the Ukrainian tabs (the
-                    // widest) fit one row at the shots' width (1296 pt); a fixed slot for
-                    // "JK Pulse" and the old spacing did not.
+                    // widest) fit one row at 1152 pt, this screen's clamp of the 1280 pt window
+                    // (the shots' width); a fixed slot for "JK Pulse" and the old spacing did not.
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let font = FontId::new(17.0, bold());
                     let w = ui.ctx().fonts_mut(|f| {
@@ -296,6 +296,22 @@ fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, state: &LinkState, age: Duration) {
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
+/// The widest the device's name gets in the top bar; a longer one ends in "…" and the hover shows
+/// it whole. The bar's room is the tabs' first: with this cap the Ukrainian row (the widest) stays
+/// on one row at 1152 pt (this screen's clamp of the 1280 pt window) whatever the name; at the
+/// weakest signal (-100 dBm) too.
+const NAME_MAX: f32 = 68.0;
+
+/// The device's name, at most `NAME_MAX` wide.
+fn name_chip(ui: &mut egui::Ui, p: Pal, name: &str) -> egui::Response {
+    let text = RichText::new(name).size(14.0).family(bold()).color(p.text);
+    ui.scope(|ui| {
+        ui.set_max_width(NAME_MAX);
+        ui.add(egui::Label::new(text).truncate())
+    })
+    .inner
+}
+
 /// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
 /// state in words on hover).
 fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
@@ -303,7 +319,7 @@ fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
         let rssi = format!("{r} {}", l.t("dBm", "дБм")).replace('-', "\u{2212}");
         ui.label(RichText::new(rssi).size(13.0).color(p.muted));
     }
-    ui.label(RichText::new(&d.found.name).size(14.0).family(bold()).color(p.text));
+    name_chip(ui, p, &d.found.name);
     let (dot, words) = match d.state {
         LinkState::Ready => (p.green, l.t("Connected", "Підключено")),
         LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключення")),
@@ -395,17 +411,21 @@ const SETTINGS: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings
 #[cfg(debug_assertions)]
 const TELEMETRY: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
 
-/// One Ready device whose frames are the test vectors, no thread: what `JKPULSE_SHOTS` shows.
+/// The demo device as the scan saw it: the test vectors' dummy name.
 #[cfg(debug_assertions)]
-fn demo_hub() -> Hub {
-    use jkpulse::bt::Found;
+fn demo_found() -> jkpulse::bt::Found {
     use jkpulse::fields::{Value, field};
     let name = match field("bt_name").map(|f| f.read(INFO)) {
         Some(Value::Text(t)) => t,
         _ => "JK-TEST".into(),
     };
-    let found = Found { name, id: "demo".into(), rssi: Some(-85), random: false };
-    Hub::demo(found, (*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into())
+    jkpulse::bt::Found { name, id: "demo".into(), rssi: Some(-85), random: false }
+}
+
+/// One Ready device whose frames are the test vectors, no thread: what `JKPULSE_SHOTS` shows.
+#[cfg(debug_assertions)]
+fn demo_hub() -> Hub {
+    Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into())
 }
 
 /// `key`'s bytes of a frame replaced by `le`.
@@ -478,6 +498,8 @@ struct Shot {
     edit: Option<Edit>,
     /// Drawn as maximized (the restore button, no border).
     max: bool,
+    /// The device chip's widest case: a 16-character dummy name at -100 dBm.
+    long_name: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -544,7 +566,8 @@ fn shot_list() -> Vec<Shot> {
         let l = if lang == Lang::Uk { "uk" } else { "en" };
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
-        Shot { name, page, theme, lang, device: true, data, at, small, edit: None, max: false }
+        let (device, edit, max, long_name) = (true, None, false, false);
+        Shot { name, page, theme, lang, device, data, at, small, edit, max, long_name }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
@@ -557,6 +580,9 @@ fn shot_list() -> Vec<Shot> {
     let empty = shot("empty-", Page::Overview, Light, Lang::Uk, Vector, Align::Min, false);
     v.push(Shot { device: false, ..empty });
     let readouts = [Page::Overview, Page::Cells, Page::Status];
+    // The widest chip, in the widest bar (Ukrainian): the tabs must stay on one row.
+    let long = shot("long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
+    v.push(Shot { long_name: true, ..long });
     for theme in [Light, Dark] {
         for lang in [Lang::Uk, Lang::En] {
             for page in readouts {
@@ -641,6 +667,10 @@ impl App {
             // opening the page reads nothing (the demo hub would only record it).
             (d.settings_at, d.write) = (Some(Instant::now()), None);
             d.state = LinkState::Ready;
+            d.found = demo_found();
+            if s.long_name {
+                (d.found.name, d.found.rssi) = ("JK-TEST-LONGNAME".into(), Some(-100));
+            }
             if s.data == Data::Stale {
                 d.telemetry_at = Instant::now().checked_sub(Duration::from_secs(42));
                 let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
@@ -1043,5 +1073,28 @@ mod tests {
         for c in [Cmd::Minimized(true), Cmd::Maximized(true), Cmd::Close] {
             assert_eq!(cmds.contains(&c), own, "{c:?}");
         }
+    }
+
+    /// The device's name in the top bar is at most `NAME_MAX` wide however long it is, and a
+    /// short one is drawn whole (so the Ukrainian tabs keep their one row).
+    #[test]
+    fn device_name_is_capped_in_the_bar() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let p = theme::pal(&ctx);
+        let width = |name: &str| {
+            let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 100.0));
+            let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+            let mut w = 0.0;
+            let right = Layout::right_to_left(Align::Center);
+            let mut out = ctx.run_ui(input, |ui| {
+                ui.with_layout(right, |ui| w = name_chip(ui, p, name).rect.width());
+            });
+            out.textures_delta.clear(); // no painter takes them
+            w
+        };
+        let (short, long) = (width("JK"), width("JK-TEST-LONGNAME-AND-MORE"));
+        assert!(short < NAME_MAX - 20.0, "{short}");
+        assert!(long <= NAME_MAX && long > NAME_MAX - 20.0, "{long}");
     }
 }

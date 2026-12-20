@@ -1,7 +1,10 @@
 //! The ATT PDUs the Linux link needs, as pure functions: requests are built, responses parsed,
 //! and the FFE1 characteristics picked. Handles are little-endian on the wire. A parser returns
 //! the entries that parsed cleanly and never panics: an error response, a short or a malformed
-//! PDU gives an empty list or drops the truncated last entry.
+//! PDU gives an empty list or drops the truncated last entry. `discover` runs the whole lookup
+//! over any request / answer function; on Linux `AttLink` runs it over its own socket.
+
+use std::io;
 
 /// A characteristic declaration (attribute type 0x2803).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,7 +31,11 @@ pub struct Handles {
 const PROP_WRITE_CMD: u8 = 0x04;
 const PROP_WRITE: u8 = 0x08;
 const PROP_NOTIFY: u8 = 0x10;
+const UUID_FFE0: u16 = 0xFFE0;
 const UUID_FFE1: u16 = 0xFFE1;
+const UUID_CCCD: u16 = 0x2902;
+/// The Error Response code that ends a discovery normally.
+const ATTR_NOT_FOUND: u8 = 0x0A;
 
 fn le16(b: &[u8]) -> u16 {
     u16::from_le_bytes([b[0], b[1]])
@@ -115,9 +122,244 @@ pub fn notification(pdu: &[u8], notify: u16) -> Option<&[u8]> {
     }
 }
 
+/// Finds FFE0, its FFE1 and the CCCD. `ask` sends one request PDU and returns its answer: the
+/// response or an Error Response to it.
+pub fn discover(mut ask: impl FnMut(&[u8]) -> io::Result<Vec<u8>>) -> io::Result<Handles> {
+    let missing = |what| io::Error::new(io::ErrorKind::NotFound, format!("discovery: {what}"));
+    let services = walk(&mut ask, "services", (1, 0xFFFF), |s, _| group_type_req(s), |r| {
+        parse_group_type(r).into_iter().map(|e| (e.1, e)).collect()
+    })?;
+    let (first, last, _) = services
+        .into_iter()
+        .find(|e| e.2 == Some(UUID_FFE0))
+        .ok_or_else(|| missing("no service FFE0"))?;
+    let chars = walk(&mut ask, "characteristics", (first, last), by_type_req, |r| {
+        parse_by_type(r).into_iter().map(|c| (c.decl, c)).collect()
+    })?;
+    let Some((write, write_cmd, notify)) = pick_ffe1(&chars) else {
+        let ffe1 = || chars.iter().filter(|c| c.uuid16 == Some(UUID_FFE1));
+        return Err(missing(if ffe1().next().is_none() {
+            "service FFE0 has no characteristic FFE1"
+        } else if ffe1().all(|c| c.props & (PROP_WRITE_CMD | PROP_WRITE) == 0) {
+            "FFE1 has no write property"
+        } else {
+            "FFE1 has no notify property"
+        }));
+    };
+    // The CCCD sits after the notify value, before the next declaration (or the service's end).
+    let end = chars.iter().map(|c| c.decl).filter(|&d| d > notify).min().map_or(last, |d| d - 1);
+    let cccd = if notify < end {
+        let descs = walk(&mut ask, "descriptors", (notify + 1, end), find_info_req, |r| {
+            parse_find_info(r).into_iter().map(|e| (e.0, e)).collect()
+        })?;
+        descs.into_iter().find(|e| e.1 == UUID_CCCD).map(|e| e.0)
+    } else {
+        None
+    };
+    let cccd = cccd.ok_or_else(|| missing("FFE1 has no CCCD (0x2902)"))?;
+    Ok(Handles { write, write_cmd, notify, cccd })
+}
+
+/// Asks for `start..=end` again and again from past the last handle answered, until Attribute
+/// Not Found, the end of the range, or a handle that does not advance. `parse` gives each entry
+/// with the handle it ends at. Another Error Response, or a response with no entry, is an error.
+fn walk<T>(
+    ask: &mut impl FnMut(&[u8]) -> io::Result<Vec<u8>>,
+    what: &str,
+    (mut start, end): (u16, u16),
+    req: impl Fn(u16, u16) -> Vec<u8>,
+    parse: impl Fn(&[u8]) -> Vec<(u16, T)>,
+) -> io::Result<Vec<T>> {
+    let mut all = Vec::new();
+    while start <= end {
+        let pdu = req(start, end);
+        let rsp = ask(&pdu)?;
+        match rsp[..] {
+            [0x01, op, _, _, ATTR_NOT_FOUND] if op == pdu[0] => break,
+            [0x01, op, _, _, code] if op == pdu[0] => {
+                return Err(io::Error::other(format!("discovery: {what}: ATT error 0x{code:02X}")));
+            }
+            _ => {}
+        }
+        let got = parse(&rsp);
+        let Some(&(last, _)) = got.last() else {
+            return Err(io::Error::other(format!("discovery: {what}: malformed response")));
+        };
+        all.extend(got.into_iter().map(|e| e.1));
+        match last.checked_add(1) {
+            Some(next) if next > start => start = next,
+            _ => break,
+        }
+    }
+    Ok(all)
+}
+
+#[cfg(target_os = "linux")]
+pub use socket::AttLink;
+
+/// The Linux link: an ATT client on an L2CAP socket of its own, beside `bluetoothd` (spec 5).
+#[cfg(target_os = "linux")]
+mod socket {
+    use super::{Handles, discover, notification, write_pdu};
+    use crate::link::Link;
+    use std::io;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::time::{Duration, Instant};
+
+    /// Not in `libc`.
+    const BTPROTO_L2CAP: libc::c_int = 0;
+    /// The ATT channel of an LE link.
+    const ATT_CID: u16 = 4;
+    const BDADDR_LE_PUBLIC: u8 = 1;
+    const BDADDR_LE_RANDOM: u8 = 2;
+    const MTU: u16 = 517;
+    /// How long a request of the connect sequence waits for its answer.
+    const ANSWER: Duration = Duration::from_secs(5);
+    /// Larger than any ATT PDU: a SEQPACKET read cuts what does not fit.
+    const BUF: usize = 1024;
+
+    /// The kernel's `struct sockaddr_l2` (not in `libc`).
+    #[repr(C)]
+    struct SockaddrL2 {
+        family: libc::sa_family_t,
+        psm: u16,
+        /// The address with its bytes reversed (least significant first).
+        bdaddr: [u8; 6],
+        cid: u16,
+        bdaddr_type: u8,
+    }
+
+    fn sockaddr(bdaddr: [u8; 6], bdaddr_type: u8) -> SockaddrL2 {
+        let family = libc::AF_BLUETOOTH as libc::sa_family_t;
+        SockaddrL2 { family, psm: 0, bdaddr, cid: ATT_CID.to_le(), bdaddr_type }
+    }
+
+    fn check(r: libc::c_int) -> io::Result<()> {
+        if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    /// A connected BMS. The socket closes when this is dropped.
+    pub struct AttLink {
+        fd: OwnedFd,
+        h: Handles,
+    }
+
+    impl AttLink {
+        /// Connects to `addr`, given in the order it is written (`AA:BB:CC:DD:EE:FF` is
+        /// `[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]`), a random address if `random`. Then: MTU 517,
+        /// discovery, notifications on. The BMS's own requests are read and dropped, never
+        /// answered. Each answer is waited for 5 s; the connect itself waits as long as the
+        /// kernel does.
+        pub fn connect(addr: [u8; 6], random: bool) -> io::Result<AttLink> {
+            let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+            // SAFETY: socket(2) with plain integer arguments; the result is checked below.
+            let raw = unsafe { libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_L2CAP) };
+            if raw < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: `raw` is a fresh descriptor nothing else owns; it is closed on every path.
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            let mut rev = addr;
+            rev.reverse();
+            let any = sockaddr([0; 6], BDADDR_LE_PUBLIC);
+            let peer = sockaddr(rev, if random { BDADDR_LE_RANDOM } else { BDADDR_LE_PUBLIC });
+            let len = size_of::<SockaddrL2>() as libc::socklen_t;
+            // SAFETY: `any` is a sockaddr_l2 of `len` bytes that outlives the call.
+            check(unsafe { libc::bind(fd.as_raw_fd(), (&raw const any).cast(), len) })?;
+            // SAFETY: as above, for `peer`.
+            check(unsafe { libc::connect(fd.as_raw_fd(), (&raw const peer).cast(), len) })?;
+            let none = Handles { write: 0, write_cmd: true, notify: 0, cccd: 0 };
+            let mut link = AttLink { fd, h: none };
+            // Any answer will do: an Error Response leaves the MTU at 23, where a request fits.
+            let m = MTU.to_le_bytes();
+            link.ask(&[0x02, m[0], m[1]])?;
+            link.h = discover(|pdu| link.ask(pdu))?;
+            let c = link.h.cccd.to_le_bytes();
+            let rsp = link.ask(&[0x12, c[0], c[1], 0x01, 0x00])?;
+            if rsp != [0x13] {
+                let e = format!("enabling notifications: answer {rsp:02X?}");
+                return Err(io::Error::other(e));
+            }
+            Ok(link)
+        }
+
+        /// Sends a request and waits for its answer: the response (opcode + 1) or an Error
+        /// Response to it. Anything else that comes meanwhile is dropped.
+        fn ask(&mut self, pdu: &[u8]) -> io::Result<Vec<u8>> {
+            self.write(pdu)?;
+            let until = Instant::now() + ANSWER;
+            while let Some(rsp) = self.read(until)? {
+                let answer = matches!(rsp[..], [op, ..] if op == pdu[0] + 1)
+                    || matches!(rsp[..], [0x01, op, ..] if op == pdu[0]);
+                if answer {
+                    return Ok(rsp);
+                }
+            }
+            let e = format!("no answer to ATT request 0x{:02X} in {} s", pdu[0], ANSWER.as_secs());
+            Err(io::Error::new(io::ErrorKind::TimedOut, e))
+        }
+
+        fn write(&mut self, pdu: &[u8]) -> io::Result<()> {
+            let (fd, flags) = (self.fd.as_raw_fd(), libc::MSG_NOSIGNAL); // dead link: no SIGPIPE
+            // SAFETY: `pdu` is readable for its whole length during the call.
+            let n = unsafe { libc::send(fd, pdu.as_ptr().cast(), pdu.len(), flags) };
+            if n < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+        }
+
+        /// One PDU, or `None` once `until` has passed. A closed or failed socket is an error.
+        fn read(&mut self, until: Instant) -> io::Result<Option<Vec<u8>>> {
+            let fd = self.fd.as_raw_fd();
+            loop {
+                let left = until.saturating_duration_since(Instant::now()).as_millis();
+                let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+                // SAFETY: one valid pollfd for the duration of the call.
+                let n = unsafe { libc::poll(&mut p, 1, left.min(i32::MAX as u128) as i32) };
+                if n == 0 {
+                    return Ok(None);
+                }
+                if n > 0 {
+                    let mut buf = vec![0u8; BUF];
+                    // SAFETY: `buf` is writable for its whole length during the call.
+                    let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+                    if n > 0 {
+                        buf.truncate(n as usize);
+                        return Ok(Some(buf));
+                    }
+                    if n == 0 {
+                        let e = io::Error::new(io::ErrorKind::ConnectionAborted, "link closed");
+                        return Err(e);
+                    }
+                }
+                let e = io::Error::last_os_error();
+                if e.kind() != io::ErrorKind::Interrupted {
+                    return Err(e);
+                }
+            }
+        }
+    }
+
+    impl Link for AttLink {
+        fn send(&mut self, req: &[u8]) -> io::Result<()> {
+            self.write(&write_pdu(&self.h, req))
+        }
+
+        fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            let until = Instant::now() + wait;
+            while let Some(pdu) = self.read(until)? {
+                if let Some(v) = notification(&pdu, self.h.notify) {
+                    return Ok(Some(v.to_vec()));
+                }
+                // Anything else (the BMS's own requests among it) is dropped, never answered.
+            }
+            Ok(None)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::VecDeque;
 
     /// Space-separated hex bytes.
     fn hex(s: &str) -> Vec<u8> {
@@ -269,5 +511,100 @@ mod tests {
         assert_eq!(notification(&hex("1B 0A"), 10), None);
         // Empty value is still a notification.
         assert_eq!(notification(&hex("1B 0A 00"), 10), Some(&[][..]));
+    }
+
+    /// A server that answers the expected requests in turn and fails the test on any other.
+    fn server(script: &[(&str, &str)]) -> impl FnMut(&[u8]) -> io::Result<Vec<u8>> {
+        let mut script: VecDeque<_> = script.iter().map(|(q, a)| (hex(q), hex(a))).collect();
+        move |req| {
+            let (q, a) = script.pop_front().unwrap_or_else(|| panic!("extra request {req:02X?}"));
+            assert_eq!(req, q);
+            Ok(a)
+        }
+    }
+
+    const BENCH: Handles = Handles { write: 10, write_cmd: true, notify: 10, cccd: 11 };
+
+    #[test]
+    fn discover_the_bench_module() {
+        let h = discover(server(&[
+            ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18  08 00 11 00 E0 FF"),
+            ("10 12 00 FF FF 00 28", "11 06  12 00 1A 00 59 FE"),
+            // Attribute Not Found: the normal end of the list.
+            ("10 1B 00 FF FF 00 28", "01 10 1B 00 0A"),
+            ("08 08 00 11 00 03 28", "09 07  09 00 14 0A 00 E1 FF  0C 00 18 0D 00 E2 FF"),
+            ("08 0D 00 11 00 03 28", "09 07  0F 00 08 10 00 E3 FF"),
+            ("08 10 00 11 00 03 28", "01 08 10 00 0A"),
+            // From after the notify value to before the next declaration (FFE2's, 0x0C).
+            ("04 0B 00 0B 00", "05 01  0B 00 02 29"),
+        ]));
+        assert_eq!(h.unwrap(), BENCH);
+    }
+
+    #[test]
+    fn discovery_fails_on_another_att_error() {
+        // Insufficient authentication is no end of the list.
+        let e = discover(server(&[("10 01 00 FF FF 00 28", "01 10 01 00 05")])).unwrap_err();
+        assert!(e.to_string().contains("ATT error 0x05"), "{e}");
+        // The right opcode with nothing in it neither.
+        let e = discover(server(&[("10 01 00 FF FF 00 28", "11 06")])).unwrap_err();
+        assert!(e.to_string().contains("malformed"), "{e}");
+    }
+
+    #[test]
+    fn discovery_loops_end_when_the_handle_does_not_advance() {
+        let h = discover(server(&[
+            ("10 01 00 FF FF 00 28", "11 06  08 00 11 00 E0 FF"),
+            ("10 12 00 FF FF 00 28", "11 06  08 00 11 00 E0 FF"), // the same again
+            ("08 08 00 11 00 03 28", "09 07  09 00 14 0A 00 E1 FF"),
+            ("08 0A 00 11 00 03 28", "09 07  09 00 14 0A 00 E1 FF"), // the same again
+            ("04 0B 00 11 00", "05 01  0B 00 02 29"),
+            ("04 0C 00 11 00", "05 01  0B 00 02 29"), // the same again
+        ]));
+        assert_eq!(h.unwrap(), BENCH);
+    }
+
+    #[test]
+    fn discovery_stops_at_handle_0xffff() {
+        let h = discover(server(&[
+            ("10 01 00 FF FF 00 28", "11 06  01 00 FF FF E0 FF"),
+            ("08 01 00 FF FF 03 28", "09 07  02 00 14 03 00 E1 FF"),
+            ("08 03 00 FF FF 03 28", "01 08 03 00 0A"),
+            ("04 04 00 FF FF", "05 01  04 00 02 29  FF FF 00 29"),
+        ]));
+        assert_eq!(h.unwrap(), Handles { write: 3, write_cmd: true, notify: 3, cccd: 4 });
+    }
+
+    #[test]
+    fn discovery_says_what_is_missing() {
+        let with_chars = |rsp| {
+            vec![
+                ("10 01 00 FF FF 00 28", "11 06  08 00 11 00 E0 FF"),
+                ("10 12 00 FF FF 00 28", "01 10 12 00 0A"),
+                ("08 08 00 11 00 03 28", rsp),
+                ("08 0A 00 11 00 03 28", "01 08 0A 00 0A"),
+            ]
+        };
+        let mut no_cccd = with_chars("09 07  09 00 14 0A 00 E1 FF");
+        // A user description (0x2901) and no 0x2902.
+        no_cccd.push(("04 0B 00 11 00", "05 01  0B 00 01 29"));
+        no_cccd.push(("04 0C 00 11 00", "01 04 0C 00 0A"));
+        let cases = [
+            (
+                vec![
+                    ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18"),
+                    ("10 08 00 FF FF 00 28", "01 10 08 00 0A"),
+                ],
+                "no service FFE0",
+            ),
+            (with_chars("09 07  09 00 14 0A 00 E2 FF"), "no characteristic FFE1"),
+            (with_chars("09 07  09 00 10 0A 00 E1 FF"), "FFE1 has no write property"),
+            (with_chars("09 07  09 00 04 0A 00 E1 FF"), "FFE1 has no notify property"),
+            (no_cccd, "FFE1 has no CCCD"),
+        ];
+        for (script, what) in cases {
+            let e = discover(server(&script)).unwrap_err();
+            assert!(e.to_string().contains(what), "{what}: {e}");
+        }
     }
 }

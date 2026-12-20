@@ -30,8 +30,9 @@ jkble cmd NAME KEY [VALUE] --service NAME
 - `--csv FILE` must be a new file: an existing one is refused, never overwritten.
 - Passcodes stay masked except in `info --show-passcodes`.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
-  kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A write is never sent
-  before the link is up, so a retry cannot repeat one.
+  kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
+  device or several ends any of them at once. A write is never sent before the link is up, so a
+  retry cannot repeat one.
 - The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
   back is the one written.
 

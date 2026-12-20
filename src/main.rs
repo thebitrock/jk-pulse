@@ -34,7 +34,8 @@ VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --service NAME  the device's advertised name: needed by a Service field and by every command
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
-the first seconds of a link); watch keeps trying until Ctrl-C.
+the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
+several ends any of them at once.
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
 written. Passcodes stay masked except in `info --show-passcodes`.";
 
@@ -54,6 +55,8 @@ const RETRY: Duration = Duration::from_secs(2);
 /// How many times a command tries to bring a link up: on a weak signal the first seconds of a
 /// link (420 ms supervision timeout in the kernel) often die.
 const ATTEMPTS: usize = 4;
+/// `with_retries`' `n` for "until Ctrl-C".
+const FOREVER: usize = usize::MAX;
 const UNKNOWN: &str = "the write may or may not have been applied: read it back";
 /// What `Field::show` prints for a passcode.
 const MASK: &str = "••••••";
@@ -205,6 +208,7 @@ struct Dev {
 
 /// Calls `f` with the attempt number (from 1) until it succeeds or `n` attempts have failed,
 /// `pause` apart. Each failure but the last is reported on stderr; the last is returned.
+/// `n` = `FOREVER` never gives up.
 fn with_retries<T>(
     n: usize,
     pause: Duration,
@@ -214,7 +218,8 @@ fn with_retries<T>(
         match f(attempt) {
             Ok(v) => return Ok(v),
             Err(e) => {
-                eprintln!("connect failed: {e}; trying again ({}/{n})", attempt + 1);
+                let of = if n == FOREVER { String::new() } else { format!("/{n}") };
+                eprintln!("connect failed: {e}; trying again ({}{of})", attempt + 1);
                 std::thread::sleep(pause);
             }
         }
@@ -244,13 +249,25 @@ fn connect(name: &str) -> Result<Dev, String> {
     start(&find(name)?)
 }
 
+/// `find` once, then `attempt` on what it found, up to `n` times (`with_retries`). Only the
+/// attempts are repeated: a `find` error (a NAME that matches no device or several) ends the
+/// command at once, with the list of what was seen.
+fn connect_with<F, T>(
+    find: impl FnOnce() -> Result<F, String>,
+    n: usize,
+    pause: Duration,
+    mut attempt: impl FnMut(&F) -> Result<T, String>,
+) -> Result<T, String> {
+    let found = find()?;
+    with_retries(n, pause, |_| attempt(&found))
+}
+
 /// The scan once, then up to `ATTEMPTS` times the link and the wait for the handshake and a
 /// frame of each block in `need`. Nothing is sent to the BMS before this returns, so an attempt
 /// repeated can never repeat a write.
 fn connect_ready(name: &str, need: &[Block]) -> Result<Dev, String> {
-    let f = find(name)?;
-    with_retries(ATTEMPTS, RETRY, |_| {
-        let mut d = start(&f)?;
+    connect_with(|| find(name), ATTEMPTS, RETRY, |f| {
+        let mut d = start(f)?;
         d.wait_ready(need)?;
         Ok(d)
     })
@@ -501,8 +518,9 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
         },
         None => None,
     };
-    // A failed first connect is a drop like any other: keep trying.
-    let mut d = reconnect(name);
+    // A failed first link is a drop like any other: keep trying. A NAME that matches none or
+    // several ends the command at once (once it has worked, a drop that finds none is retried).
+    let mut d = connect_with(|| find(name), FOREVER, RETRY, start)?;
     let t0 = Instant::now();
     loop {
         match d.next(Duration::from_secs(60)) {
@@ -628,6 +646,56 @@ mod tests {
         });
         assert_eq!(r, Err("fail 4".to_string()));
         assert_eq!(calls, 4);
+    }
+
+    #[test]
+    fn a_wrong_name_is_never_retried() {
+        let seen = [dev("JK-01", "id-1"), dev("JK-01", "id-2"), dev("JK-02", "id-3")];
+        for n in [ATTEMPTS, FOREVER] {
+            for name in ["JK-01", "JK-09"] {
+                let (mut finds, mut tries) = (0, 0);
+                let find = || {
+                    finds += 1;
+                    pick(&seen, name).cloned()
+                };
+                let r = connect_with(find, n, Duration::ZERO, |_| {
+                    tries += 1;
+                    Ok(())
+                });
+                // Ended at once, with the devices seen listed; nothing was opened.
+                let e = r.unwrap_err();
+                assert!(["id-1", "id-2", "id-3"].iter().all(|id| e.contains(id)), "{e}");
+                assert_eq!((finds, tries), (1, 0), "{name} with {n} attempts");
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_link_is_retried() {
+        for n in [ATTEMPTS, FOREVER] {
+            let (mut finds, mut tries) = (0, 0);
+            let r = connect_with(
+                || {
+                    finds += 1;
+                    Ok("JK-01")
+                },
+                n,
+                Duration::ZERO,
+                |d| {
+                    tries += 1;
+                    if tries < 3 { Err("timed out".to_string()) } else { Ok(*d) }
+                },
+            );
+            assert_eq!(r, Ok("JK-01"));
+            assert_eq!((finds, tries), (1, 3), "scanned once, linked on the third try");
+        }
+        // Given up after `n` link failures: the last one is the error.
+        let mut tries = 0;
+        let r: Result<(), String> = connect_with(|| Ok(()), 4, Duration::ZERO, |_| {
+            tries += 1;
+            Err(format!("timed out {tries}"))
+        });
+        assert_eq!(r, Err("timed out 4".to_string()));
     }
 
     #[test]

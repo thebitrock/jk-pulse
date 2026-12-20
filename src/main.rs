@@ -19,7 +19,8 @@ const USAGE: &str = "usage:
   jkble scan                          the JK-BMS devices in range: name, RSSI, id
   jkble keys                          every field key and command
   jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
-  jkble watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
+  jkble watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
+                                      Ctrl-C
   jkble get NAME KEY...               the fields named
   jkble set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       write one setting, then read it back
@@ -32,6 +33,8 @@ VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --confirm KEY   needed by a Careful field and by any write with a warning
 --service NAME  the device's advertised name: needed by a Service field and by every command
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
+info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
+the first seconds of a link); watch keeps trying until Ctrl-C.
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
 written. Passcodes stay masked except in `info --show-passcodes`.";
 
@@ -46,8 +49,11 @@ const READY_WAIT: Duration = Duration::from_secs(30);
 const ANSWER_WAIT: Duration = Duration::from_secs(10);
 /// The longest wait for the frame read back after a write (0x96 may go twice, 3 s each).
 const READBACK_WAIT: Duration = Duration::from_secs(10);
-/// The pause between two reconnect attempts of `watch`.
+/// The pause between two connect attempts.
 const RETRY: Duration = Duration::from_secs(2);
+/// How many times a command tries to bring a link up: on a weak signal the first seconds of a
+/// link (420 ms supervision timeout in the kernel) often die.
+const ATTEMPTS: usize = 4;
 const UNKNOWN: &str = "the write may or may not have been applied: read it back";
 /// What `Field::show` prints for a passcode.
 const MASK: &str = "••••••";
@@ -197,17 +203,57 @@ struct Dev {
     ready: bool,
 }
 
-/// Scans, picks the device `name` names, connects and starts its driver.
-fn connect(name: &str) -> Result<Dev, String> {
+/// Calls `f` with the attempt number (from 1) until it succeeds or `n` attempts have failed,
+/// `pause` apart. Each failure but the last is reported on stderr; the last is returned.
+fn with_retries<T>(
+    n: usize,
+    pause: Duration,
+    mut f: impl FnMut(usize) -> Result<T, String>,
+) -> Result<T, String> {
+    for attempt in 1..n {
+        match f(attempt) {
+            Ok(v) => return Ok(v),
+            Err(e) => {
+                eprintln!("connect failed: {e}; trying again ({}/{n})", attempt + 1);
+                std::thread::sleep(pause);
+            }
+        }
+    }
+    f(n.max(1))
+}
+
+/// Scans until the device `name` names is heard, and picks it.
+fn find(name: &str) -> Result<Found, String> {
     let found = bt::scan_until(FIND_SECS, |f| wanted(f, name));
     let found = found.map_err(|e| format!("scan failed: {e}"))?;
-    let f = pick(&found, name)?.clone();
+    Ok(pick(&found, name)?.clone())
+}
+
+/// Opens the link to `f` and starts its driver.
+fn start(f: &Found) -> Result<Dev, String> {
     eprintln!("connecting to {} ({})", f.name, f.id);
-    let link = bt::open(&f).map_err(|e| format!("cannot connect to {}: {e}", f.id))?;
+    let link = bt::open(f).map_err(|e| format!("cannot connect to {}: {e}", f.id))?;
     let (tx, requests) = channel();
     let (events, rx) = channel();
     std::thread::spawn(move || drive(link, requests, events));
-    Ok(Dev { found: f, tx, rx, frames: Default::default(), ready: false })
+    Ok(Dev { found: f.clone(), tx, rx, frames: Default::default(), ready: false })
+}
+
+/// One attempt: the scan, the device `name` names, the link. `watch` repeats it until it works.
+fn connect(name: &str) -> Result<Dev, String> {
+    start(&find(name)?)
+}
+
+/// The scan once, then up to `ATTEMPTS` times the link and the wait for the handshake and a
+/// frame of each block in `need`. Nothing is sent to the BMS before this returns, so an attempt
+/// repeated can never repeat a write.
+fn connect_ready(name: &str, need: &[Block]) -> Result<Dev, String> {
+    let f = find(name)?;
+    with_retries(ATTEMPTS, RETRY, |_| {
+        let mut d = start(&f)?;
+        d.wait_ready(need)?;
+        Ok(d)
+    })
 }
 
 impl Dev {
@@ -362,8 +408,7 @@ fn shown(f: &Field, v: &Value) -> String {
 }
 
 fn info(name: &str, reveal: bool) -> Result<(), String> {
-    let mut d = connect(name)?;
-    d.wait_ready(&[Block::Settings, Block::Info])?;
+    let d = connect_ready(name, &[Block::Settings, Block::Info])?;
     for f in FIELDS.iter().filter(|f| f.block != Block::Telemetry) {
         println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), reveal));
     }
@@ -372,9 +417,8 @@ fn info(name: &str, reveal: bool) -> Result<(), String> {
 
 fn get(name: &str, keys: &[&str]) -> Result<(), String> {
     let fs = keys.iter().map(|k| known(k)).collect::<Result<Vec<_>, _>>()?;
-    let mut d = connect(name)?;
     let need: Vec<Block> = fs.iter().map(|f| f.block).collect();
-    d.wait_ready(&need)?;
+    let d = connect_ready(name, &need)?;
     for f in fs {
         println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), false));
     }
@@ -392,8 +436,7 @@ fn set(
     let w = f.write.as_ref().ok_or_else(|| format!("{key} is read only"))?;
     let v = f.parse(value)?;
     let req = f.request(&v)?;
-    let mut d = connect(name)?;
-    d.wait_ready(&[Block::Settings, Block::Info, f.block])?;
+    let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block])?;
     let settings = *d.frame(Block::Settings).expect("waited for");
     let info = *d.frame(Block::Info).expect("waited for");
     let was = f.show(d.frame(f.block).expect("waited for"), false);
@@ -434,8 +477,7 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
         _ => command_request(c, v.as_ref()),
     };
     request()?;
-    let mut d = connect(name)?;
-    d.wait_ready(&[Block::Info])?;
+    let mut d = connect_ready(name, &[Block::Info])?;
     println!("{key}: {}", c.label.0);
     if !fields::listed(d.frame(Block::Info).expect("waited for"), c.code) {
         let code = c.code;
@@ -459,7 +501,8 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
         },
         None => None,
     };
-    let mut d = connect(name)?;
+    // A failed first connect is a drop like any other: keep trying.
+    let mut d = reconnect(name);
     let t0 = Instant::now();
     loop {
         match d.next(Duration::from_secs(60)) {
@@ -488,13 +531,13 @@ fn open_csv(path: impl AsRef<Path>) -> io::Result<File> {
     Ok(file)
 }
 
-/// Connects to `name` again, however many attempts it takes.
+/// Connects to `name`, however many attempts it takes (Ctrl-C ends it).
 fn reconnect(name: &str) -> Dev {
     loop {
         match connect(name) {
             Ok(d) => return d,
             Err(e) => {
-                eprintln!("{e}; trying again");
+                eprintln!("connect failed: {e}; trying again");
                 std::thread::sleep(RETRY);
             }
         }
@@ -563,6 +606,28 @@ mod tests {
 
     fn dev(name: &str, id: &str) -> Found {
         Found { name: name.into(), id: id.into(), rssi: Some(-70), random: false }
+    }
+
+    #[test]
+    fn retries_until_it_works() {
+        let mut calls = vec![];
+        let r = with_retries(4, Duration::ZERO, |n| {
+            calls.push(n);
+            if n < 3 { Err(format!("fail {n}")) } else { Ok("up") }
+        });
+        assert_eq!(r, Ok("up"));
+        assert_eq!(calls, [1, 2, 3], "stops at the first success");
+    }
+
+    #[test]
+    fn retries_give_up_with_the_last_error() {
+        let mut calls = 0;
+        let r: Result<(), String> = with_retries(4, Duration::ZERO, |n| {
+            calls += 1;
+            Err(format!("fail {n}"))
+        });
+        assert_eq!(r, Err("fail 4".to_string()));
+        assert_eq!(calls, 4);
     }
 
     #[test]

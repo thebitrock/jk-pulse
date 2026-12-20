@@ -13,7 +13,8 @@ Windows and macOS. A command line now, a window later.
 jkble scan                          the JK-BMS devices in range: name, RSSI, id
 jkble keys                          every field key and command
 jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
-jkble watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
+jkble watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
+                                    Ctrl-C
 jkble get NAME KEY...               the fields named
 jkble set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                     write one setting, then read it back
@@ -28,6 +29,9 @@ jkble cmd NAME KEY [VALUE] --service NAME
 - `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
 - `--csv FILE` must be a new file: an existing one is refused, never overwritten.
 - Passcodes stay masked except in `info --show-passcodes`.
+- `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
+  kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A write is never sent
+  before the link is up, so a retry cannot repeat one.
 - The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
   back is the one written.
 

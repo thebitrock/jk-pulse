@@ -167,6 +167,15 @@ impl App {
         }
     }
 
+    /// `JKPULSE_SHOTS` runs: the pages' clicks start nothing (no search, no dialog), the
+    /// search's state is the shot's.
+    fn shooting(&self) -> bool {
+        #[cfg(debug_assertions)]
+        return self.shots.is_some();
+        #[cfg(not(debug_assertions))]
+        false
+    }
+
     /// The window is maximized (a shot can draw it so).
     fn maximized(&self, ctx: &egui::Context) -> bool {
         #[cfg(debug_assertions)]
@@ -320,7 +329,7 @@ impl App {
         if self.page == Page::Devices {
             let wait = switch_wait(&self.edit, l);
             let act = devices::show(ui, p, l, &self.hub, &self.search, self.cur, wait);
-            return self.on_devices(ui.ctx(), act);
+            return self.on_devices(ui.ctx(), act.filter(|_| !self.shooting()));
         }
         let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) else {
             let none = l.t(
@@ -335,7 +344,7 @@ impl App {
         if self.page == Page::Charts {
             let error = self.record_error.as_ref().filter(|(k, _)| *k == i).map(|(_, e)| e);
             let act = charts::show(ui, p, l, d, self.save.is_some(), error);
-            return self.on_charts(ui.ctx(), i, act);
+            return self.on_charts(ui.ctx(), i, act.filter(|_| !self.shooting()));
         }
         let (hub, edit) = (&mut self.hub, &mut self.edit);
         match self.page {
@@ -520,11 +529,7 @@ impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.hub.poll(Instant::now());
         // The shots set the search's state themselves: no thread sends to it.
-        #[cfg(debug_assertions)]
-        let shot = self.shots.is_some();
-        #[cfg(not(debug_assertions))]
-        let shot = false;
-        if !shot {
+        if !self.shooting() {
             self.search.poll();
         }
         self.saved();
@@ -1072,6 +1077,9 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { unlisted: true, ..none });
         let two = shot("min-two-", Page::Devices, Light, lang, Vector, Align::Min, true);
         v.push(Shot { devices: 2, scan: Scan::Found, rec: true, ..two });
+        // The widest row: a long name, its link lost, recording; the other device off.
+        let lost = shot("min-lost-", Page::Devices, Light, lang, Data::Stale, Align::Min, true);
+        v.push(Shot { devices: 2, scan: Scan::Found, rec: true, long_name: true, ..lost });
         v.push(shot("min-", Page::Charts, Light, lang, Vector, Align::Min, true));
     }
     v
@@ -1154,6 +1162,10 @@ impl App {
                 0 => self.hub.devices.clear(),
                 2 => self.hub.devices.append(&mut demo_hub2().devices.split_off(1)),
                 _ => {}
+            }
+            if let (2, Data::Stale) = (s.devices, s.data) {
+                // The Devices page's other link states: the first lost, the second off.
+                self.hub.devices[1].state = LinkState::Off;
             }
             self.search = s.scan.search();
             ctx.set_theme(s.theme);
@@ -1348,7 +1360,7 @@ mod tests {
         absent.iter_mut().for_each(|s| s.v[7] = f32::NAN);
         let mut none = demo_history(now);
         none.iter_mut().for_each(|s| s.v = [f32::NAN; 8]);
-        let one = demo_history(now).split_off(560);
+        let one = demo_history(now).into_iter().last().into_iter().collect();
         let histories = [Default::default(), one, absent, none, flat, long, demo_history(now)];
         for lang in [Lang::Uk, Lang::En] {
             let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
@@ -1387,6 +1399,60 @@ mod tests {
             draw(&mut app);
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The save dialog's answer starts the recording of the device it was opened for, not the
+    /// one shown now; a file that exists is refused and said; Cancel ends it.
+    #[test]
+    fn saved_file_records_the_device_it_was_asked_for() {
+        let dir = std::env::temp_dir().join(format!("jkpulse-save-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("capture.csv");
+        let mut app = App::with(Lang::En, Page::Charts, demo_hub2(), Some(1));
+        let answer = |app: &mut App, path: Option<PathBuf>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(path).unwrap();
+            app.save = Some((0, rx));
+            app.saved();
+            assert!(app.save.is_none(), "answered");
+        };
+        answer(&mut app, Some(path.clone()));
+        assert_eq!(app.hub.devices[0].recording(), Some(path.as_path()));
+        assert_eq!((app.hub.devices[1].recording(), app.record_error.is_none()), (None, true));
+        app.hub.record(0, None).unwrap();
+        answer(&mut app, Some(path.clone()));
+        let refused = app.record_error.as_ref().map(|(i, e)| (*i, e.kind()));
+        assert_eq!(refused, Some((0, io::ErrorKind::AlreadyExists)), "never overwritten");
+        assert_eq!(app.hub.devices[0].recording(), None);
+        answer(&mut app, None);
+        assert_eq!(app.hub.devices[0].recording(), None, "cancelled");
+        // A dialog still open: nothing yet.
+        let (_tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
+        app.save = Some((0, rx));
+        app.saved();
+        assert!(app.save.is_some(), "still open");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Connect makes the device current only when none is; Disconnect turns it off, Connect
+    /// again starts it. (The demo hub's opener only fails: no Bluetooth.)
+    #[test]
+    fn devices_page_connects_and_disconnects() {
+        use devices::Act;
+        let ctx = egui::Context::default();
+        let found = |id: &str| jkpulse::bt::Found { id: id.into(), ..other_found() };
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
+        assert_eq!((app.hub.devices.len(), app.cur), (2, Some(0)), "the current one stays");
+        assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
+        app.on_devices(&ctx, Some(Act::Disconnect(1)));
+        assert_eq!(app.hub.devices[1].state, LinkState::Off);
+        app.on_devices(&ctx, Some(Act::Reconnect(1)));
+        assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), None);
+        app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
+        assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "none was: this one");
     }
 
     fn command(key: &str) -> &'static jkpulse::fields::Command {

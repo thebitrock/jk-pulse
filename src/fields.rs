@@ -134,8 +134,25 @@ fn text_ok(s: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// One request with `v` divided by `scale` and rounded to the raw integer. A value the encoding
-/// cannot hold is an error, never cut to fit.
+/// A shown value in raw units, divided the way `Field::read` does it (exact for 0.1, 0.001).
+fn to_raw(n: f64, scale: f64) -> f64 {
+    if scale < 1.0 { n * (1.0 / scale).round() } else { n / scale }
+}
+
+/// Whether a raw value is a whole number (up to float noise): if not, sending it would round it.
+fn whole(raw: f64) -> bool {
+    (raw - raw.round()).abs() < 1e-6
+}
+
+fn with_unit(n: f64, unit: &str) -> String {
+    match unit {
+        "" => n.to_string(),
+        u => format!("{n} {u}"),
+    }
+}
+
+/// One request with `v` in raw units (`v` / `scale`). A value between two steps, or one the
+/// encoding cannot hold, is an error: never rounded or cut to fit.
 fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> {
     let n = match (enc, v) {
         (Enc::Text, Value::Text(s)) => {
@@ -144,7 +161,10 @@ fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> 
         }
         (Enc::Text, Value::Num(_)) => return Err("a text is needed, not a number".into()),
         (_, Value::Text(_)) => return Err("a number is needed, not a text".into()),
-        (_, Value::Num(n)) => (n / scale).round(),
+        (_, &Value::Num(n)) if !whole(to_raw(n, scale)) => {
+            return Err(format!("{n} is not a whole number of steps of {scale}"));
+        }
+        (_, &Value::Num(n)) => to_raw(n, scale).round(), // the rounding only drops float noise
     };
     let (lo, hi, len) = match enc {
         Enc::U32 | Enc::Flag | Enc::WireRes { .. } => (0.0, u32::MAX as f64, 4),
@@ -191,7 +211,8 @@ pub struct Field {
 
 impl Field {
     /// A typed value: text as is; a number with `,` or `.` as the decimal point and, optionally,
-    /// the field's unit after it (any case, spaces allowed).
+    /// the field's unit after it (any case, spaces allowed). A number between two steps of the
+    /// field (it would be rounded) is refused, and so is a switch value other than 0 or 1.
     pub fn parse(&self, s: &str) -> Result<Value, String> {
         if let Text(_) = self.kind {
             text_ok(s)?;
@@ -200,10 +221,23 @@ impl Field {
         // Strip on the lowercased copy: lowercasing may change a string's byte length.
         let t = s.trim().to_lowercase();
         let t = t.strip_suffix(&self.unit.to_lowercase()).unwrap_or(&t);
-        match t.trim().replace(',', ".").parse::<f64>() {
-            Ok(n) if n.is_finite() => Ok(Value::Num(n)),
-            _ => Err(format!("{}: {s:?} is not a number", self.key)),
+        let n = match t.trim().replace(',', ".").parse::<f64>() {
+            Ok(n) if n.is_finite() => n,
+            _ => return Err(format!("{}: {s:?} is not a number", self.key)),
+        };
+        if self.kind != F32 && !whole(to_raw(n, self.scale)) {
+            let comma = if s.contains(',') { " (`,` is the decimal point)" } else { "" };
+            return Err(format!(
+                "{}: {} is not a whole number of steps of {}{comma}",
+                self.key,
+                with_unit(n, self.unit),
+                with_unit(self.scale, self.unit)
+            ));
         }
+        if self.write.as_ref().is_some_and(|w| w.enc == Enc::Flag) && n != 0.0 && n != 1.0 {
+            return Err(format!("{}: a switch takes 0 or 1", self.key));
+        }
+        Ok(Value::Num(n))
     }
 
     /// The write request for `v` (in shown units). Never clamps: a value outside the range is
@@ -218,12 +252,14 @@ impl Field {
     /// does not list. Warnings only: a write is never refused for them.
     pub fn warnings(&self, v: &Value, settings: &[u8; 300], info: &[u8; 300]) -> Vec<String> {
         let Some(w) = &self.write else { return vec![] };
-        let show = |n: f64| match self.unit {
-            "" => n.to_string(),
-            u => format!("{n} {u}"),
-        };
+        let show = |n: f64| with_unit(n, self.unit);
         let mut out = Vec::new();
-        if let (Some((lo, hi)), &Value::Num(n)) = (w.range, v) {
+        // The cell count's top is the board's maximum (0x140F; "2–16 on 16S boards"), when known.
+        let range = match (w.code, field("max_cells").map(|f| f.read(info))) {
+            (0x1C, Some(Value::Num(m))) if m > 0.0 => w.range.map(|(lo, _)| (lo, m)),
+            _ => w.range,
+        };
+        if let (Some((lo, hi)), &Value::Num(n)) = (range, v) {
             if !(lo..=hi).contains(&n) {
                 out.push(format!("{} is outside the range {lo} to {}", show(n), show(hi)));
             }
@@ -553,6 +589,32 @@ const DISTRIBUTOR: Guard = Guard::Careful { why: (
     "The JK app refuses a BMS whose distributor ID is not 0",
     "Застосунок JK відмовляється працювати з BMS, чий ідентифікатор дистриб'ютора не 0",
 ) };
+const BT_NAME: Guard = Guard::Careful { why: (
+    "The module renames itself at once: the link drops, and apps that know the old name lose the \
+     BMS",
+    "Модуль одразу перейменовується: зв'язок рветься, а застосунки, що знають стару назву, \
+     втрачають BMS",
+) };
+const MADE_ON: Guard = Guard::Careful { why: (
+    "Written once: the BMS takes a date only while it reads 000000, so it cannot be changed later",
+    "Записується один раз: BMS приймає дату, лише поки там 000000, тож змінити її потім не можна",
+) };
+const TEMP_SENSORS: Guard = Guard::Careful { why: (
+    "1 turns the battery temperature protection off",
+    "1 вимикає захист за температурою батареї",
+) };
+const MOS_TEMP: Guard = Guard::Careful { why: (
+    "1 turns the MOS over-temperature protection off",
+    "1 вимикає захист MOS від перегріву",
+) };
+const GPS_CHARGE: Guard = Guard::Careful { why: (
+    "1 lets the GPS remote lock stop charging",
+    "1 дозволяє віддаленому блокуванню через GPS зупиняти заряд",
+) };
+const GPS_DISCHARGE: Guard = Guard::Careful { why: (
+    "1 lets the GPS remote lock stop discharging: the load can lose power",
+    "1 дозволяє віддаленому блокуванню через GPS зупиняти розряд: навантаження може знеструмитися",
+) };
 const PASSCODE: Guard = Guard::Careful { why: (
     "The JK app asks for this passcode: note the new one down",
     "Застосунок JK питає цей пароль: запишіть новий",
@@ -801,11 +863,11 @@ pub static FIELDS: &[Field] = &[
         write: Some(flag(0x29)), ..SET },
     Field { key: "gps_lock_charge", addr: 0x1114, kind: Bit { bit: 14, of: 2 },
         label: ("GPS lock of charging", "Блокування заряду через GPS"), group: BASIC,
-        write: Some(flag(0x35)), ..SET },
+        write: Some(Write { guard: GPS_CHARGE, ..flag(0x35) }), ..SET },
     Field { key: "gps_lock_discharge", addr: 0x1114, kind: Bit { bit: 15, of: 2 },
         label: ("GPS lock of discharging", "Блокування розряду через GPS"),
         group: BASIC,
-        write: Some(flag(0x36)), ..SET },
+        write: Some(Write { guard: GPS_DISCHARGE, ..flag(0x36) }), ..SET },
     Field { key: "display_always_on", addr: 0x1114, kind: Bit { bit: 4, of: 2 },
         label: ("Display always on", "Дисплей завжди увімкнений"), group: BASIC,
         write: Some(flag(0x2B)), ..SET },
@@ -904,11 +966,11 @@ pub static FIELDS: &[Field] = &[
     Field { key: "disable_temp_sensors", addr: 0x1114, kind: Bit { bit: 1, of: 2 },
         label: ("Battery temperature sensors disabled", "Датчики температури батареї вимкнено"),
         group: TEMPERATURE,
-        write: Some(flag(0x28)), ..SET },
+        write: Some(Write { guard: TEMP_SENSORS, ..flag(0x28) }), ..SET },
     Field { key: "disable_mos_temp", addr: 0x1121, kind: Bit { bit: 3, of: 1 },
         label: ("MOS temperature disabled", "Температуру MOS вимкнено"),
         group: TEMPERATURE,
-        write: Some(flag(0x3F)), ..SET },
+        write: Some(Write { guard: MOS_TEMP, ..flag(0x3F) }), ..SET },
     Field { key: "charge_otp", addr: 0x104C, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge over-temperature", "Перегрів під час заряду"),
         group: TEMPERATURE,
@@ -1131,7 +1193,7 @@ pub static FIELDS: &[Field] = &[
     Field { key: "manufacturing_date", addr: 0x1448, kind: Text(8),
         label: ("Manufacturing date (YYMMDD)", "Дата виготовлення (РРММДД)"),
         group: DEVICE,
-        write: Some(string(0x9E)), ..INF },
+        write: Some(Write { guard: MADE_ON, ..string(0x9E) }), ..INF },
     Field { key: "total_run_time", addr: 0x1420, kind: U32, unit: "s",
         label: ("Total run time", "Загальний час роботи"), group: DEVICE, ..INF },
     Field { key: "power_on_count", addr: 0x1424, kind: U32,
@@ -1146,7 +1208,7 @@ pub static FIELDS: &[Field] = &[
         label: ("MPTL version", "Версія MPTL"), group: DEVICE, ..INF },
     Field { key: "bt_name", addr: 0x1428, kind: Text(16),
         label: ("Bluetooth name", "Назва Bluetooth"), group: DEVICE,
-        write: Some(string(0x9B)), ..INF },
+        write: Some(Write { guard: BT_NAME, ..string(0x9B) }), ..INF },
     Field { key: "bt_passcode", addr: 0x1438, kind: Text(16), secret: true,
         label: ("Bluetooth passcode", "Пароль Bluetooth"), group: DEVICE,
         write: Some(Write { guard: PASSCODE, ..string(0x9C) }), ..INF },
@@ -1462,6 +1524,38 @@ mod tests {
     }
 
     #[test]
+    fn rounding_value_refused() {
+        let e = field("logging_period").unwrap().parse("86,400").unwrap_err();
+        assert!(e.contains("step"), "{e}");
+        assert!(field("heating_start").unwrap().parse("-10.5").is_err());
+        assert!(field("cell_ovp").unwrap().parse("3.6005").is_err());
+        assert!(field("cell_ovp").unwrap().parse("3.601").is_ok());
+        assert!(field("rcv_time").unwrap().parse("0,5").is_ok());
+        // Not through parse either.
+        assert!(field("logging_period").unwrap().request(&Value::Num(86.4)).is_err());
+    }
+
+    #[test]
+    fn flag_accepts_only_0_and_1() {
+        let f = field("heating").unwrap();
+        assert!(f.parse("0.5").is_err() && f.parse("2").is_err());
+        assert_eq!(f.parse("1").unwrap(), Value::Num(1.0));
+        assert_eq!(f.parse("0").unwrap(), Value::Num(0.0));
+    }
+
+    #[test]
+    fn cell_count_warns_above_max_cells() {
+        close(num("max_cells", &info()), 16.0);
+        assert!(warns("cell_count", "17").iter().any(|w| w.contains("outside")));
+        assert!(warns("cell_count", "16").is_empty());
+        let mut i = info();
+        i[byte(Block::Info, 0x140F)] = 0; // unknown: back to 2–32
+        let f = field("cell_count").unwrap();
+        assert!(f.warnings(&Value::Num(17.0), &settings(), &i).is_empty());
+        assert!(!f.warnings(&Value::Num(33.0), &settings(), &i).is_empty());
+    }
+
+    #[test]
     fn wire_past_cell_count_warns() {
         assert!(warns("wire_resistance_16", "0").is_empty());
         assert!(warns("wire_resistance_17", "0").iter().any(|w| w.contains("cell count")));
@@ -1479,8 +1573,11 @@ mod tests {
     #[test]
     fn guards_per_spec() {
         let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
-        let careful =
-            ["cell_count", "bt_passcode", "setup_passcode", "nominal_capacity", "port_switch"];
+        let careful = [
+            "cell_count", "bt_passcode", "setup_passcode", "nominal_capacity", "port_switch",
+            "bt_name", "manufacturing_date", "disable_temp_sensors", "disable_mos_temp",
+            "gps_lock_charge", "gps_lock_discharge",
+        ];
         for k in careful {
             assert!(matches!(guard(k), Guard::Careful { .. }), "{k}");
         }

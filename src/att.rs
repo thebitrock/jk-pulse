@@ -201,6 +201,7 @@ pub use socket::AttLink;
 #[cfg(target_os = "linux")]
 mod socket {
     use super::{Handles, discover, notification, write_pdu};
+    use crate::frame::Request;
     use crate::link::Link;
     use std::io;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -347,8 +348,8 @@ mod socket {
     }
 
     impl Link for AttLink {
-        fn send(&mut self, req: &[u8]) -> io::Result<()> {
-            self.write(&write_pdu(&self.h, req))
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.write(&write_pdu(&self.h, req.bytes()))
         }
 
         fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {

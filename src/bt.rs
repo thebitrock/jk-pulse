@@ -127,6 +127,7 @@ pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
 #[cfg(not(target_os = "linux"))]
 mod other {
     use super::{FFE0, Found, adapter, io_err, runtime};
+    use crate::frame::Request;
     use crate::link::Link;
     use btleplug::api::bleuuid::uuid_from_u16;
     use btleplug::api::{
@@ -237,8 +238,8 @@ mod other {
     }
 
     impl Link for BtLink {
-        fn send(&mut self, req: &[u8]) -> io::Result<()> {
-            self.rt.block_on(self.p.write(&self.write, req, self.kind)).map_err(io_err)
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.rt.block_on(self.p.write(&self.write, req.bytes(), self.kind)).map_err(io_err)
         }
 
         fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {

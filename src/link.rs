@@ -10,10 +10,18 @@ use std::time::{Duration, Instant};
 /// The longest wait for a notification: the session's clock ticks at least this often.
 const POLL: Duration = Duration::from_millis(100);
 
-/// A connected BMS with notifications on.
+/// A connected BMS with notifications on. It is written only a `Request`, so only the table's
+/// codes reach the BMS:
+///
+/// ```compile_fail
+/// // Not raw bytes:
+/// fn raw(l: &mut dyn jkble::link::Link) {
+///     let _ = l.send(&[0xAA; 20]);
+/// }
+/// ```
 pub trait Link: Send {
     /// Writes one request to the BMS.
-    fn send(&mut self, req: &[u8]) -> io::Result<()>;
+    fn send(&mut self, req: &Request) -> io::Result<()>;
     /// One notification value; `None` when `wait` passed without one. `Err`: the link is lost.
     fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
 }
@@ -53,7 +61,7 @@ pub fn drive(mut link: Box<dyn Link>, requests: Receiver<Request>, events: Sende
             match a {
                 // A failed send stays in flight: whether it reached the BMS is unknown.
                 Action::Send(req) => {
-                    if link.send(req.bytes()).is_err() {
+                    if link.send(&req).is_err() {
                         return lost(&session);
                     }
                 }
@@ -86,8 +94,8 @@ mod tests {
     }
 
     impl Link for Fake {
-        fn send(&mut self, req: &[u8]) -> io::Result<()> {
-            self.sent.lock().unwrap().push(req.to_vec());
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.sent.lock().unwrap().push(req.bytes().to_vec());
             self.pending.extend(self.script.pop_front().unwrap_or_default());
             Ok(())
         }

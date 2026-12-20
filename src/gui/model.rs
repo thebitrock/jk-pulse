@@ -19,6 +19,8 @@ pub struct Alarm {
     pub uk: &'static str,
     /// Seconds until the protection releases, when the BMS counts them down.
     pub release_s: Option<u32>,
+    /// False for a state the register map says is not a fault (bit 4, fully charged).
+    pub fault: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -41,6 +43,7 @@ pub struct Overview {
     pub stage: Option<&'static str>,
     /// To full while charging, to empty while discharging.
     pub time_left: Option<Duration>,
+    /// The set alarms that are faults; `alarms(t)` has every set bit.
     pub alarms: Vec<Alarm>,
 }
 
@@ -127,7 +130,7 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
             _ => None,
         },
         time_left: time_left(flow, amps, remaining_ah, nominal_ah),
-        alarms: alarms(t),
+        alarms: alarms(t).into_iter().filter(|a| a.fault).collect(),
     }
 }
 
@@ -170,7 +173,7 @@ const ALARMS: [(&str, &str); 29] = [
     ("MOSFET over-temperature", "Перегрів MOSFET"),
     ("Cell count differs from the settings", "Кількість комірок не збігається з налаштуванням"),
     ("Current sensor fault", "Несправність датчика струму"),
-    ("Fully charged (a status, not a fault)", "Повністю заряджено (не несправність)"),
+    ("Fully charged", "Повністю заряджено"),
     ("Battery over-voltage", "Перенапруга батареї"),
     ("Charge over-current", "Перевищення струму заряду"),
     ("Charge short circuit", "Коротке замикання під час заряду"),
@@ -211,7 +214,12 @@ fn release_key(bit: usize) -> Option<&'static str> {
     })
 }
 
-/// The alarms that are set, by bit; a countdown shows only while it runs (not 0).
+/// Bits `register-map.md` describes as a state, not a fault: 4 "Battery fully charged".
+/// (Bit 19, the factory passcode, is advice but not called a state there: it stays a fault.)
+const STATES: [usize; 1] = [4];
+
+/// The alarms that are set, by bit, states included (`Alarm::fault`); a countdown shows only
+/// while it runs (not 0).
 pub fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
     let word = num(t, "alarms") as u32;
     ALARMS
@@ -223,13 +231,16 @@ pub fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
             en,
             uk,
             release_s: release_key(bit).map(|k| num(t, k) as u32).filter(|&s| s > 0),
+            fault: !STATES.contains(&bit),
         })
         .collect()
 }
 
-/// Every telemetry field in table order with its shown value ("NA" for an absent sensor).
+/// The telemetry fields in table order with their shown values ("NA" for an absent sensor),
+/// without the `Cells` group: the Cells page shows those.
 pub fn status_rows(t: &[u8; 300]) -> Vec<(&'static Field, String)> {
-    FIELDS.iter().filter(|f| f.block == Block::Telemetry).map(|f| (f, f.show(t, false))).collect()
+    let rows = FIELDS.iter().filter(|f| f.block == Block::Telemetry && f.group != "Cells");
+    rows.map(|f| (f, f.show(t, false))).collect()
 }
 
 #[cfg(test)]
@@ -362,7 +373,20 @@ mod tests {
         assert_eq!(a.len(), 1);
         assert_eq!((a[0].bit, a[0].release_s), (4, Some(30)));
         assert!(!a[0].en.is_empty() && !a[0].uk.is_empty());
-        assert_eq!(overview(&t, S).alarms, a);
+    }
+
+    #[test]
+    fn fully_charged_is_not_a_fault() {
+        let t = with(T, "alarms", &(1u32 << 4).to_le_bytes());
+        let a = alarms(&t);
+        assert_eq!((a.len(), a[0].bit, a[0].fault), (1, 4, false));
+        assert!(overview(&t, S).alarms.is_empty());
+        // With a real fault beside it: both in `alarms`, only the fault in the overview.
+        let t = with(T, "alarms", &(1u32 << 4 | 1 << 5).to_le_bytes());
+        let both: Vec<_> = alarms(&t).iter().map(|a| (a.bit, a.fault)).collect();
+        assert_eq!(both, [(4, false), (5, true)]);
+        let o: Vec<_> = overview(&t, S).alarms.iter().map(|a| a.bit).collect();
+        assert_eq!(o, [5]);
     }
 
     #[test]
@@ -405,18 +429,31 @@ mod tests {
         assert_eq!(a.iter().map(|a| a.bit).collect::<Vec<_>>(), (0..29).collect::<Vec<_>>());
         for x in &a {
             assert!(!x.en.is_empty() && !x.uk.is_empty() && x.en != x.uk, "bit {}", x.bit);
+            assert_eq!(x.fault, x.bit != 4, "bit {}", x.bit);
         }
     }
 
     #[test]
-    fn status_rows_are_every_telemetry_field_in_order() {
+    fn status_rows_are_the_telemetry_fields_in_order() {
         let rows = status_rows(T);
         let keys: Vec<_> = rows.iter().map(|(f, _)| f.key).collect();
-        let want: Vec<_> =
-            FIELDS.iter().filter(|f| f.block == Block::Telemetry).map(|f| f.key).collect();
+        let want: Vec<_> = FIELDS
+            .iter()
+            .filter(|f| f.block == Block::Telemetry && f.group != "Cells")
+            .map(|f| f.key)
+            .collect();
         assert_eq!(keys, want);
-        assert_eq!(keys[0], "cell_01");
+        assert_eq!(keys[0], "pack_voltage");
         let soc = rows.iter().find(|(f, _)| f.key == "soc").unwrap();
         assert_eq!(soc.1, "98 %");
+    }
+
+    #[test]
+    fn status_rows_skip_cells() {
+        let keys: Vec<_> = status_rows(T).iter().map(|(f, _)| f.key).collect();
+        assert!(keys.iter().all(|k| !k.starts_with("cell_") && !k.starts_with("lead_resistance_")));
+        assert!(status_rows(T).iter().all(|(f, _)| f.group != "Cells"));
+        // The sensors stay: the NA test reads its row here.
+        assert!(keys.contains(&"temperature_3"));
     }
 }

@@ -74,7 +74,7 @@ impl Search {
                 Ok(Heard::Done(r)) => break r,
                 Err(TryRecvError::Empty) => return,
                 Err(TryRecvError::Disconnected) => {
-                    break Err(io::Error::other("the search ended without a result"));
+                    break Err(io::Error::other(Gone));
                 }
             }
         };
@@ -90,6 +90,18 @@ impl Search {
         }
     }
 }
+
+/// The search's thread ended without its result: said in the window's language.
+#[derive(Debug)]
+struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the search ended without a result")
+    }
+}
+
+impl std::error::Error for Gone {}
 
 /// What a click on the page asks for (`App` does it).
 pub enum Act {
@@ -115,7 +127,14 @@ fn message(r: &io::Result<Vec<Found>>, l: Lang, linux: bool) -> Option<String> {
     let head = match r {
         Ok(v) if !v.is_empty() => return None,
         Ok(_) => l.t("No JK BMS found nearby.", "Поруч не знайдено жодної JK BMS.").to_string(),
-        Err(e) => format!("{} {e}.", l.t("The search failed:", "Пошук не вдався:")),
+        Err(e) => {
+            let why = match e.get_ref().is_some_and(|x| x.is::<Gone>()) {
+                true => l.t("it ended without a result", "він завершився без результату").into(),
+                false => e.to_string(),
+            };
+            let failed = l.t("The search failed:", "Пошук не вдався:");
+            format!("{failed} {}.", why.trim_end_matches('.'))
+        }
     };
     let near = l.t(
         "Check that the battery is on and bring this PC closer to it.",
@@ -199,7 +218,14 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
             let left = retry_at.saturating_duration_since(Instant::now()).as_secs();
             let lost = l.t("Link lost, next try in", "Зв'язок втрачено, нова спроба за");
             let t = format!("{lost} {left} {}", l.unit("s"));
-            ui.scope(|ui| pill(ui, &t, p.warn, p.warn_bg)).response.on_hover_text(reason);
+            let why = match reason.as_str() {
+                jkpulse::hub::LOST => l.t(
+                    "the link dropped, or the BMS was silent for 20 s",
+                    "зв'язок обірвався або BMS мовчала 20 с",
+                ),
+                os => os,
+            };
+            ui.scope(|ui| pill(ui, &t, p.warn, p.warn_bg)).response.on_hover_text(why);
         }
     }
 }
@@ -215,7 +241,7 @@ fn connected(
     wait: Option<&str>,
     act: &mut Option<Act>,
 ) {
-    title(ui, p, l.t("Connected", "Підключені"), |_| {});
+    title(ui, p, l.t("Your batteries", "Мої батареї"), |_| {});
     for (i, d) in hub.devices.iter().enumerate() {
         device_row(ui, p, l, &d.found, |ui| {
             let (t, go) = match d.state {
@@ -257,13 +283,13 @@ fn nearby(
                 *act = Some(Act::Stop);
             }
             let left = SEARCH.saturating_sub(since.elapsed().as_secs());
-            let t = format!("{} {left} {}", l.t("Searching,", "Шукаю, ще"), l.unit("s"));
-            let t = if l == Lang::En { format!("{t} left") } else { t };
+            let t = l.t("Searching, {n} s left", "Шукаю, ще {n} с");
+            let t = t.replace("{n}", &left.to_string());
             ui.label(RichText::new(t).size(14.0).color(p.muted));
             ui.add(egui::Spinner::new().size(16.0).color(p.accent));
         }
         _ => {
-            if primary(ui, p, l.t("Search", "Шукати"), None) {
+            if primary(ui, p, l.t("Search", "Шукати"), true, None) {
                 *act = Some(Act::Search);
             }
         }
@@ -329,7 +355,8 @@ mod tests {
         };
         s.poll();
         let Search::Done(r) = &s else { panic!("still running") };
-        assert!(r.is_err() && scan_message(r, Lang::Uk).is_some());
+        let said = scan_message(r, Lang::Uk).unwrap();
+        assert!(said.starts_with("Пошук не вдався: він завершився без результату."), "{said}");
     }
 
     /// Review Focus 4: nothing found, or Bluetooth off, is said with the hint, never an empty
@@ -343,7 +370,10 @@ mod tests {
                 let empty = message(&Ok(vec![]), l, linux).expect("none found: a sentence");
                 let err = io::Error::other("no Bluetooth adapter");
                 let err = message(&Err(err), l, linux).expect("an error: a sentence");
-                assert!(err.contains("no Bluetooth adapter"), "the error's text: {err}");
+                assert!(err.contains("no Bluetooth adapter."), "the error's text: {err}");
+                let dot = io::Error::other("Operation not permitted.");
+                let dot = message(&Err(dot), l, linux).unwrap();
+                assert!(dot.contains("not permitted. ") && !dot.contains(".."), "{dot}");
                 for s in [&empty, &err] {
                     assert_eq!(s.contains("bluetoothd"), linux, "{s}");
                     let conf = "[LE] ConnectionSupervisionTimeout=500";

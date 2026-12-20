@@ -8,7 +8,7 @@
 
 use super::edit::{Check, Edit, Stage, plain};
 use super::i18n::Lang;
-use super::theme::{Pal, bold, card, note, row, tab, value};
+use super::theme::{Pal, bold, card, note, primary, row, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
@@ -387,10 +387,7 @@ pub(super) fn confirm(
             }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let t = RichText::new(go).size(14.5).family(bold());
-            let b = egui::Button::new(t.color(Color32::WHITE)).fill(p.accent).corner_radius(8);
-            let r = ui.add_enabled(c.can_write && busy.is_none(), b.min_size(vec2(110.0, 32.0)));
-            if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
+            if primary(ui, p, go, c.can_write && busy.is_none(), busy) {
                 *act = Some(Act::Write);
             }
             if button(ui, p, l.t("Cancel", "Скасувати")) {

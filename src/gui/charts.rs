@@ -8,7 +8,7 @@ use super::settings::button;
 use super::theme::{GAP, Pal, bold, card, note, pill, primary};
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, pos2, vec2};
 use egui_plot::{GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use jkpulse::hub::{Device, HISTORY_KEYS, LinkState, Sample};
 use std::collections::VecDeque;
 use std::io;
@@ -92,7 +92,7 @@ const PANELS: [Panel; 5] = [
         bounds: (0.0, 100.0),
     },
     Panel {
-        title: ("Cell spread, mV", "Різниця комірок, мВ"),
+        title: ("Cell spread, mV", "Розкид комірок, мВ"),
         lines: &[("cell_delta", NONE, Look::Solid)],
         unit: "mV",
         decimals: 0,
@@ -104,8 +104,8 @@ const PANELS: [Panel; 5] = [
     Panel {
         title: ("Temperature, °C", "Температура, °C"),
         lines: &[
-            ("temperature_1", ("battery 1", "батарея 1"), Look::Solid),
-            ("temperature_2", ("battery 2", "батарея 2"), Look::Dashed),
+            ("temperature_1", ("T1", "T1"), Look::Solid),
+            ("temperature_2", ("T2", "T2"), Look::Dashed),
             ("mos_temperature", ("MOSFET", "MOSFET"), Look::Dotted),
         ],
         unit: "°C",
@@ -160,7 +160,7 @@ fn recording(
             }
             None => {
                 let open = l.t("Choose the file in the dialog", "Виберіть файл у діалозі");
-                if primary(ui, p, l.t("Start…", "Почати…"), saving.then_some(open)) {
+                if primary(ui, p, l.t("Start…", "Почати…"), !saving, Some(open)) {
                     act = Some(Act::Record);
                 }
             }
@@ -211,11 +211,17 @@ fn recording(
     act
 }
 
-/// rfd's save dialog for a new CSV file. Built here, on the GUI thread (macOS wants it there),
-/// and awaited on a thread of its own (rfd's `examples/async.rs`), so the window goes on
-/// polling the hub while it is open. The path chosen (None: cancelled) comes on the channel.
-pub fn ask_file(ctx: &egui::Context, l: Lang) -> Receiver<Option<PathBuf>> {
+/// rfd's save dialog for a new CSV file, `window` its parent (in front of it, never behind).
+/// Built here, on the GUI thread (macOS wants it there), and awaited on a thread of its own
+/// (rfd's `examples/async.rs`), so the window goes on polling the hub while it is open. The
+/// path chosen (None: cancelled) comes on the channel.
+pub fn ask_file(
+    ctx: &egui::Context,
+    window: &eframe::Frame,
+    l: Lang,
+) -> Receiver<Option<PathBuf>> {
     let dialog = rfd::AsyncFileDialog::new()
+        .set_parent(window)
         .set_title(l.t("Record to CSV", "Запис у CSV"))
         .add_filter("CSV", &["csv"])
         .set_file_name(file_name(crate::unix_now() as i64))
@@ -230,10 +236,10 @@ pub fn ask_file(ctx: &egui::Context, l: Lang) -> Receiver<Option<PathBuf>> {
     rx
 }
 
-/// The file name offered: the time in UTC, "jkpulse-2026-12-21-1012.csv".
+/// The file name offered: the time in UTC to the second, "jkpulse-2026-12-21-101233.csv".
 fn file_name(unix: i64) -> String {
     let t = super::device::utc(unix);
-    format!("jkpulse-{}.csv", t[..16].replace(' ', "-").replace(':', ""))
+    format!("jkpulse-{}.csv", t.replace(' ', "-").replace(':', ""))
 }
 
 /// The plots of history `h`, `now` the right edge.
@@ -241,7 +247,8 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, h: &VecDeque<Sample>, now: Instant)
     // From the oldest sample (a minute at least) to now.
     let age = |s: &Sample| now.saturating_duration_since(s.t).as_secs_f64() / 60.0;
     let span = h.front().map_or(1.0, age).max(1.0);
-    let width = span / BUCKETS;
+    // Whole seconds per bucket: the buckets keep their edges as the span grows (`origin`).
+    let (width, at) = ((span * 60.0 / BUCKETS).ceil() as i64, (now, origin()));
     let col = |key: &str| HISTORY_KEYS.iter().position(|k| *k == key).expect("a history key");
     // The plots with a reading, each with its lines that have one.
     let shown: Vec<_> = PANELS
@@ -249,7 +256,7 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, h: &VecDeque<Sample>, now: Instant)
         .filter_map(|pl| {
             type Spec = (&'static str, (&'static str, &'static str), Look);
             let line = |&(key, name, look): &Spec| {
-                (l.t(name.0, name.1), look, runs(h, now, col(key), pl.scale, width))
+                (l.t(name.0, name.1), look, runs(h, at, col(key), pl.scale, width))
             };
             let lines: Vec<_> =
                 pl.lines.iter().map(line).filter(|(.., r)| !r.is_empty()).collect();
@@ -405,18 +412,36 @@ fn tick(m: GridMark) -> String {
     format!("{v:.d$}").replace('-', "\u{2212}")
 }
 
+/// Where the thinning's buckets are counted from: fixed for the session, so they stay put while
+/// `now` moves (a line does not shimmer from one repaint to the next).
+fn origin() -> Instant {
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    *ORIGIN.get_or_init(Instant::now)
+}
+
+/// Whole seconds from `origin` to `t`, rounded down (negative before it).
+fn secs(origin: Instant, t: Instant) -> i64 {
+    match t.checked_duration_since(origin) {
+        Some(d) => d.as_secs() as i64,
+        None => -(origin.duration_since(t).as_secs_f64().ceil() as i64),
+    }
+}
+
 /// The points of history column `k` times `scale`, x in minutes before `now`, as runs of one line
 /// each: a run ends at an absent value (NaN, no sensor) and at a gap in the frames longer than
-/// `GAP_FRAMES` (a lost link shows as a break). At most two points per `width` minutes (the
-/// lowest and the highest), so two hours of frames draw as fast as ten minutes.
+/// `GAP_FRAMES` (a lost link shows as a break). At most two points per `width` seconds counted
+/// from `origin` (the lowest and the highest), so two hours of frames draw as fast as ten
+/// minutes.
 fn runs(
     h: &VecDeque<Sample>,
-    now: Instant,
+    (now, origin): (Instant, Instant),
     k: usize,
     scale: f64,
-    width: f64,
+    width: i64,
 ) -> Vec<Vec<[f64; 2]>> {
-    let (mut out, mut open, mut prev) = (Vec::<Vec<[f64; 2]>>::new(), false, None);
+    // Each point with its bucket.
+    type Run = Vec<(i64, [f64; 2])>;
+    let (mut out, mut open, mut prev) = (Vec::<Run>::new(), false, None);
     for s in h {
         let gap = prev.is_none_or(|t| s.t.saturating_duration_since(t) > GAP_FRAMES);
         prev = Some(s.t);
@@ -429,28 +454,28 @@ fn runs(
             open = true;
         }
         let x = -now.saturating_duration_since(s.t).as_secs_f64() / 60.0;
-        out.last_mut().expect("a run").push([x, f64::from(s.v[k]) * scale]);
+        let bucket = secs(origin, s.t).div_euclid(width.max(1));
+        out.last_mut().expect("a run").push((bucket, [x, f64::from(s.v[k]) * scale]));
     }
-    out.into_iter().map(|r| thin(&r, width)).collect()
+    out.iter().map(|r| thin(r)).collect()
 }
 
-/// The lowest and the highest point of each `width` minutes of run `r`, in time order.
-fn thin(r: &[[f64; 2]], width: f64) -> Vec<[f64; 2]> {
-    let bucket = |q: &[f64; 2]| (q[0] / width).floor();
+/// The lowest and the highest point of each bucket of run `r`, in time order.
+fn thin(r: &[(i64, [f64; 2])]) -> Vec<[f64; 2]> {
     let mut out = Vec::new();
-    for chunk in r.chunk_by(|a, b| bucket(a) == bucket(b)) {
+    for chunk in r.chunk_by(|a, b| a.0 == b.0) {
         let (mut lo, mut hi) = (0, 0);
-        for (n, q) in chunk.iter().enumerate() {
-            if q[1] < chunk[lo][1] {
+        for (n, (_, q)) in chunk.iter().enumerate() {
+            if q[1] < chunk[lo].1[1] {
                 lo = n;
             }
-            if q[1] > chunk[hi][1] {
+            if q[1] > chunk[hi].1[1] {
                 hi = n;
             }
         }
-        out.push(chunk[lo.min(hi)]);
+        out.push(chunk[lo.min(hi)].1);
         if lo != hi {
-            out.push(chunk[lo.max(hi)]);
+            out.push(chunk[lo.max(hi)].1);
         }
     }
     out
@@ -498,29 +523,39 @@ mod tests {
         let nan = f32::NAN;
         let v = [1.0, 2.0, 3.0, nan, 4.0, 5.0, 6.0, nan, nan];
         let at = [300, 299, 298, 297, 296, 295, 240, 239, 238];
-        let r = runs(&history(now, &v, &at), now, 0, 1000.0, 0.01);
+        let r = runs(&history(now, &v, &at), (now, now), 0, 1000.0, 1);
         let lens: Vec<usize> = r.iter().map(Vec::len).collect();
         assert_eq!(lens, [3, 2, 1], "{r:?}");
         assert_eq!(r[0][0], [-5.0, 1000.0]);
         assert_eq!(r[2][0], [-4.0, 6000.0]);
-        assert!(runs(&history(now, &[nan; 3], &[3, 2, 1]), now, 0, 1.0, 0.01).is_empty());
-        assert!(runs(&VecDeque::new(), now, 0, 1.0, 0.01).is_empty());
+        assert!(runs(&history(now, &[nan; 3], &[3, 2, 1]), (now, now), 0, 1.0, 1).is_empty());
+        assert!(runs(&VecDeque::new(), (now, now), 0, 1.0, 1).is_empty());
     }
 
-    /// Two hours of frames draw as at most two points per `width` minutes, a lone spike kept.
+    /// Two hours of frames draw as at most two points per `width` seconds, a lone spike kept;
+    /// the buckets count from a fixed origin, so a later repaint keeps the same points.
     #[test]
     fn runs_keep_each_buckets_lowest_and_highest() {
         let now = Instant::now() + Duration::from_secs(3 * 3600);
+        let origin = now - Duration::from_millis(7_654_321);
         let at: Vec<u64> = (0..7200).rev().collect();
-        let mut v = vec![10.0f32; 7200];
+        let mut v: Vec<f32> = (0..7200).map(|k| (k as f32 / 7.0).sin()).collect();
         v[3600] = 99.0;
         v[3601] = -5.0;
-        let r = runs(&history(now, &v, &at), now, 0, 1.0, 120.0 / 600.0);
+        let h = history(now, &v, &at);
+        let r = runs(&h, (now, origin), 0, 1.0, 12);
         assert_eq!(r.len(), 1);
         assert!(r[0].len() <= 2 * 601, "{}", r[0].len());
         let ys: Vec<f64> = r[0].iter().map(|p| p[1]).collect();
         assert!(ys.contains(&99.0) && ys.contains(&-5.0), "the spike kept");
         assert!(r[0].windows(2).all(|w| w[0][0] <= w[1][0]), "in time order");
+        for later in [300, 700, 4500] {
+            let then = now + Duration::from_millis(later);
+            let again = runs(&h, (then, origin), 0, 1.0, 12);
+            let again: Vec<f64> = again[0].iter().map(|p| p[1]).collect();
+            assert_eq!(again, ys, "{later} ms later: the same points");
+        }
+        assert_eq!(file_name(1_797_760_633), "jkpulse-2026-12-20-095713.csv");
     }
 
     /// A flat reading still gets a readable range: the plot's least span around it, inside its

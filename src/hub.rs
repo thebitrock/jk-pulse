@@ -29,7 +29,8 @@ const BACKOFF: [Duration; 3] =
 /// How far back `Device::history` goes.
 const HISTORY: Duration = Duration::from_secs(2 * 3600);
 /// Why a session ended: `drive` does not say whether the link dropped or went silent for 20 s.
-const LOST: &str = "the link dropped or went silent";
+/// (The window says it in its language.)
+pub const LOST: &str = "the link dropped or went silent";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkState {
@@ -91,13 +92,16 @@ fn sample(t: &[u8; 300], at: Instant) -> Sample {
 
 /// The name a module advertises once renamed from `old` to `new` (the Bluetooth name in two
 /// Info frames), if it advertised `advertised`: the module adds a suffix to the name (`-NN`, the
-/// pack address; jkbms docs), kept here. None: not renamed, or `advertised` is not `old` with a
-/// suffix (what the module adds is not known then).
+/// pack address; jkbms docs), kept here. None: not renamed, or `advertised` is not `old` with no
+/// suffix or `-` and digits (what the module adds is not known then).
 fn renamed(advertised: &str, old: &str, new: &str) -> Option<String> {
     if old.is_empty() || new.is_empty() || old == new {
         return None;
     }
-    advertised.strip_prefix(old).map(|suffix| format!("{new}{suffix}"))
+    let suffix = advertised.strip_prefix(old)?;
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    let pack = suffix.strip_prefix('-').is_some_and(digits);
+    (suffix.is_empty() || pack).then(|| format!("{new}{suffix}"))
 }
 
 /// The Bluetooth name in Info frame `f`.
@@ -283,7 +287,9 @@ impl Device {
     fn row(&mut self, t: &[u8; 300], wall: SystemTime) {
         let Some((_, file)) = &mut self.csv else { return };
         let unix = wall.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        if let Err(e) = writeln!(file, "{}", csv::row(unix, t)) {
+        // One write per row: a crash leaves no half line.
+        let line = format!("{}\n", csv::row(unix, t));
+        if let Err(e) = file.write_all(line.as_bytes()) {
             self.csv_error = Some(e.to_string());
             self.csv = None;
         }
@@ -349,8 +355,14 @@ impl Hub {
     /// that is `Off` is started again, as `reconnect`).
     pub fn connect(&mut self, f: Found) -> usize {
         if let Some(i) = self.devices.iter().position(|d| d.found.id == f.id) {
-            if self.devices[i].state == LinkState::Off {
-                self.devices[i].found = f;
+            let d = &self.devices[i];
+            if d.state == LinkState::Off {
+                // The search's id, RSSI and address type; its name unless none was heard yet or
+                // the search is older than the Info frame (from before a rename: W-5).
+                let older = |x: &Frame| !f.name.starts_with(&bt_name(x));
+                let stale = !d.found.name.is_empty() && d.info.as_ref().is_some_and(older);
+                let name = if f.name.is_empty() || stale { d.found.name.clone() } else { f.name };
+                self.devices[i].found = Found { name, ..f };
                 self.reconnect(i);
             }
             return i;
@@ -1073,14 +1085,10 @@ mod tests {
         assert_eq!(renamed("OTHER-01", "JK-TEST", "JK-NEW"), None, "no known suffix: left");
         assert_eq!(renamed("JK-TEST-01", "", "JK-NEW"), None);
         assert_eq!(renamed("JK-TEST-01", "JK-TEST", ""), None);
-        let with_name = |name: &[u8]| {
-            let mut i = *INFO;
-            let f = field("bt_name").unwrap();
-            let b = byte(f.block, f.addr);
-            i[b..b + 16].fill(0);
-            i[b..b + name.len()].copy_from_slice(name);
-            frame(&i)
-        };
+        // Only the docs' suffix (`-NN`) or none: "JK-TEST2-01" is not "JK-TEST" + a suffix.
+        assert_eq!(renamed("JK-TEST2-01", "JK-TEST", "JK-TEST2"), None);
+        assert_eq!(renamed("JK-TEST-1a", "JK-TEST", "JK-NEW"), None);
+        let with_name = info_named;
         let (mut hub, tx) = fed();
         hub.devices[0].found.name = "JK-TEST-01".into();
         tx.send(event(with_name(b"JK-TEST"), Instant::now())).unwrap();
@@ -1094,6 +1102,41 @@ mod tests {
         tx.send(event(with_name(b"JK-NEWER"), Instant::now())).unwrap();
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].found.name, "JK-NEW-01");
+    }
+
+    /// The Info vector with Bluetooth name `name`.
+    fn info_named(name: &[u8]) -> Frame {
+        let mut i = *INFO;
+        let f = field("bt_name").unwrap();
+        let b = byte(f.block, f.addr);
+        i[b..b + 16].fill(0);
+        i[b..b + name.len()].copy_from_slice(name);
+        frame(&i)
+    }
+
+    /// W-5 through Connect again (review I-1): a search from before the rename, or a name not
+    /// heard yet, keeps the name the module advertises now; a fresh search's name, or one that
+    /// repairs an empty name, is taken; the id, RSSI and address type are the search's.
+    #[test]
+    fn connect_again_keeps_the_advertised_name() {
+        let (mut hub, tx) = fed();
+        hub.devices[0].found.name = "JK-TEST-01".into();
+        tx.send(event(info_named(b"JK-NEW"), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "JK-NEW-01");
+        let again = |hub: &mut Hub, name: &str| {
+            hub.disconnect(0);
+            assert_eq!(hub.connect(Found { name: name.into(), rssi: Some(-70), ..found() }), 0);
+            let f = &hub.devices[0].found;
+            (f.name.clone(), f.rssi)
+        };
+        let old = again(&mut hub, "JK-TEST-01");
+        assert_eq!(old, ("JK-NEW-01".into(), Some(-70)), "an older search");
+        assert_eq!(again(&mut hub, ""), ("JK-NEW-01".into(), Some(-70)), "no name heard yet");
+        let fresh = again(&mut hub, "JK-NEW-02").0;
+        assert_eq!(fresh, "JK-NEW-02", "a fresh search, another pack address");
+        hub.devices[0].found.name = String::new();
+        assert_eq!(again(&mut hub, "JK-TEST-01").0, "JK-TEST-01", "an empty name repaired");
     }
 
     #[test]

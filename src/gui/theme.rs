@@ -318,13 +318,13 @@ pub fn big_value(ui: &mut egui::Ui, p: Pal, label: &str, value: impl Into<String
     });
 }
 
-/// The page's main button: the accent fill, white bold text; off while `off` says why (on
-/// hover); true when clicked.
-pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) -> bool {
+/// The page's main button (Write, Search…): the accent fill, white bold text; off unless `on`,
+/// `why` on hover then; true when clicked.
+pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
     let t = RichText::new(text).size(14.5).family(bold()).color(Color32::WHITE);
     let b = egui::Button::new(t).fill(p.accent).corner_radius(8).min_size(vec2(110.0, 32.0));
-    let r = ui.add_enabled(off.is_none(), b);
-    match off {
+    let r = ui.add_enabled(on, b);
+    match why {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
     }

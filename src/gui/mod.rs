@@ -295,12 +295,19 @@ impl App {
         }
     }
 
-    /// Does what a click on the Charts page of device `i` asked for.
-    fn on_charts(&mut self, ctx: &egui::Context, i: usize, act: Option<charts::Act>) {
+    /// Does what a click on the Charts page of device `i` asked for; `window` is the save
+    /// dialog's parent.
+    fn on_charts(
+        &mut self,
+        ctx: &egui::Context,
+        window: &eframe::Frame,
+        i: usize,
+        act: Option<charts::Act>,
+    ) {
         match act {
             Some(charts::Act::Record) if self.save.is_none() => {
                 self.record_error = None;
-                self.save = Some((i, charts::ask_file(ctx, self.lang)));
+                self.save = Some((i, charts::ask_file(ctx, window, self.lang)));
             }
             Some(charts::Act::Stop) => {
                 let _ = self.hub.record(i, None);
@@ -323,7 +330,8 @@ impl App {
         }
     }
 
-    fn page(&mut self, ui: &mut egui::Ui, p: Pal) {
+    /// The page shown; `window` is the save dialog's parent (the Charts page).
+    fn page(&mut self, ui: &mut egui::Ui, p: Pal, window: &eframe::Frame) {
         let l = self.lang;
         self.see();
         if self.page == Page::Devices {
@@ -344,7 +352,7 @@ impl App {
         if self.page == Page::Charts {
             let error = self.record_error.as_ref().filter(|(k, _)| *k == i).map(|(_, e)| e);
             let act = charts::show(ui, p, l, d, self.save.is_some(), error);
-            return self.on_charts(ui.ctx(), i, act.filter(|_| !self.shooting()));
+            return self.on_charts(ui.ctx(), window, i, act.filter(|_| !self.shooting()));
         }
         let (hub, edit) = (&mut self.hub, &mut self.edit);
         match self.page {
@@ -541,7 +549,8 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+    fn ui(&mut self, root: &mut egui::Ui, window: &mut eframe::Frame) {
+        let window = &*window;
         let ctx = root.ctx().clone();
         #[cfg(debug_assertions)]
         self.shots(&ctx);
@@ -581,7 +590,7 @@ impl eframe::App for App {
                 let top = ui.cursor().top() + 22.0;
                 let rect = Rect::from_min_max(pos2(left, top), pos2(right, f32::INFINITY));
                 let b = UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
-                let r = ui.scope_builder(b, |ui| self.page(ui, p)).response.rect;
+                let r = ui.scope_builder(b, |ui| self.page(ui, p, window)).response.rect;
                 let bottom = r.bottom() + 22.0;
                 let used = Rect::from_min_max(pos2(clip.left(), top), pos2(clip.right(), bottom));
                 ui.allocate_rect(used, Sense::hover());
@@ -1435,15 +1444,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Connect makes the device current only when none is; Disconnect turns it off, Connect
-    /// again starts it. (The demo hub's opener only fails: no Bluetooth.)
+    /// Connect stops a running search and makes the device current only when none is;
+    /// Disconnect turns it off, Connect again starts it. (The demo hub's opener only fails: no
+    /// Bluetooth.)
     #[test]
     fn devices_page_connects_and_disconnects() {
         use devices::Act;
         let ctx = egui::Context::default();
         let found = |id: &str| jkpulse::bt::Found { id: id.into(), ..other_found() };
         let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (rx, since) = (std::sync::mpsc::channel().1, Instant::now());
+        app.search = devices::Search::Running { rx, stop: stop.clone(), since, heard: vec![] };
         app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
+        let stopped = stop.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(stopped, "a search takes radio time from the link: it ends");
         assert_eq!((app.hub.devices.len(), app.cur), (2, Some(0)), "the current one stays");
         assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
         app.on_devices(&ctx, Some(Act::Disconnect(1)));

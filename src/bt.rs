@@ -173,7 +173,9 @@ mod other {
                 let a = adapter().await?;
                 a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
                 let p = find(&a, &f.id).await;
-                a.stop_scan().await.map_err(io_err)?;
+                // Never an error: the device found is the result. Another client may hold
+                // BlueZ's discovery or end it, and that says nothing about the scan.
+                let _ = a.stop_scan().await;
                 Ok::<_, io::Error>((a, p?))
             })?;
             match rt.block_on(setup(&p)) {

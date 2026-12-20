@@ -27,11 +27,12 @@ pub struct Found {
 /// What a scan saw of one device: name, id, RSSI, random address, advertises FFE0.
 type Seen = (String, String, Option<i16>, bool, bool);
 
-/// The devices that advertise FFE0, strongest first (no RSSI last).
-fn keep(v: Vec<Seen>) -> Vec<Found> {
+/// The devices that advertise FFE0, strongest first (no RSSI last). `require_rssi`: drop those
+/// with no RSSI too (on Linux they are devices BlueZ remembers but did not hear in this scan).
+fn keep(v: Vec<Seen>, require_rssi: bool) -> Vec<Found> {
     let mut found: Vec<Found> = v
         .into_iter()
-        .filter(|s| s.4)
+        .filter(|s| s.4 && (s.2.is_some() || !require_rssi))
         .map(|(name, id, rssi, random, _)| Found { name, id, rssi, random })
         .collect();
     found.sort_by_key(|f| Reverse(f.rssi));
@@ -53,7 +54,9 @@ async fn adapter() -> io::Result<Adapter> {
     adapters.into_iter().next().ok_or_else(none)
 }
 
-/// Scans for `secs` seconds; the devices that advertise FFE0, strongest first.
+/// Scans for `secs` seconds; the devices that advertise FFE0, strongest first. On Linux btleplug
+/// also lists every device BlueZ remembers; those not heard in this scan have no RSSI (seen on
+/// the bench, BlueZ 5.88) and are dropped, so `open` never waits on a battery that is not there.
 pub fn scan(secs: u64) -> io::Result<Vec<Found>> {
     runtime()?.block_on(async {
         let a = adapter().await?;
@@ -70,7 +73,7 @@ pub fn scan(secs: u64) -> io::Result<Vec<Found>> {
             seen.push((name, id, pr.rssi, random, pr.services.contains(&FFE0)));
         }
         a.stop_scan().await.map_err(io_err)?;
-        Ok(keep(seen))
+        Ok(keep(seen, cfg!(target_os = "linux")))
     })
 }
 
@@ -245,10 +248,19 @@ mod tests {
             seen("cached", None, true),
             seen("near", Some(-60), true),
         ];
-        let names: Vec<String> = keep(v).into_iter().map(|f| f.name).collect();
+        let names: Vec<String> = keep(v, false).into_iter().map(|f| f.name).collect();
         assert_eq!(names, ["near", "weak", "cached"]);
-        let one = keep(vec![("JK".into(), "id-1".into(), Some(-70), true, true)]);
+        let one = keep(vec![("JK".into(), "id-1".into(), Some(-70), true, true)], false);
         let want = Found { name: "JK".into(), id: "id-1".into(), rssi: Some(-70), random: true };
         assert_eq!(one, [want]);
+    }
+
+    #[test]
+    fn no_rssi_dropped_when_required() {
+        // BlueZ also lists the devices it remembers; those not heard in this scan have no RSSI.
+        let v = vec![seen("cached", None, true), seen("near", Some(-60), true)];
+        let names = |f: Vec<Found>| f.into_iter().map(|f| f.name).collect::<Vec<_>>();
+        assert_eq!(names(keep(v.clone(), true)), ["near"]);
+        assert_eq!(names(keep(v, false)), ["near", "cached"]);
     }
 }

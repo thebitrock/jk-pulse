@@ -1,0 +1,76 @@
+# Tests and builds every target on each push. A tag v* also publishes a GitHub release, but only
+# after all targets succeeded (needs: build), so a release never lacks a platform.
+# Linux uses glibc, not static musl; ubuntu-22.04 keeps the glibc floor at 2.35. Nothing is
+# installed from apt: libdbus is built from the vendored source (a C compiler is all it needs).
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-22.04, targets: 'x86_64-unknown-linux-gnu:linux-x86_64' }
+          - { os: ubuntu-22.04-arm, targets: 'aarch64-unknown-linux-gnu:linux-arm64' }
+          - { os: windows-latest, targets: 'x86_64-pc-windows-msvc:windows-x86_64' }
+          # One macOS job builds both: the hosted macOS pool is often short of runners, and a
+          # second queued job was repeatedly dropped ("not acquired by Runner").
+          - { os: macos-latest, targets: 'aarch64-apple-darwin:macos-arm64 x86_64-apple-darwin:macos-x86_64' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test --locked
+        timeout-minutes: 6
+      - name: build and package
+        shell: bash
+        run: |
+          v=${GITHUB_REF_NAME//\//-}
+          for tn in ${{ matrix.targets }}; do
+            t=${tn%%:*}; d=jkble-$v-${tn##*:}
+            rustup target add "$t"
+            cargo build --release --locked --target "$t"
+            mkdir "$d"
+            cp README.md LICENSE "$d"/
+            if [ "$RUNNER_OS" = Windows ]; then
+              cp "target/$t/release/jkble.exe" "$d"/
+              7z a "$d.zip" "$d" >/dev/null
+            else
+              cp "target/$t/release/jkble" "$d"/
+              tar czf "$d.tar.gz" "$d"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.os }}
+          path: |
+            jkble-*.tar.gz
+            jkble-*.zip
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum jkble-*.tar.gz jkble-*.zip > SHA256SUMS && cat SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        # pre-release until the tool has been verified on a real device
+        run: |
+          gh release create "$GITHUB_REF_NAME" jkble-*.tar.gz jkble-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
+            --prerelease --title "jkble $GITHUB_REF_NAME" --notes "Built by GitHub Actions from the tagged source.
+
+          **Not verified beyond the commands the README lists.** The tool can change a battery's settings: start with the read-only commands (scan, info, watch, get). See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."

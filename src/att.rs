@@ -264,11 +264,10 @@ mod socket {
     }
 
     impl AttLink {
-        /// Connects to `addr`, given in the order it is written (`AA:BB:CC:DD:EE:FF` is
-        /// `[0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]`), a random address if `random`. Then: MTU 517,
-        /// discovery, notifications on. The BMS's own requests are read and dropped, never
-        /// answered. Each answer is waited for 5 s; the connect itself waits as long as the
-        /// kernel does.
+        /// Connects to `addr`, given in the order it is written (the first byte of the text form
+        /// first), a random address if `random`. Then: MTU 517, discovery, notifications on. The
+        /// BMS's own requests are read and dropped, never answered. Each answer is waited for
+        /// 5 s; the connect itself waits as long as the kernel does.
         pub fn connect(addr: [u8; 6], random: bool) -> io::Result<AttLink> {
             let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
             // SAFETY: socket(2) with plain integer arguments; the result is checked below.

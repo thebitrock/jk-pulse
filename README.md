@@ -1,0 +1,64 @@
+# jkble
+
+A desktop Bluetooth client for JK-BMS batteries (JK-PB family, the JK02 protocol) on Linux,
+Windows and macOS. A command line now, a window later.
+
+> **Pre-release; verified only as listed below.** It can change a battery's settings. Start with
+> the read-only commands (`scan`, `info`, `watch`, `get`) and keep `set` and `cmd` for a battery
+> you can afford to experiment with. No warranty (MIT license).
+
+Verified on a device: nothing yet (not verified on a device yet).
+
+## Usage
+
+```
+jkble scan                          the JK-BMS devices in range: name, RSSI, id
+jkble keys                          every field key and command
+jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
+jkble watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
+jkble get NAME KEY...               the fields named
+jkble set NAME KEY VALUE [--confirm KEY] [--service NAME]
+                                    write one setting, then read it back
+jkble cmd NAME KEY [VALUE] --service NAME
+                                    send a command (`clock` with no VALUE: now)
+```
+
+- `NAME` is the device's advertised name or its id, as `scan` shows them; exactly one device must
+  match, otherwise the command lists what it saw and does nothing.
+- `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
+- `--csv FILE` must be a new file: an existing one is refused, never overwritten.
+- Passcodes stay masked except in `info --show-passcodes`.
+- The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
+  back is the one written.
+
+Guards on writes: a field marked Careful (and any write that carries a warning) needs
+`--confirm KEY`, repeating the field's key; a Service field and every command need
+`--service NAME`, the device's advertised name. Without the flag it needs, `set` and `cmd` show
+what they would do and send nothing.
+
+## Platforms
+
+- **Linux:** works without root, with `bluetoothd` running. The program talks ATT itself over its
+  own socket, because BlueZ's D-Bus GATT client shows no services of these modules.
+- **macOS:** allow Bluetooth for the terminal you run it in (System Settings, Privacy & Security,
+  Bluetooth). The id `scan` shows is a CoreBluetooth UUID, not an address. The binary is not signed
+  or notarized: allow it once with `xattr -d com.apple.quarantine jkble`.
+- **Windows:** nothing to note yet. The binary is not signed, so SmartScreen warns.
+
+## Download
+
+[Releases](https://github.com/thebitrock/jkble/releases): built by GitHub Actions from the tagged
+source for Linux x86_64/arm64 (glibc 2.35 or newer), Windows x86_64 and macOS arm64/x86_64, with
+`SHA256SUMS`.
+
+## Build
+
+`cargo build --release` (Rust stable). On Linux a C compiler is all it needs: libdbus is built
+from its vendored source. Tests: `cargo test`.
+
+Releases: push a tag `vX.Y.Z`; `.github/workflows/build.yml` tests and builds all targets and
+publishes a pre-release only when every target succeeded.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

@@ -41,14 +41,19 @@ fn is_read(code: u8) -> bool {
     code == 0x97 || code == 0x96
 }
 
-/// The frame type a read is answered with, before its ack (bluetooth-jk02.md 2: 0x97 → 0x03,
-/// 0x96 → 0x01 then 0x03).
-fn answer_of(code: u8) -> Option<u8> {
+/// The frames a read is answered with, before its ack (bluetooth-jk02.md 2: 0x97 → 0x03,
+/// 0x96 → 0x01 then 0x03); a write gets none.
+fn frames(code: u8) -> &'static [u8] {
     match code {
-        0x97 => Some(0x03),
-        0x96 => Some(0x01),
-        _ => None,
+        0x97 => &[0x03],
+        0x96 => &[0x01, 0x03],
+        _ => &[],
     }
+}
+
+/// The frame that tells a read's answer has come.
+fn answer_of(code: u8) -> Option<u8> {
+    frames(code).first().copied()
 }
 
 struct Sent {
@@ -71,10 +76,12 @@ pub struct Session {
     /// The start until Ready, then the last frame (or the moment of Ready if none came since).
     last_rx: Instant,
     silent: bool,
-    /// Acks that may still come for requests no longer in flight: one per request that got no
-    /// answer, one per resend. While any may, an ack is not sure to be its request's.
-    owed: u8,
-    /// No write or command goes before this: a late ack then finds nothing in flight.
+    /// Acks that may still come for requests no longer in flight, by the request's code, oldest
+    /// first: one per request that got no answer, one per resend. While any may, an ack is not
+    /// sure to be its request's.
+    owed: VecDeque<u8>,
+    /// No write or command goes before this, nor a read an owed copy could answer: a late ack
+    /// then finds nothing in flight.
     hold: Instant,
 }
 
@@ -87,7 +94,7 @@ impl Session {
             ready: false,
             last_rx: now,
             silent: false,
-            owed: 0,
+            owed: VecDeque::new(),
             hold: now,
         }
     }
@@ -116,24 +123,27 @@ impl Session {
             Rx::Ack(status) => match self.cur.take() {
                 // With nothing owed it can only be this read's own ack, its frame lost.
                 Some(mut s) if answer_of(s.req.code()).is_some() && !s.answered => {
-                    s.acked |= self.owed == 0;
-                    self.owed = self.owed.saturating_sub(1);
+                    s.acked |= self.owed.is_empty();
+                    self.owed.pop_front();
                     self.cur = Some(s);
                 }
-                None => self.owed = self.owed.saturating_sub(1),
+                None => {
+                    self.owed.pop_front();
+                }
                 Some(s) => {
                     let code = s.req.code();
-                    let certain = self.owed == 0;
+                    let certain = self.owed.is_empty();
                     out.push(Action::Emit(Event::Ack { code, status, certain }));
                     if is_read(code) {
                         if !certain {
                             self.hold = now + ACK_TIMEOUT;
                         }
                         // The BMS answers in order: its frame came after every earlier
-                        // request's answer, so only a second copy of this read is still owed.
+                        // request's answer (no owed copy could send it, see `pump`), so only a
+                        // second copy of this read is still owed.
                         // ponytail: assumed, not seen; the hold covers a BMS that does not.
                         if !s.resent {
-                            self.owed = 0;
+                            self.owed.clear();
                         }
                     }
                     if code == 0x96 && !self.ready {
@@ -161,14 +171,17 @@ impl Session {
             // Either way one more ack may come: the first copy's, or this one's, late; unless
             // this copy's ack came already.
             if !s.acked {
-                self.owed = self.owed.saturating_add(1);
+                self.owed.push_back(code);
             }
             if is_read(code) && !s.resent {
                 out.push(Action::Send(s.req));
                 self.cur = Some(Sent { resent: true, at: now, acked: false, ..s });
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
-                if !is_read(code) {
+                if is_read(code) {
+                    // Its copies may still be answered: a read they could answer waits.
+                    self.hold = now + ACK_TIMEOUT;
+                } else {
                     // What the BMS did with it is unknown: read it back (a late ack of this
                     // request comes before the 0x96's frame).
                     self.reread();
@@ -208,13 +221,25 @@ impl Session {
         }
     }
 
+    /// Whether an owed copy of a read could send `code`'s answer frame: it would be taken as
+    /// `code`'s, and that copy's ack as `code`'s own.
+    fn twin(&self, code: u8) -> bool {
+        answer_of(code).is_some_and(|a| self.owed.iter().any(|&c| frames(c).contains(&a)))
+    }
+
     /// Sends the next request if none is in flight (and, before Ready, if it is a handshake read).
+    /// A write waits for Ready and the hold; a read waits for the hold only while an owed copy
+    /// could answer it (that copy's ack, a stray, ends the wait sooner).
+    /// ponytail: past the hold such a copy is taken as lost; one answered later still would
+    /// complete the read and clear `owed`. Counting it owed for good would leave every later
+    /// answer uncertain when only the first copy was ever answered.
     fn pump(&mut self, now: Instant, out: &mut Vec<Action>) {
         if self.cur.is_some() || now < self.start {
             return;
         }
         let Some(&req) = self.queue.front() else { return };
-        if !is_read(req.code()) && (!self.ready || now < self.hold) {
+        let read = is_read(req.code());
+        if (!read && !self.ready) || (now < self.hold && (!read || self.twin(req.code()))) {
             return;
         }
         self.queue.pop_front();
@@ -380,6 +405,66 @@ mod tests {
         assert_eq!(s.tick(ms(t0, 9500)), vec![Action::Send(write_0x6b())]);
         let a = s.on_rx(ack(OK), ms(t0, 9600));
         assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
+    }
+
+    /// A BMS that answers in order, from 500 ms (after `ready_session`) to `end` ms: the n-th
+    /// request sent here `lags[n]` ms after it went (100 if the list is shorter), never before
+    /// the one sent before it. A read gets its frames, then its ack; a write its ack. Each ack
+    /// carries the index of its request in its status. Returns the codes sent, in order, and
+    /// every Ack the session told.
+    fn in_order_bms(s: &mut Session, t0: Instant, lags: &[u64], end: u64) -> (Vec<u8>, Vec<Event>) {
+        let (mut sent, mut acks, mut free) = (Vec::new(), Vec::new(), 0);
+        let mut due: VecDeque<(u64, Rx)> = VecDeque::new();
+        for n in (500..=end).step_by(50) {
+            let mut out = Vec::new();
+            while due.front().is_some_and(|d| d.0 <= n) {
+                out.extend(s.on_rx(due.pop_front().unwrap().1, ms(t0, n)));
+            }
+            out.extend(s.tick(ms(t0, n)));
+            for a in out {
+                match a {
+                    Action::Send(r) => {
+                        let at = (n + lags.get(sent.len()).copied().unwrap_or(100)).max(free);
+                        let kinds: &[u8] = match r.code() {
+                            0x96 => &[0x01, 0x03],
+                            0x97 => &[0x03],
+                            _ => &[],
+                        };
+                        due.extend(kinds.iter().map(|&k| (at, frame(k))));
+                        due.push_back((at + 50, ack(AckStatus::Other(0xEE, sent.len() as u8))));
+                        free = at + 100;
+                        sent.push(r.code());
+                    }
+                    Action::Emit(e @ Event::Ack { .. }) => acks.push(e),
+                    Action::Emit(_) => {}
+                }
+            }
+        }
+        (sent, acks)
+    }
+
+    /// Plan 1's final re-review, minor 1: a 0x96 queued behind a 0x96 that was resent (lags 1)
+    /// or got no answer (lags 2), then a write. The first read's copies are answered late, the
+    /// next 0x96 its own 4 s late (as one answer on the bench): an ack taken as certain is
+    /// always its own request's, so the write's is never another's.
+    #[test]
+    fn read_behind_a_resent_read_never_makes_a_false_certain() {
+        for lags in [[3100, 300, 4000], [6500, 0, 4000]] {
+            let t0 = Instant::now();
+            let mut s = ready_session(t0);
+            s.queue(read_settings());
+            s.queue(read_settings());
+            s.queue(write_0x6b());
+            let (sent, acks) = in_order_bms(&mut s, t0, &lags, 20_000);
+            let writes = acks.iter().filter(|e| matches!(e, Event::Ack { code: 0x6B, .. }));
+            assert_eq!(writes.count(), 1, "{lags:?}: {acks:?}");
+            for e in &acks {
+                if let &Event::Ack { code, status: AckStatus::Other(_, i), certain: true } = e {
+                    let whose = sent[i as usize];
+                    assert_eq!(whose, code, "{lags:?}: request {i}'s ack taken as {code:#x}'s");
+                }
+            }
+        }
     }
 
     /// Plan 1's final re-review, minor 2: a write's answer may be another's, so what it did is

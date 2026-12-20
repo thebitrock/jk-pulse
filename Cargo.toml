@@ -1,0 +1,27 @@
+[package]
+name = "jkble"
+version = "0.1.0"
+edition = "2024"
+description = "Bluetooth client for JK-BMS batteries (JK02 protocol): CLI and library."
+license = "MIT"
+repository = "https://github.com/thebitrock/jkble"
+
+[dependencies]
+btleplug = "0.13"
+tokio = { version = "1", features = ["rt", "time", "macros"] }
+futures = "0.3"
+uuid = "1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+# vendored: this PC has no dbus-1 headers
+dbus = { version = "0.9", features = ["vendored"] }
+
+# Task 1 declares every dependency the plan needs before any module uses it.
+# Remove this once the last of them is used.
+[lints.cargo]
+unused_dependencies = "allow"
+
+[profile.release]
+strip = true
+lto = true

@@ -4,14 +4,14 @@
 //! session on a driver thread; its events are read here.
 
 use jkble::bt::{self, Found};
+use jkble::csv;
 use jkble::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
 use jkble::frame::{AckStatus, Frame, Request};
 use jkble::guard::{Missing, guard_ok, list, named, pick, service_ok};
 use jkble::link::{DeviceEvent, drive};
 use jkble::session::Event;
 use std::collections::{HashMap, HashSet};
-use std::fs::{File, OpenOptions};
-use std::io::{self, ErrorKind, Write as _};
+use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -480,7 +480,7 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
 
 fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
     let mut out = match csv {
-        Some(p) => match open_csv(p) {
+        Some(p) => match csv::open_new(Path::new(p)) {
             Ok(file) => Some((p, file)),
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                 return Err(format!("{p} already exists: pick another name or remove it"));
@@ -499,7 +499,7 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
                 println!("{:8.1} s  {}", t0.elapsed().as_secs_f64(), watch_line(&t));
                 // Straight to the file, a row at a time: Ctrl-C loses nothing written.
                 if let Some((p, file)) = &mut out {
-                    let row = format!("{}\n", csv_row(unix_now(), &t));
+                    let row = format!("{}\n", csv::row(unix_now(), &t));
                     file.write_all(row.as_bytes()).map_err(|e| format!("{p}: {e}"))?;
                 }
             }
@@ -510,14 +510,6 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
             _ => {}
         }
     }
-}
-
-/// A new CSV file at `path` with its header. An existing file is refused, never overwritten: it
-/// may hold an earlier capture.
-fn open_csv(path: impl AsRef<Path>) -> io::Result<File> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    file.write_all(format!("{}\n", csv_header()).as_bytes())?;
-    Ok(file)
 }
 
 /// Connects to `name`, however many attempts it takes (Ctrl-C ends it).
@@ -564,31 +556,10 @@ fn watch_line(t: &[u8; 300]) -> String {
     line
 }
 
-fn telemetry_fields() -> impl Iterator<Item = &'static Field> {
-    FIELDS.iter().filter(|f| f.block == Block::Telemetry)
-}
-
-/// The CSV header of `watch --csv`: `time`, then every telemetry key. Nothing of the settings
-/// or of frame 0x03 (passcodes, serial, names) goes into the file.
-fn csv_header() -> String {
-    let keys = telemetry_fields().map(|f| f.key);
-    std::iter::once("time").chain(keys).collect::<Vec<_>>().join(",")
-}
-
-/// One CSV row: unix time, then every telemetry value as a plain number (`NA`: no sensor).
-fn csv_row(time: f64, t: &[u8; 300]) -> String {
-    let plain = |f: &Field| {
-        let s = f.show(t, false);
-        s.strip_suffix(f.unit).unwrap_or(&s).trim_end().to_string()
-    };
-    let values = telemetry_fields().map(plain);
-    std::iter::once(format!("{time:.3}")).chain(values).collect::<Vec<_>>().join(",")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkble::fields::{FIELDS, byte, field};
+    use jkble::fields::{byte, field};
     use jkble::frame::AckStatus;
     use jkble::session::Event;
     use std::sync::mpsc::channel;
@@ -718,46 +689,6 @@ mod tests {
 
     fn telemetry() -> [u8; 300] {
         *include_bytes!("../tests/vectors/v19.30-telemetry.bin")
-    }
-
-    #[test]
-    fn csv_header_lists_telemetry_keys() {
-        let h = csv_header();
-        let cols: Vec<&str> = h.split(',').collect();
-        assert_eq!(cols[0], "time");
-        let tel: Vec<&str> =
-            FIELDS.iter().filter(|f| f.block == Block::Telemetry).map(|f| f.key).collect();
-        assert_eq!(cols[1..], tel[..]);
-        assert!(cols.contains(&"pack_voltage") && cols.contains(&"cell_32"));
-        // Telemetry only: no settings, and none of frame 0x03 (passcodes, serial, names).
-        for k in ["bt_passcode", "setup_passcode", "serial", "bt_name", "cell_ovp", "model"] {
-            assert!(!cols.contains(&k), "{k}");
-        }
-        // A row has a value under every column: plain numbers, no units.
-        let row = csv_row(1_766_000_000.25, &telemetry());
-        let vals: Vec<&str> = row.split(',').collect();
-        assert_eq!(vals.len(), cols.len());
-        assert_eq!(vals[0], "1766000000.250");
-        let v = field("pack_voltage").unwrap().show(&telemetry(), false);
-        let i = cols.iter().position(|&c| c == "pack_voltage").unwrap();
-        assert_eq!(format!("{} V", vals[i]), v);
-    }
-
-    #[test]
-    fn csv_file_is_never_overwritten() {
-        let dir = std::env::temp_dir().join(format!("jkble-csv-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
-        std::fs::create_dir_all(&dir).unwrap();
-        // A new path: the header, once.
-        let new = dir.join("new.csv");
-        drop(open_csv(&new).unwrap());
-        assert_eq!(std::fs::read_to_string(&new).unwrap(), format!("{}\n", csv_header()));
-        // A file that is there (an earlier capture): refused, left as it was.
-        let old = dir.join("old.csv");
-        std::fs::write(&old, "time,soc\n1766000000.000,87\n").unwrap();
-        assert_eq!(open_csv(&old).unwrap_err().kind(), ErrorKind::AlreadyExists);
-        assert_eq!(std::fs::read_to_string(&old).unwrap(), "time,soc\n1766000000.000,87\n");
-        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

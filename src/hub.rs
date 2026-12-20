@@ -109,6 +109,8 @@ pub struct Device {
     pub info: Option<Frame>,
     /// A sample per telemetry frame, the last 2 hours, oldest first.
     pub history: VecDeque<Sample>,
+    /// When the last telemetry frame came (kept past the history's 2 hours).
+    pub telemetry_at: Option<Instant>,
     pub write: Option<WriteState>,
     /// Frames stored so far.
     pub frames_seen: u64,
@@ -134,6 +136,7 @@ impl Device {
             telemetry: None,
             info: None,
             history: VecDeque::new(),
+            telemetry_at: None,
             write: None,
             frames_seen: 0,
             csv_error: None,
@@ -219,6 +222,7 @@ impl Device {
     fn frame(&mut self, f: Frame, at: Instant, wall: SystemTime) {
         if f[4] == 2 {
             self.history.push_back(sample(&f, at));
+            self.telemetry_at = Some(at);
             self.row(&f, wall);
         }
         let slot = match f[4] {
@@ -291,7 +295,7 @@ impl Hub {
     pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
         let mut d = Device::new(found, LinkState::Ready);
         (d.settings, d.telemetry, d.info) = (Some(settings), Some(telemetry), Some(info));
-        d.frames_seen = 3;
+        (d.frames_seen, d.telemetry_at) = (3, Some(Instant::now()));
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
     }
@@ -887,6 +891,10 @@ mod tests {
         hub.poll(min(302));
         let h = &hub.devices[0].history;
         assert_eq!((h.len(), h[0].t), (1, min(301)));
+        // The last frame's time outlives its sample: a page can say how old its data is.
+        hub.poll(min(500));
+        let d = &hub.devices[0];
+        assert_eq!((d.history.len(), d.telemetry_at), (0, Some(min(301))));
     }
 
     #[test]

@@ -10,7 +10,6 @@ use eframe::egui::{
     self, Align, CursorIcon, FontFamily, FontId, Frame, Label, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, pos2, vec2,
 };
-use jkble::fields::field;
 
 /// The page for the telemetry `t`, the settings `s` and the device info (once read); true when
 /// the cells row was clicked: the window then shows the Cells page.
@@ -32,7 +31,7 @@ pub fn show(
     let right = |ui: &mut egui::Ui| {
         card(ui, p, |ui| to_cells = state(ui, p, l, &o, &c));
         ui.add_space(GAP);
-        card(ui, p, |ui| about(ui, p, l, &o, s, info));
+        card(ui, p, |ui| about(ui, p, l, &o, info));
     };
     two_cols(ui, 0.58, left, right);
     to_cells
@@ -83,7 +82,13 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
         let v = format!("{:.2} {}", o.volts, l.unit("V"));
         big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v);
         let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));
-        big_value(&mut c[1], p, l.t("Current", "Струм"), a);
+        // While current flows, the protection it runs against: "Струм, межа 80 А".
+        let current = match o.limit_a {
+            Some(x) => format!("{}, {} {x:.0} {}", l.t("Current", "Струм"), l.t("limit", "межа"),
+                l.unit("A")),
+            None => l.t("Current", "Струм").into(),
+        };
+        big_value(&mut c[1], p, &current, a);
         let w = format!("{:.0} {}", o.watts, l.unit("W"));
         big_value(&mut c[2], p, l.t("Power", "Потужність"), w);
     });
@@ -121,8 +126,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     });
     switches(ui, p, l, o, c);
     row(ui, p, l.t("Charge stage", "Стадія заряду"), false, |ui| {
-        // The byte reads Bulk whenever float charging is off: a stage only while charging.
-        match o.stage.filter(|_| o.flow == Flow::Charging) {
+        match o.stage {
             Some((en, uk)) => value(ui, p, l.t(en, uk)),
             None => ui.label(RichText::new("—").size(14.5).color(p.muted)),
         };
@@ -155,8 +159,8 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     go
 }
 
-/// The switches row: the charge and discharge MOSFETs and the balancer as pills, beside the
-/// label when they fit, else on a line of their own under it.
+/// The switches row: the charge and discharge MOSFETs, the pre-discharge while on and the
+/// balancer as pills, beside the label when they fit, else on a line of their own under it.
 fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     type Pair = (&'static str, &'static str);
     // A MOSFET's pill: its name, the hover when on and when off.
@@ -172,19 +176,24 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     } else {
         (l.t("Balancer idle", "Баланс чекає").into(), p.muted, p.grey_bg, None)
     };
+    let precharge = o.precharge.then(|| {
+        (l.t("Pre-charge", "Передзаряд").to_string(), p.warn, p.warn_bg, None)
+    });
     let pills = [
-        mos(o.charge_mos, [
+        Some(mos(o.charge_mos, [
             ("Charge", "Заряд"),
             ("Charge MOSFET on", "MOSFET заряду відкритий"),
             ("Charge MOSFET off", "MOSFET заряду закритий"),
-        ]),
-        mos(o.discharge_mos, [
+        ])),
+        Some(mos(o.discharge_mos, [
             ("Discharge", "Розряд"),
             ("Discharge MOSFET on", "MOSFET розряду відкритий"),
             ("Discharge MOSFET off", "MOSFET розряду закритий"),
-        ]),
-        balancer,
+        ])),
+        precharge,
+        Some(balancer),
     ];
+    let pills: Vec<_> = pills.into_iter().flatten().collect();
     let label = l.t("Switches", "Ключі");
     // A pill is its text and 9 px on each side; 16 px at least between the label and them.
     let width = |t: &str, size, fam| {
@@ -192,24 +201,32 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         ui.ctx().fonts_mut(|f| f.layout_no_wrap(t.into(), font, p.text).size().x)
     };
     let gap = ui.spacing().item_spacing.x;
-    let need: f32 = pills.iter().map(|x| width(&x.0, 13.0, bold()) + 18.0 + gap).sum();
+    let widths: Vec<f32> = pills.iter().map(|x| width(&x.0, 13.0, bold()) + 18.0 + gap).collect();
+    let need: f32 = widths.iter().sum();
     let fits = width(label, 14.5, FontFamily::Proportional) + 16.0 + need < ui.available_width();
-    let add = |ui: &mut egui::Ui| {
-        // Right to left: the balancer, discharge, charge.
-        for (text, fg, bg, hover) in pills.iter().rev() {
-            let r = ui.scope(|ui| pill(ui, text, *fg, *bg)).response;
-            if let Some(h) = hover {
-                r.on_hover_text(*h);
-            }
+    let add = |ui: &mut egui::Ui, (text, fg, bg, hover): &(String, _, _, Option<&str>)| {
+        let r = ui.scope(|ui| pill(ui, text, *fg, *bg)).response;
+        if let Some(h) = hover {
+            r.on_hover_text(*h);
         }
     };
     if fits {
-        return row(ui, p, label, false, add);
+        // Right to left: the balancer first.
+        return row(ui, p, label, false, |ui| pills.iter().rev().for_each(|x| add(ui, x)));
     }
+    // On lines of their own, left to right, as many on a line as fit (a pill is a frame: egui's
+    // wrapping layout cannot move it whole to the next line).
     row(ui, p, label, true, |_| {});
-    let line = Layout::right_to_left(Align::Center);
-    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), line, add);
-    ui.add_space(4.0);
+    let (max, mut from, mut used) = (ui.available_width(), 0, 0.0);
+    for i in 0..=pills.len() {
+        if i == pills.len() || (used + widths[i] > max && i > from) {
+            ui.horizontal(|ui| pills[from..i].iter().for_each(|x| add(ui, x)));
+            ui.add_space(3.0);
+            (from, used) = (i, 0.0);
+        }
+        used += widths.get(i).copied().unwrap_or(0.0);
+    }
+    ui.add_space(1.0);
     separator(ui, p);
 }
 
@@ -231,16 +248,21 @@ fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) -> egui::Response {
     resp
 }
 
-/// The model and versions (once the device info is read); the cell count and rated capacity.
-fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, s: &[u8; 300], i: Option<&[u8; 300]>) {
-    let show = |key: &str, f: &[u8; 300]| field(key).map(|x| x.show(f, false)).unwrap_or_default();
-    if let Some(i) = i {
-        let (m, hw, fw) =
-            (show("model", i), show("hardware_version", i), show("firmware_version", i));
+/// The model and versions (once the device info is read); the cell count, the cell type the
+/// OVP suggests and the rated capacity.
+fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&[u8; 300]>) {
+    if let Some(i) = info {
+        let [m, hw, fw] = model::versions(i);
         note(ui, p, format!("{m}  ·  {hw} / {fw}"), 14.0);
     }
-    let (cells, rated) = (l.t("Cells", "Комірок"), l.t("rated capacity", "ємність за паспортом"));
-    let n = show("cell_count", s);
-    let text = format!("{cells} {n}, {rated} {:.0} {}", o.nominal_ah, l.unit("Ah"));
+    let (cells, likely) = (l.t("Cells", "Комірок"), l.t("likely", "ймовірно"));
+    let rated = l.t("rated capacity", "ємність за паспортом");
+    let text = format!(
+        "{cells} {}, {likely} {}, {rated} {:.0} {}",
+        o.cells,
+        o.cell_type,
+        o.nominal_ah,
+        l.unit("Ah")
+    );
     note(ui, p, text, 13.0);
 }

@@ -60,9 +60,10 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
 
 /// Spread, average, the lowest and highest cells, the balancer.
 fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
-    // "№n" of the first cell `f` picks; "—" when the BMS names a cell that is not present.
+    // "№n" ("#n" in English) of the first cell `f` picks; "—" when the BMS names a cell that
+    // is not present.
     let no = |f: fn(&Cell) -> bool| match c.cells.iter().find(|x| f(x)) {
-        Some(x) => format!("№{}", x.n),
+        Some(x) => format!("{}{}", l.t("#", "№"), x.n),
         None => "—".into(),
     };
     let balancer = if c.balancing {
@@ -99,15 +100,17 @@ fn cell(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, x: &Cell) {
         ui.set_min_height(34.0);
         let n = RichText::new(x.n.to_string()).size(13.0);
         let n = n.color(if color == p.text { p.muted } else { color });
-        ui.add_sized(vec2(22.0, 20.0), Label::new(n));
-        // The mark takes the gap between the number and the voltage: the columns stay where
-        // the mock-up has them (1 px off).
+        // The mark takes the mock-up's 8 px gap between the number and the voltage (the gap
+        // after a widget is the spacing in force when it is added): 22 + 0 + 7 + 1 = 30, the
+        // voltage where the mock-up has it.
         let gap = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.add_sized(vec2(22.0, 20.0), Label::new(n));
         ui.spacing_mut().item_spacing.x = 1.0;
         mark(ui, l, c, x, color);
+        ui.spacing_mut().item_spacing.x = gap;
         let v = RichText::new(format!("{:.3}", x.volts)).size(15.0).family(bold()).color(color);
         ui.add_sized(vec2(52.0, 20.0), Label::new(v));
-        ui.spacing_mut().item_spacing.x = gap;
         // The bar: the deviation from the centre line, to ± the scale at the ends.
         let bw = ui.available_width() - 120.0;
         let (r, _) = ui.allocate_exact_size(vec2(bw, 10.0), Sense::hover());

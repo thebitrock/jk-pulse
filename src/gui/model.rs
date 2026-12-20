@@ -39,9 +39,18 @@ pub struct Overview {
     pub charge_mos: bool,
     pub discharge_mos: bool,
     pub balancing: bool,
-    /// Bulk, Absorption or Float as (English, Ukrainian). The byte is 0 (Bulk) whenever float
-    /// charging is off, so a page may show it only while charging.
+    /// The pre-discharge (pre-charge of the load) is on.
+    pub precharge: bool,
+    /// Bulk, Absorption or Float as (English, Ukrainian), only while charging: the byte is 0
+    /// (Bulk) whenever float charging is off.
     pub stage: Option<(&'static str, &'static str)>,
+    /// The over-current protection the current runs against: the charge one while charging,
+    /// the discharge one while discharging (A).
+    pub limit_a: Option<f64>,
+    /// The cell count of the settings.
+    pub cells: u32,
+    /// "NCM", "LFP" or "LTO", guessed from the cell OVP (`cell_type`).
+    pub cell_type: &'static str,
     /// To full while charging, to empty while discharging.
     pub time_left: Option<Duration>,
     /// The set alarms that are faults; `alarms(t)` has every set bit.
@@ -121,6 +130,29 @@ fn balance(t: &[u8; 300]) -> Balance {
     }
 }
 
+/// The cell chemistry guessed from the cell OVP, as the app does: above 3.8 V NCM, from 3.0 V
+/// LFP, below that LTO. A guess: a user may set any OVP.
+fn cell_type(ovp: f64) -> &'static str {
+    match ovp {
+        v if v > 3.8 => "NCM",
+        v if v >= 3.0 => "LFP",
+        _ => "LTO",
+    }
+}
+
+/// A frame's text by its table key (as `num`).
+fn text(f: &[u8; 300], key: &str) -> String {
+    match field(key).unwrap_or_else(|| panic!("no field {key}")).read(f) {
+        Value::Text(t) => t,
+        Value::Num(_) => panic!("{key} is a number"),
+    }
+}
+
+/// The model, hardware and firmware versions of a device info frame.
+pub fn versions(info: &[u8; 300]) -> [String; 3] {
+    ["model", "hardware_version", "firmware_version"].map(|k| text(info, k))
+}
+
 pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
     let amps = num(t, "pack_current");
     let flow = match amps {
@@ -151,12 +183,21 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
         charge_mos: num(t, "charge_mos_on") != 0.0,
         discharge_mos: num(t, "discharge_mos_on") != 0.0,
         balancing: balance(t) != Balance::Off,
+        precharge: num(t, "precharge_on") != 0.0,
         stage: match num(t, "charge_stage") as u32 {
             0 => Some(("Bulk", "Основний")),
             1 => Some(("Absorption", "Насичення")),
             2 => Some(("Float", "Підтримка")),
             _ => None,
+        }
+        .filter(|_| flow == Flow::Charging),
+        limit_a: match flow {
+            Flow::Charging => Some(num(s, "charge_ocp")),
+            Flow::Discharging => Some(num(s, "discharge_ocp")),
+            Flow::Idle => None,
         },
+        cells: num(s, "cell_count") as u32,
+        cell_type: cell_type(num(s, "cell_ovp")),
         time_left: time_left(flow, amps, remaining_ah, nominal_ah),
         alarms: alarms(t).into_iter().filter(|a| a.fault).collect(),
     }
@@ -200,8 +241,9 @@ pub fn cells(t: &[u8; 300]) -> Cells {
     }
 }
 
-/// The 0x12A0 alarm word's bits (`register-map.md` 3), English and Ukrainian, by bit number.
-const ALARMS: [(&str, &str); 29] = [
+/// The 0x12A0 alarm word's bits (`register-map.md` 3), English and Ukrainian, by bit number;
+/// 29 to 31 are not described, but a set one is shown all the same.
+const ALARMS: [(&str, &str); 32] = [
     ("Balance-wire resistance abnormal", "Опір балансувального дроту поза нормою"),
     ("MOSFET over-temperature", "Перегрів MOSFET"),
     ("Cell count differs from the settings", "Кількість комірок не збігається з налаштуванням"),
@@ -231,6 +273,9 @@ const ALARMS: [(&str, &str); 29] = [
     ("Discharge over-current, level 3", "Перевищення струму розряду, рівень 3"),
     ("Discharge under-temperature warning", "Попередження: занадто холодно для розряду"),
     ("GPS remote lock", "Віддалене блокування через GPS"),
+    ("Alarm bit 29 (not described)", "Біт тривоги 29 (не описаний)"),
+    ("Alarm bit 30 (not described)", "Біт тривоги 30 (не описаний)"),
+    ("Alarm bit 31 (not described)", "Біт тривоги 31 (не описаний)"),
 ];
 
 /// The telemetry field that counts down to the release of an alarm's protection
@@ -314,8 +359,10 @@ mod tests {
         close(o.nominal_ah, 100.0);
         close(o.remaining_ah, 98.251);
         assert_eq!((o.cycles, o.soh), (2, 100.0));
-        assert!(o.charge_mos && o.discharge_mos && !o.balancing);
-        assert_eq!(o.stage, Some(("Bulk", "Основний")));
+        assert!(o.charge_mos && o.discharge_mos && !o.balancing && !o.precharge);
+        // Idle: no stage (the byte says Bulk) and no limit to run against.
+        assert_eq!((o.stage, o.limit_a), (None, None));
+        assert_eq!((o.cells, o.cell_type), (16, "LFP"));
         assert_eq!(o.time_left, None);
         assert!(o.alarms.is_empty());
     }
@@ -347,12 +394,31 @@ mod tests {
         // A state the map does not describe: neither page says balancing.
         let t = with(T, "balance_state", &[3]);
         assert!(!overview(&t, S).balancing && !cells(&t).balancing);
-        let t = with(T, "charge_stage", &[1]);
+        // The stage only while charging.
+        let t = with(&amps(10_000), "charge_stage", &[0]);
+        assert_eq!(overview(&t, S).stage, Some(("Bulk", "Основний")));
+        let t = with(&amps(10_000), "charge_stage", &[1]);
         assert_eq!(overview(&t, S).stage, Some(("Absorption", "Насичення")));
-        let t = with(T, "charge_stage", &[2]);
+        let t = with(&amps(10_000), "charge_stage", &[2]);
         assert_eq!(overview(&t, S).stage, Some(("Float", "Підтримка")));
-        let t = with(T, "charge_stage", &[9]);
+        let t = with(&amps(10_000), "charge_stage", &[9]);
         assert_eq!(overview(&t, S).stage, None);
+        let t = with(&amps(-10_000), "charge_stage", &[1]);
+        assert_eq!(overview(&t, S).stage, None);
+        let t = with(T, "precharge_on", &[1]);
+        assert!(overview(&t, S).precharge);
+    }
+
+    #[test]
+    fn current_limits_cell_type_and_versions() {
+        // The settings vector: charge OCP 80 A, discharge OCP 100 A, cell OVP 3.6 V.
+        assert_eq!(overview(&amps(10_000), S).limit_a, Some(80.0));
+        assert_eq!(overview(&amps(-10_000), S).limit_a, Some(100.0));
+        let ovp = |mv: u32| overview(T, &with(S, "cell_ovp", &mv.to_le_bytes())).cell_type;
+        assert_eq!([ovp(4200), ovp(3801), ovp(3800), ovp(3000), ovp(2999)],
+            ["NCM", "NCM", "LFP", "LFP", "LTO"]);
+        const I: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
+        assert_eq!(versions(I), ["JK-PB2A16S20P", "19A", "19.30"]);
     }
 
     #[test]
@@ -483,9 +549,9 @@ mod tests {
 
     #[test]
     fn every_alarm_bit_has_both_names() {
-        let t = with(T, "alarms", &0x1FFF_FFFFu32.to_le_bytes());
+        let t = with(T, "alarms", &u32::MAX.to_le_bytes());
         let a = alarms(&t);
-        assert_eq!(a.iter().map(|a| a.bit).collect::<Vec<_>>(), (0..29).collect::<Vec<_>>());
+        assert_eq!(a.iter().map(|a| a.bit).collect::<Vec<_>>(), (0..32).collect::<Vec<_>>());
         for x in &a {
             assert!(!x.en.is_empty() && !x.uk.is_empty() && x.en != x.uk, "bit {}", x.bit);
             assert_eq!(x.fault, x.bit != 4, "bit {}", x.bit);

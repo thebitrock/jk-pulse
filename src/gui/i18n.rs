@@ -47,7 +47,7 @@ impl Lang {
         v.replace('-', "\u{2212}")
     }
 
-    /// A duration as FlatJack writes it: "3 d 4 h", "2 h 15 min", "8 min".
+    /// A duration as FlatJack writes it: "3 d 4 h", "2 h 15 min", "8 min", "< 1 min".
     pub fn dur(self, d: Duration) -> String {
         let s = d.as_secs();
         let (days, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
@@ -55,7 +55,8 @@ impl Lang {
         match () {
             _ if days > 0 => format!("{days} {d_} {h} {h_}"),
             _ if h > 0 => format!("{h} {h_} {m} {m_}"),
-            _ => format!("{m} {m_}"),
+            _ if m > 0 => format!("{m} {m_}"),
+            _ => format!("< 1 {m_}"),
         }
     }
 
@@ -110,6 +111,7 @@ mod tests {
     fn numbers_as_the_pages_write_them() {
         let m = |s: u64| Lang::Uk.dur(Duration::from_secs(s));
         assert_eq!(m(8 * 60 + 59), "8 хв");
+        assert_eq!((m(59), Lang::En.dur(Duration::ZERO)), ("< 1 хв".into(), "< 1 min".into()));
         assert_eq!(m(2 * 3600 + 15 * 60), "2 год 15 хв");
         assert_eq!(Lang::En.dur(Duration::from_secs(3 * 86400 + 4 * 3600 + 7)), "3 d 4 h");
         assert_eq!(signed(1.5, 2), "+1.50");

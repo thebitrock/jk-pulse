@@ -168,6 +168,9 @@ impl App {
         };
         // A page shows only frames the device sent: never a placeholder.
         let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
+        if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
+            stale(ui, p, l, &d.state, at.elapsed());
+        }
         match (self.page, t, s) {
             (Page::Overview, Some(t), Some(s)) => {
                 if overview::show(ui, p, l, t, s, d.info.as_deref()) {
@@ -179,6 +182,27 @@ impl App {
             _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
         }
     }
+}
+
+/// Above the readout pages while the link is not up: how old the numbers below are, in the
+/// warning colour. Repaints each second, so the age counts on.
+fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, state: &LinkState, age: Duration) {
+    let age = match age.as_secs() {
+        s if s < 60 => format!("{s} {}", l.unit("s")),
+        _ => l.dur(age),
+    };
+    let why = match state {
+        LinkState::Off => l.t("disconnected", "пристрій відключено"),
+        _ => l.t("link lost", "зв'язок втрачено"),
+    };
+    let text = format!("⚠ {} {age} {}, {why}", l.t("Data from", "Дані"), l.t("ago", "тому"));
+    let fill = Frame::new().fill(p.warn_bg).corner_radius(8).inner_margin(Margin::symmetric(10, 6));
+    fill.show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.label(RichText::new(text).size(13.5).color(p.warn));
+    });
+    ui.add_space(theme::GAP);
+    ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
 /// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
@@ -279,11 +303,13 @@ fn poke(f: &mut [u8; 300], key: &str, le: &[u8]) {
 
 /// The telemetry vector with the states it does not show (its type byte kept): 12.5 A of
 /// charging in absorption, the highest cell (#8) balanced at 420 mA, cell 3's lead alarm at
-/// 180 mΩ, and alarm bits 0 (a fault: the balance wire) and 4 (a state: fully charged, its
-/// countdown at 30 s).
+/// 180 mΩ, alarm bits 0 (a fault: the balance wire) and 4 (a state: fully charged, its
+/// countdown at 30 s), the discharge MOSFET closed and sensor T3 absent.
 #[cfg(debug_assertions)]
 fn busy_telemetry() -> [u8; 300] {
     let mut t = *TELEMETRY;
+    poke(&mut t, "discharge_mos_on", &[0]);
+    poke(&mut t, "temperature_3", &(-2000i16).to_le_bytes());
     poke(&mut t, "pack_current", &12_500i32.to_le_bytes());
     poke(&mut t, "pack_power", &665_363u32.to_le_bytes());
     poke(&mut t, "charge_stage", &[1]);
@@ -296,6 +322,29 @@ fn busy_telemetry() -> [u8; 300] {
     t
 }
 
+/// The telemetry vector discharging at 20 A with the pre-discharge on (the shots show it as
+/// data 42 s old, the link lost).
+#[cfg(debug_assertions)]
+fn drain_telemetry() -> [u8; 300] {
+    let mut t = *TELEMETRY;
+    poke(&mut t, "pack_current", &(-20_000i32).to_le_bytes());
+    poke(&mut t, "pack_power", &1_064_580u32.to_le_bytes());
+    poke(&mut t, "precharge_on", &[1]);
+    t
+}
+
+/// What a shot's device sends.
+#[cfg(debug_assertions)]
+#[derive(Clone, Copy, PartialEq)]
+enum Data {
+    /// The telemetry vector.
+    Vector,
+    /// `busy_telemetry`.
+    Busy,
+    /// `drain_telemetry`, the link lost 42 s after it.
+    Stale,
+}
+
 /// One screenshot of `JKBLE_SHOTS`.
 #[cfg(debug_assertions)]
 struct Shot {
@@ -305,8 +354,7 @@ struct Shot {
     lang: Lang,
     /// False: no device chosen.
     device: bool,
-    /// `busy_telemetry` instead of the vector.
-    busy: bool,
+    data: Data,
     /// Where the page is scrolled to: its top, middle or end (the Status page's alarms).
     at: Align,
     /// 900 × 600, the minimum size: these come last, the window stays small.
@@ -314,42 +362,50 @@ struct Shot {
 }
 
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
-/// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the same at
-/// the minimum size (`min-…`, the Status page also at its middle and end).
+/// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
+/// discharging one (`stale-…`); the same at the minimum size (`min-…`, the Status page also at
+/// its middle and end).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
-    let shot = |prefix: &str, page: Page, theme, lang, busy, at, small| {
+    use Data::{Busy, Stale, Vector};
+    let shot = |prefix: &str, page: Page, theme, lang, data, at, small| {
         let t = if theme == Light { "light" } else { "dark" };
         let l = if lang == Lang::Uk { "uk" } else { "en" };
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
-        Shot { name, page, theme, lang, device: true, busy, at, small }
+        Shot { name, page, theme, lang, device: true, data, at, small }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
         for lang in [Lang::Uk, Lang::En] {
             for page in Page::ALL {
-                v.push(shot("", page, theme, lang, false, Align::Min, false));
+                v.push(shot("", page, theme, lang, Vector, Align::Min, false));
             }
         }
     }
-    let empty = shot("empty-", Page::Overview, Light, Lang::Uk, false, Align::Min, false);
+    let empty = shot("empty-", Page::Overview, Light, Lang::Uk, Vector, Align::Min, false);
     v.push(Shot { device: false, ..empty });
     let readouts = [Page::Overview, Page::Cells, Page::Status];
     for theme in [Light, Dark] {
         for lang in [Lang::Uk, Lang::En] {
             for page in readouts {
-                v.push(shot("busy-", page, theme, lang, true, Align::Min, false));
+                v.push(shot("busy-", page, theme, lang, Busy, Align::Min, false));
             }
+        }
+    }
+    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
+        for page in readouts {
+            v.push(shot("stale-", page, theme, lang, Stale, Align::Min, false));
         }
     }
     for lang in [Lang::Uk, Lang::En] {
         for page in readouts {
-            v.push(shot("min-", page, Light, lang, true, Align::Min, true));
+            v.push(shot("min-", page, Light, lang, Busy, Align::Min, true));
         }
-        v.push(shot("min-middle-", Page::Status, Light, lang, true, Align::Center, true));
-        v.push(shot("min-bottom-", Page::Status, Light, lang, true, Align::Max, true));
+        v.push(shot("min-stale-", Page::Overview, Light, lang, Stale, Align::Min, true));
+        v.push(shot("min-middle-", Page::Status, Light, lang, Busy, Align::Center, true));
+        v.push(shot("min-bottom-", Page::Status, Light, lang, Busy, Align::Max, true));
     }
     v
 }
@@ -376,8 +432,19 @@ impl App {
         if t == 0 {
             (self.page, self.lang, self.cur) = (s.page, s.lang, s.device.then_some(0));
             self.scroll = Some(s.at);
-            let tel = if s.busy { busy_telemetry() } else { *TELEMETRY };
-            self.hub.devices[0].telemetry = Some(tel.into());
+            let tel = match s.data {
+                Data::Vector => *TELEMETRY,
+                Data::Busy => busy_telemetry(),
+                Data::Stale => drain_telemetry(),
+            };
+            let d = &mut self.hub.devices[0];
+            (d.telemetry, d.telemetry_at) = (Some(tel.into()), Some(Instant::now()));
+            d.state = LinkState::Ready;
+            if s.data == Data::Stale {
+                d.telemetry_at = Instant::now().checked_sub(Duration::from_secs(42));
+                let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
+                d.state = LinkState::Lost { reason, retry_at };
+            }
             ctx.set_theme(s.theme);
             if s.small {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(900.0, 600.0)));
@@ -461,8 +528,12 @@ mod tests {
             scroll: None,
         };
         let readouts = [Page::Overview, Page::Cells, Page::Status];
-        for t in [Some(*TELEMETRY), Some(busy_telemetry()), Some(odd), Some(none), None] {
+        let frames = [Some(*TELEMETRY), Some(busy_telemetry()), Some(drain_telemetry())];
+        for (i, t) in frames.into_iter().chain([Some(odd), Some(none), None]).enumerate() {
             app.hub.devices[0].telemetry = t.map(Into::into);
+            if i == 2 {
+                app.hub.devices[0].state = LinkState::Off; // the stale notice
+            }
             let all = [(Lang::Uk, Some(0)), (Lang::En, Some(0)), (Lang::En, None)];
             for (page, (lang, cur)) in readouts.iter().flat_map(|&pg| all.map(|x| (pg, x))) {
                 (app.page, app.lang, app.cur) = (page, lang, cur);

@@ -182,12 +182,13 @@ pub fn setup_style(ctx: &egui::Context) {
 }
 
 /// The desktop's light or dark from the XDG portal's `color-scheme`: 1 prefers dark, 2 light,
-/// 0 (no preference) or no answer leaves it to eframe.
+/// 0 (no preference: GNOME's default style, which is light) light; no answer (or an unknown
+/// value) leaves it to eframe.
 #[cfg(target_os = "linux")]
 fn theme_from_portal(v: Option<u32>) -> Option<Theme> {
     match v? {
         1 => Some(Theme::Dark),
-        2 => Some(Theme::Light),
+        0 | 2 => Some(Theme::Light),
         _ => None,
     }
 }
@@ -315,7 +316,8 @@ mod tests {
     fn theme_from_portal_values() {
         assert_eq!(theme_from_portal(Some(1)), Some(Theme::Dark));
         assert_eq!(theme_from_portal(Some(2)), Some(Theme::Light));
-        assert_eq!(theme_from_portal(Some(0)), None);
+        // GNOME's "Default" (light) style answers 0, no preference.
+        assert_eq!(theme_from_portal(Some(0)), Some(Theme::Light));
         assert_eq!(theme_from_portal(Some(7)), None);
         assert_eq!(theme_from_portal(None), None);
     }

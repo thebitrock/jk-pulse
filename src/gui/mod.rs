@@ -171,14 +171,20 @@ fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
-        let ctx = root.ctx().clone();
-        #[cfg(debug_assertions)]
-        self.shots(&ctx);
+    /// Before every `ui`, and alone while the window is hidden or minimized (eframe runs no
+    /// `ui` then): the hub is taken in either way, so its channels do not grow and CSV rows
+    /// are written as the frames come.
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
         self.hub.poll(Instant::now());
         if self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
+    }
+
+    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = root.ctx().clone();
+        #[cfg(debug_assertions)]
+        self.shots(&ctx);
         let p = theme::pal(&ctx);
         Frame::new().fill(p.bg).show(root, |ui| {
             ui.set_min_size(ui.available_size());
@@ -276,5 +282,42 @@ impl App {
                 }
             });
         }
+    }
+}
+
+// The demo hub is in debug builds only.
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use eframe::App as _;
+    use std::sync::Mutex;
+
+    /// The delays `logic` asks for when eframe runs it alone, as for a hidden window.
+    fn repaints(app: &mut App) -> Vec<Duration> {
+        let ctx = egui::Context::default();
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        ctx.set_request_repaint_callback(move |i| g.lock().unwrap().push(i.delay));
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput::default();
+        // A new context asks for its first frame at once: not `logic`'s request.
+        let _ = ctx.run_logic(&input, |_| {});
+        got.lock().unwrap().clear();
+        let _ = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        got.lock().unwrap().clone()
+    }
+
+    #[test]
+    fn logic_keeps_polling_while_hidden() {
+        let mut app = App {
+            lang: Lang::En,
+            page: Page::Devices,
+            hub: demo_hub(),
+            cur: Some(0),
+            shots: None,
+        };
+        assert_eq!(repaints(&mut app), vec![REPAINT]);
+        app.hub.disconnect(0);
+        assert_eq!(repaints(&mut app), vec![]);
     }
 }

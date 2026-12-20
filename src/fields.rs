@@ -5,7 +5,12 @@
 //! 6.3.01, the 0x1114 switch bits the docs lack, the 0x1121 bits, and the rows marked
 //! "app only" (its status tab and About screen). Groups and their order are the app's settings
 //! sections.
+//!
+//! Writes: codes from `bluetooth-jk02.md` 6 and the app's code table (0x26, 0x29, 0x2A, 0x2C,
+//! 0x3C–0x3F, 0xA4–0xA6, 0xA8, 0xB8); ranges from `register-map.md` where it gives them, else the
+//! app's. A range or a rule only warns: the BMS is the judge (status 0).
 
+use crate::frame::{Request, build};
 use Kind::*;
 
 /// A frame type and the data block it carries; the value is the frame type (byte 4).
@@ -68,6 +73,104 @@ pub enum Value {
     Text(String),
 }
 
+/// How a write carries its value (spec 9.2). Byte 5 of the request is the value's length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Enc {
+    /// Length 4.
+    U32,
+    /// Length 4.
+    I32,
+    /// Length 1.
+    Byte,
+    /// Length 1.
+    I8,
+    /// Length 2.
+    U16,
+    /// Length 4, 0 or 1: one switch.
+    Flag,
+    /// Length = character count, ASCII from byte 6, at most 12 characters.
+    Text,
+    /// Code 0x23 as the app sends it: length 5, the u32 in bytes 6–9, the cell index in byte 10,
+    /// then `WIRE_TAIL` (the doc's example has length 4 and zeros there).
+    WireRes { cell: u8 },
+}
+
+const WIRE_TAIL: [u8; 8] = [0xED, 0x65, 0x45, 0xEF, 0xFA, 0x8A, 0x35, 0x66];
+
+/// What the user does before a write (spec 6).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Guard {
+    Normal,
+    /// The consequence (English, Ukrainian), shown in red with an "I understand" box.
+    Careful { why: (&'static str, &'static str) },
+    /// The Service page: the BMS's name typed to confirm.
+    Service,
+}
+
+#[derive(Debug)]
+pub struct Write {
+    pub code: u8,
+    pub enc: Enc,
+    pub guard: Guard,
+    /// What the BMS accepts, in shown units: outside it the client warns.
+    pub range: Option<(f64, f64)>,
+    /// Place in the rule chain: 0 power-off … 7 OVP (`CHAIN`).
+    pub chain: Option<u8>,
+    /// Sent over Bluetooth to a device and accepted.
+    pub verified: bool,
+}
+
+/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true.
+const CHAIN: [&str; 8] =
+    ["power-off", "UVP", "SOC0%", "UVP recovery", "OVP recovery", "SOC100%", "RCV", "OVP"];
+
+/// Text a write may carry: 1 to 12 printable ASCII characters. The error does not repeat the
+/// text: it may be a new passcode.
+fn text_ok(s: &str) -> Result<(), String> {
+    let printable = s.chars().all(|c| c.is_ascii_graphic() || c == ' ');
+    if s.is_empty() || s.len() > 12 || !printable {
+        return Err("1 to 12 printable ASCII characters are allowed".into());
+    }
+    Ok(())
+}
+
+/// One request with `v` divided by `scale` and rounded to the raw integer. A value the encoding
+/// cannot hold is an error, never cut to fit.
+fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> {
+    let n = match (enc, v) {
+        (Enc::Text, Value::Text(s)) => {
+            text_ok(s)?;
+            return build(code, s.len() as u8, s.as_bytes());
+        }
+        (Enc::Text, Value::Num(_)) => return Err("a text is needed, not a number".into()),
+        (_, Value::Text(_)) => return Err("a number is needed, not a text".into()),
+        (_, Value::Num(n)) => (n / scale).round(),
+    };
+    let (lo, hi, len) = match enc {
+        Enc::U32 | Enc::Flag | Enc::WireRes { .. } => (0.0, u32::MAX as f64, 4),
+        Enc::I32 => (i32::MIN as f64, i32::MAX as f64, 4),
+        Enc::U16 => (0.0, u16::MAX as f64, 2),
+        Enc::Byte => (0.0, u8::MAX as f64, 1),
+        Enc::I8 => (i8::MIN as f64, i8::MAX as f64, 1),
+        Enc::Text => unreachable!("handled above"),
+    };
+    // `contains` is false for NaN too.
+    if !(lo..=hi).contains(&n) {
+        return Err(format!("raw value {n} does not fit in {len} byte(s) ({lo} to {hi})"));
+    }
+    let le = (n as i64 as u32).to_le_bytes(); // two's complement for the signed ones
+    match enc {
+        Enc::WireRes { cell } => {
+            let mut body = [0u8; 13];
+            body[..4].copy_from_slice(&le);
+            body[4] = cell;
+            body[5..].copy_from_slice(&WIRE_TAIL);
+            build(code, 5, &body)
+        }
+        _ => build(code, len as u8, &le[..len]),
+    }
+}
+
 #[derive(Debug)]
 pub struct Field {
     pub key: &'static str,
@@ -82,9 +185,96 @@ pub struct Field {
     pub group: &'static str,
     /// A passcode: masked unless the user asks to see it.
     pub secret: bool,
+    /// How it is written; `None` = read only.
+    pub write: Option<Write>,
 }
 
 impl Field {
+    /// A typed value: text as is; a number with `,` or `.` as the decimal point and, optionally,
+    /// the field's unit after it (any case, spaces allowed).
+    pub fn parse(&self, s: &str) -> Result<Value, String> {
+        if let Text(_) = self.kind {
+            text_ok(s)?;
+            return Ok(Value::Text(s.into()));
+        }
+        // Strip on the lowercased copy: lowercasing may change a string's byte length.
+        let t = s.trim().to_lowercase();
+        let t = t.strip_suffix(&self.unit.to_lowercase()).unwrap_or(&t);
+        match t.trim().replace(',', ".").parse::<f64>() {
+            Ok(n) if n.is_finite() => Ok(Value::Num(n)),
+            _ => Err(format!("{}: {s:?} is not a number", self.key)),
+        }
+    }
+
+    /// The write request for `v` (in shown units). Never clamps: a value outside the range is
+    /// sent as typed (see `warnings`).
+    pub fn request(&self, v: &Value) -> Result<Request, String> {
+        let w = self.write.as_ref().ok_or_else(|| format!("{} is read only", self.key))?;
+        encode(w.code, w.enc, v, self.scale)
+    }
+
+    /// Why writing `v` may be refused or do harm, judged with the frames last read: outside the
+    /// range, a broken link of the rule chain, a wire slot past the cell count, a code this BMS
+    /// does not list. Warnings only: a write is never refused for them.
+    pub fn warnings(&self, v: &Value, settings: &[u8; 300], info: &[u8; 300]) -> Vec<String> {
+        let Some(w) = &self.write else { return vec![] };
+        let show = |n: f64| match self.unit {
+            "" => n.to_string(),
+            u => format!("{n} {u}"),
+        };
+        let mut out = Vec::new();
+        if let (Some((lo, hi)), &Value::Num(n)) = (w.range, v) {
+            if !(lo..=hi).contains(&n) {
+                out.push(format!("{} is outside the range {lo} to {}", show(n), show(hi)));
+            }
+        }
+        if let (Some(k), &Value::Num(n)) = (w.chain, v) {
+            let at = |i: u8| {
+                if i == k {
+                    return Some(n);
+                }
+                let holds = |f: &&Field| f.write.as_ref().is_some_and(|w| w.chain == Some(i));
+                match FIELDS.iter().find(holds)?.read(settings) {
+                    Value::Num(n) => Some(n),
+                    Value::Text(_) => None,
+                }
+            };
+            // The two links that hold this field: (k − 1, k) and (k, k + 1).
+            for i in k.saturating_sub(1)..=k.min(CHAIN.len() as u8 - 2) {
+                if let (Some(a), Some(b)) = (at(i), at(i + 1)) {
+                    if a >= b {
+                        let (l, h) = (CHAIN[i as usize], CHAIN[i as usize + 1]);
+                        out.push(format!(
+                            "breaks the rule {l} < {h}: {} is not below {}",
+                            show(a),
+                            show(b)
+                        ));
+                    }
+                }
+            }
+        }
+        // register-map.md 2.5: a write of slot 16 (`wire_resistance_17`) on a 16S pack once
+        // coincided with both MOS switching off for about a second.
+        if let (Enc::WireRes { cell }, Some(Value::Num(n))) =
+            (w.enc, field("cell_count").map(|f| f.read(settings)))
+        {
+            if cell as f64 >= n {
+                out.push(format!(
+                    "slot {} is past the cell count ({n}): such a write once coincided with \
+                     both MOS switching off for a second",
+                    cell + 1
+                ));
+            }
+        }
+        if !listed(info, w.code) {
+            out.push(format!(
+                "code 0x{:02X} is not listed by this BMS: it may answer \"not supported\"",
+                w.code
+            ));
+        }
+        out
+    }
+
     fn bytes<'a>(&self, f: &'a [u8; 300]) -> &'a [u8] {
         let i = byte(self.block, self.addr);
         &f[i..i + self.kind.width()]
@@ -158,6 +348,84 @@ pub fn protocol_byte(info: &[u8; 300]) -> u8 {
     info[298]
 }
 
+/// A command with no field behind it. All are Service level (spec 6) and none is verified yet.
+#[derive(Debug)]
+pub struct Command {
+    pub key: &'static str,
+    pub code: u8,
+    /// The value's encoding; `None` = no value.
+    pub enc: Option<Enc>,
+    /// (English, Ukrainian); a value's unit is named here.
+    pub label: (&'static str, &'static str),
+    /// Sent over Bluetooth to a device and accepted.
+    pub verified: bool,
+}
+
+/// 2020-01-01 00:00 UTC+8 as unix time: the app's clock value is unix time minus this.
+const CLOCK_EPOCH: f64 = 1_577_808_000.0;
+
+/// The request for `c`, with `v` in the unit its label names (unix seconds for `clock`). A
+/// command without a value goes with length 0, as the app sends it.
+pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String> {
+    match (c.key, c.enc, v) {
+        // The app's emergency start: on = length 1 value 1, off = length 4 value 0.
+        ("emergency_on", _, None) => build(c.code, 1, &[1]),
+        ("emergency_off", _, None) => build(c.code, 4, &[0; 4]),
+        ("clock", Some(e), Some(&Value::Num(n))) => {
+            encode(c.code, e, &Value::Num(n - CLOCK_EPOCH), 1.0)
+        }
+        (_, Some(e), Some(v)) => encode(c.code, e, v, 1.0),
+        (_, None, None) => build(c.code, 0, &[]),
+        (_, None, Some(_)) => Err(format!("{} takes no value", c.key)),
+        (_, Some(_), None) => Err(format!("{} needs a value", c.key)),
+    }
+}
+
+const CMD: Command = Command { key: "", code: 0, enc: None, label: ("", ""), verified: false };
+
+#[rustfmt::skip]
+pub static COMMANDS: &[Command] = &[
+    Command { key: "restart", code: 0x66,
+        label: ("Restart the BMS", "Перезапустити BMS"), ..CMD },
+    Command { key: "shutdown", code: 0x65,
+        label: ("Shut down the BMS (the load loses power)",
+            "Вимкнути BMS (навантаження знеструмиться)"), ..CMD },
+    Command { key: "factory_reset", code: 0x9D,
+        label: ("Factory reset (calibration kept)",
+            "Скинути до заводських налаштувань (калібрування лишається)"), ..CMD },
+    Command { key: "preset_ncm", code: 0x68,
+        label: ("Load the Li-ion (NCM) preset: every threshold, SOC reset",
+            "Завантажити набір Li-ion (NCM): усі пороги, SOC скидається"), ..CMD },
+    Command { key: "preset_lfp", code: 0x69,
+        label: ("Load the LiFePO4 preset: every threshold, SOC reset",
+            "Завантажити набір LiFePO4: усі пороги, SOC скидається"), ..CMD },
+    Command { key: "preset_lto", code: 0x6A,
+        label: ("Load the LTO preset: every threshold, SOC reset",
+            "Завантажити набір LTO: усі пороги, SOC скидається"), ..CMD },
+    Command { key: "emergency_on", code: 0x6B,
+        label: ("Emergency start on (bypasses protection)",
+            "Увімкнути аварійний пуск (в обхід захисту)"), ..CMD },
+    Command { key: "emergency_off", code: 0x6B,
+        label: ("Emergency start off", "Вимкнути аварійний пуск"), ..CMD },
+    Command { key: "voltage_calibration", code: 0x64, enc: Some(Enc::U32),
+        label: ("Voltage calibration: the real pack voltage, mV",
+            "Калібрування напруги: справжня напруга батареї, мВ"), ..CMD },
+    Command { key: "current_calibration", code: 0x67, enc: Some(Enc::U32),
+        label: ("Current calibration: the real current, mA (0 with no current)",
+            "Калібрування струму: справжній струм, мА (0 без струму)"), ..CMD },
+    Command { key: "soc_calibration", code: 0x6E, enc: Some(Enc::Byte),
+        label: ("SOC calibration, %", "Калібрування SOC, %"), ..CMD },
+    Command { key: "soh_calibration", code: 0x6F, enc: Some(Enc::Byte),
+        label: ("SOH calibration, %", "Калібрування SOH, %"), ..CMD },
+    Command { key: "cycle_capacity_calibration", code: 0x70, enc: Some(Enc::U32),
+        label: ("Cycle capacity calibration, mAh", "Калібрування циклової ємності, мА·год"),
+        ..CMD },
+    Command { key: "heater_test", code: 0x6D,
+        label: ("Heater test", "Перевірка підігріву"), ..CMD },
+    Command { key: "clock", code: 0x6C, enc: Some(Enc::U32),
+        label: ("Set the clock: unix seconds", "Встановити годинник: секунди Unix"), ..CMD },
+];
+
 const CELLS: &str = "Cells";
 const STATUS: &str = "Status";
 const BASIC: &str = "Basic";
@@ -191,9 +459,104 @@ const SET: Field = Field {
     label: ("", ""),
     group: "",
     secret: false,
+    write: None,
 };
 const TEL: Field = Field { block: Block::Telemetry, addr: 0x1200, ..SET };
 const INF: Field = Field { block: Block::Info, addr: 0x1400, ..SET };
+
+const W: Write = Write {
+    code: 0,
+    enc: Enc::U32,
+    guard: Guard::Normal,
+    range: None,
+    chain: None,
+    verified: false,
+};
+
+/// A u32 setting.
+const fn w(code: u8, lo: f64, hi: f64) -> Write {
+    Write { code, range: Some((lo, hi)), ..W }
+}
+/// A one-byte setting.
+const fn w8(code: u8, lo: f64, hi: f64) -> Write {
+    Write { code, enc: Enc::Byte, range: Some((lo, hi)), ..W }
+}
+/// A temperature of the settings block, s32 × 0.1 °C.
+const fn temp(code: u8, lo: f64, hi: f64) -> Write {
+    Write { code, enc: Enc::I32, range: Some((lo, hi)), ..W }
+}
+/// A one-byte temperature, −40…100 °C.
+const fn celsius8(code: u8) -> Write {
+    Write { code, enc: Enc::I8, range: Some((-40.0, 100.0)), ..W }
+}
+/// A switch.
+const fn flag(code: u8) -> Write {
+    Write { code, enc: Enc::Flag, range: Some((0.0, 1.0)), ..W }
+}
+/// A link of the rule chain (`CHAIN`): a cell voltage, 1.2–4.4 V.
+const fn link(code: u8, chain: u8) -> Write {
+    Write { code, guard: VOLTS, range: Some((1.2, 4.4)), chain: Some(chain), ..W }
+}
+/// A string.
+const fn string(code: u8) -> Write {
+    Write { code, enc: Enc::Text, ..W }
+}
+/// An alarm trigger or release value: s32, no range check.
+const fn alarm(code: u8) -> Write {
+    Write { code, enc: Enc::I32, ..W }
+}
+
+// The Careful guards' consequences (spec 6).
+const VOLTS: Guard = Guard::Careful { why: (
+    "A cell voltage threshold: a wrong value can stop charging or discharging",
+    "Поріг напруги комірки: хибне значення може зупинити заряд або розряд",
+) };
+const CHARGE_MOS: Guard = Guard::Careful { why: (
+    "0 turns the charge MOS off at once: charging stops",
+    "0 одразу вимикає MOS заряду: заряд зупиняється",
+) };
+const DISCHARGE_MOS: Guard = Guard::Careful { why: (
+    "0 turns the discharge MOS off at once: the load loses power",
+    "0 одразу вимикає MOS розряду: навантаження знеструмлюється",
+) };
+const BALANCER_OFF: Guard = Guard::Careful { why: (
+    "0 stops cell balancing",
+    "0 зупиняє балансування комірок",
+) };
+const CAPACITY: Guard = Guard::Careful { why: (
+    "A write resets SOC, even with the same value",
+    "Запис скидає SOC, навіть з тим самим значенням",
+) };
+const CELL_COUNT: Guard = Guard::Careful { why: (
+    "A wrong cell count raises the cell-count alarm",
+    "Хибна кількість комірок вмикає тривогу кількості комірок",
+) };
+const PORT: Guard = Guard::Careful { why: (
+    "Switches the shared port between CAN and RS485: an inverter or controller on it can lose \
+     its link",
+    "Перемикає спільний порт між CAN і RS485: інвертор чи контролер на ньому може втратити \
+     зв'язок",
+) };
+const PROTOCOL: Guard = Guard::Careful { why: (
+    "Changes a port's protocol: an inverter or controller on it can lose its link",
+    "Змінює протокол порту: інвертор чи контролер на ньому може втратити зв'язок",
+) };
+const CURRENT_RANGE: Guard = Guard::Careful { why: (
+    "A factory setting, the current sensor's range: a wrong value gives a wrong current and SOC",
+    "Заводське налаштування, діапазон датчика струму: хибне значення дає хибні струм і SOC",
+) };
+const ADDRESS: Guard = Guard::Careful { why: (
+    "The pack's address in a parallel set, normally set by the DIP switches",
+    "Адреса батареї в паралельному з'єднанні, зазвичай її задають DIP-перемикачі",
+) };
+const DISTRIBUTOR: Guard = Guard::Careful { why: (
+    "The JK app refuses a BMS whose distributor ID is not 0",
+    "Застосунок JK відмовляється працювати з BMS, чий ідентифікатор дистриб'ютора не 0",
+) };
+const PASSCODE: Guard = Guard::Careful { why: (
+    "The JK app asks for this passcode: note the new one down",
+    "Застосунок JK питає цей пароль: запишіть новий",
+) };
 
 #[rustfmt::skip]
 const fn cell(key: &'static str, addr: u16) -> Field {
@@ -215,7 +578,12 @@ const fn lead(key: &'static str, addr: u16) -> Field {
 const fn wire(key: &'static str, addr: u16) -> Field {
     Field {
         key, addr, kind: U32, scale: 0.001, unit: "mΩ",
-        label: ("Connection wire resistance", "Опір з'єднувального дроту"), group: WIRES, ..SET
+        label: ("Connection wire resistance", "Опір з'єднувального дроту"), group: WIRES,
+        write: Some(Write {
+            code: 0x23, enc: Enc::WireRes { cell: ((addr - 0x1088) / 4) as u8 },
+            range: Some((0.0, 2000.0)), ..W
+        }),
+        ..SET
     }
 }
 
@@ -418,230 +786,318 @@ pub static FIELDS: &[Field] = &[
 
     // Settings, in the app's sections (frame 0x01, and frame 0x03 from 0x1460 on)
     Field { key: "charge_mos_enable", addr: 0x1070,
-        label: ("Charge MOS enable", "Дозвіл MOS заряду"), group: BASIC, ..SET },
+        label: ("Charge MOS enable", "Дозвіл MOS заряду"), group: BASIC,
+        write: Some(Write { guard: CHARGE_MOS, ..flag(0x1D) }), ..SET },
     Field { key: "discharge_mos_enable", addr: 0x1074,
         label: ("Discharge MOS enable (0 cuts the load)",
-            "Дозвіл MOS розряду (0 вимикає навантаження)"), group: BASIC, ..SET },
+            "Дозвіл MOS розряду (0 вимикає навантаження)"), group: BASIC,
+        write: Some(Write { guard: DISCHARGE_MOS, ..flag(0x1E) }), ..SET },
     Field { key: "disable_current_limiter", addr: 0x1114, kind: Bit { bit: 7, of: 2 },
         label: ("Parallel current limiter disabled", "Паралельний обмежувач струму вимкнено"),
-        group: BASIC, ..SET },
+        group: BASIC,
+        write: Some(flag(0x2E)), ..SET },
     Field { key: "gps_heartbeat", addr: 0x1114, kind: Bit { bit: 2, of: 2 },
-        label: ("GPS heartbeat check", "Перевірка зв'язку з GPS"), group: BASIC, ..SET },
+        label: ("GPS heartbeat check", "Перевірка зв'язку з GPS"), group: BASIC,
+        write: Some(flag(0x29)), ..SET },
     Field { key: "gps_lock_charge", addr: 0x1114, kind: Bit { bit: 14, of: 2 },
-        label: ("GPS lock of charging", "Блокування заряду через GPS"), group: BASIC, ..SET },
+        label: ("GPS lock of charging", "Блокування заряду через GPS"), group: BASIC,
+        write: Some(flag(0x35)), ..SET },
     Field { key: "gps_lock_discharge", addr: 0x1114, kind: Bit { bit: 15, of: 2 },
         label: ("GPS lock of discharging", "Блокування розряду через GPS"),
-        group: BASIC, ..SET },
+        group: BASIC,
+        write: Some(flag(0x36)), ..SET },
     Field { key: "display_always_on", addr: 0x1114, kind: Bit { bit: 4, of: 2 },
-        label: ("Display always on", "Дисплей завжди увімкнений"), group: BASIC, ..SET },
+        label: ("Display always on", "Дисплей завжди увімкнений"), group: BASIC,
+        write: Some(flag(0x2B)), ..SET },
     Field { key: "port_switch", addr: 0x1114, kind: Bit { bit: 3, of: 2 },
         label: ("Shared port (0 CAN, 1 RS485)", "Спільний порт (0 CAN, 1 RS485)"),
-        group: BASIC, ..SET },
+        group: BASIC,
+        write: Some(Write { guard: PORT, ..w8(0x2A, 0.0, 1.0) }), ..SET },
     Field { key: "cell_count", addr: 0x106C,
-        label: ("Cell count", "Кількість комірок"), group: BASIC, ..SET },
+        label: ("Cell count", "Кількість комірок"), group: BASIC,
+        write: Some(Write { guard: CELL_COUNT, ..w(0x1C, 2.0, 32.0) }), ..SET },
     Field { key: "nominal_capacity", addr: 0x107C, scale: 0.001, unit: "Ah",
-        label: ("Nominal capacity", "Номінальна ємність"), group: BASIC, ..SET },
+        label: ("Nominal capacity", "Номінальна ємність"), group: BASIC,
+        write: Some(Write { guard: CAPACITY, ..w(0x20, 2.0, 2000.0) }), ..SET },
 
     Field { key: "balancer_enable", addr: 0x1078,
-        label: ("Balancer enable", "Дозвіл балансира"), group: BALANCER, ..SET },
+        label: ("Balancer enable", "Дозвіл балансира"), group: BALANCER,
+        write: Some(Write { guard: BALANCER_OFF, ..flag(0x1F) }), ..SET },
     Field { key: "balance_trigger_delta", addr: 0x1014, scale: 0.001, unit: "V",
         label: ("Balance trigger delta", "Різниця для запуску балансування"),
-        group: BALANCER, ..SET },
+        group: BALANCER,
+        write: Some(Write { verified: true, ..w(0x06, 0.003, 0.998) }), ..SET },
     Field { key: "balance_start_voltage", addr: 0x1084, scale: 0.001, unit: "V",
         label: ("Balance start voltage", "Напруга початку балансування"),
-        group: BALANCER, ..SET },
+        group: BALANCER,
+        write: Some(w(0x22, 1.2, 4.4)), ..SET },
     Field { key: "max_balance_current", addr: 0x1048, scale: 0.001, unit: "A",
         label: ("Max balance current", "Найбільший струм балансування"),
-        group: BALANCER, ..SET },
+        group: BALANCER,
+        write: Some(Write { verified: true, ..w(0x13, 0.3, 2.0) }), ..SET },
 
     Field { key: "cell_ovp", addr: 0x100C, scale: 0.001, unit: "V",
         label: ("Cell OVP (over-voltage protection)", "Захист комірки від перенапруги (OVP)"),
-        group: VOLTAGE, ..SET },
+        group: VOLTAGE,
+        write: Some(link(0x04, 7)), ..SET },
     Field { key: "cell_rcv", addr: 0x1020, scale: 0.001, unit: "V",
         label: ("Cell RCV (charge voltage)", "Напруга заряду комірки (RCV)"),
-        group: VOLTAGE, ..SET },
+        group: VOLTAGE,
+        write: Some(link(0x09, 6)), ..SET },
     Field { key: "soc_100_voltage", addr: 0x1018, scale: 0.001, unit: "V",
-        label: ("SOC 100 % voltage", "Напруга SOC 100 %"), group: VOLTAGE, ..SET },
+        label: ("SOC 100 % voltage", "Напруга SOC 100 %"), group: VOLTAGE,
+        write: Some(link(0x07, 5)), ..SET },
     Field { key: "cell_ovp_recovery", addr: 0x1010, scale: 0.001, unit: "V",
         label: ("Cell OVP recovery", "Відновлення після перенапруги комірки"),
-        group: VOLTAGE, ..SET },
+        group: VOLTAGE,
+        write: Some(link(0x05, 4)), ..SET },
     Field { key: "cell_uvp_recovery", addr: 0x1008, scale: 0.001, unit: "V",
         label: ("Cell UVP recovery", "Відновлення після недонапруги комірки"),
-        group: VOLTAGE, ..SET },
+        group: VOLTAGE,
+        write: Some(link(0x03, 3)), ..SET },
     Field { key: "soc_0_voltage", addr: 0x101C, scale: 0.001, unit: "V",
-        label: ("SOC 0 % voltage", "Напруга SOC 0 %"), group: VOLTAGE, ..SET },
+        label: ("SOC 0 % voltage", "Напруга SOC 0 %"), group: VOLTAGE,
+        write: Some(link(0x08, 2)), ..SET },
     Field { key: "cell_uvp", addr: 0x1004, scale: 0.001, unit: "V",
         label: ("Cell UVP (under-voltage protection)", "Захист комірки від недонапруги (UVP)"),
-        group: VOLTAGE, ..SET },
+        group: VOLTAGE,
+        write: Some(link(0x02, 1)), ..SET },
     Field { key: "power_off_voltage", addr: 0x1028, scale: 0.001, unit: "V",
-        label: ("Power-off voltage", "Напруга вимкнення"), group: VOLTAGE, ..SET },
+        label: ("Power-off voltage", "Напруга вимкнення"), group: VOLTAGE,
+        write: Some(link(0x0B, 0)), ..SET },
 
     Field { key: "charge_ocp", addr: 0x102C, scale: 0.001, unit: "A",
-        label: ("Charge over-current limit", "Межа струму заряду"), group: CURRENT, ..SET },
+        label: ("Charge over-current limit", "Межа струму заряду"), group: CURRENT,
+        write: Some(w(0x0C, 1.0, 200.0)), ..SET },
     Field { key: "charge_ocp_delay", addr: 0x1030, unit: "s",
         label: ("Charge over-current delay", "Затримка захисту від струму заряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(w(0x0D, 2.0, 600.0)), ..SET },
     Field { key: "charge_ocp_recovery", addr: 0x1034, unit: "s",
         label: ("Charge over-current recovery time", "Час відновлення після струму заряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(w(0x0E, 2.0, 600.0)), ..SET },
     Field { key: "discharge_ocp", addr: 0x1038, scale: 0.001, unit: "A",
-        label: ("Discharge over-current limit", "Межа струму розряду"), group: CURRENT, ..SET },
+        label: ("Discharge over-current limit", "Межа струму розряду"), group: CURRENT,
+        write: Some(w(0x0F, 1.0, 200.0)), ..SET },
     Field { key: "discharge_ocp_delay", addr: 0x103C, unit: "s",
         label: ("Discharge over-current delay", "Затримка захисту від струму розряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(w(0x10, 10.0, 600.0)), ..SET },
     Field { key: "discharge_ocp_recovery", addr: 0x1040, unit: "s",
         label: ("Discharge over-current recovery time", "Час відновлення після струму розряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(w(0x11, 2.0, 600.0)), ..SET },
     Field { key: "precharge_time", addr: 0x110C, unit: "s",
         label: ("Discharge pre-charge time", "Час передзаряду перед розрядом"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(w(0x25, 0.0, 300.0)), ..SET },
     Field { key: "discharge_ocp_2", addr: 0x1114, kind: Bit { bit: 12, of: 2 },
         label: ("Discharge over-current level 2", "Другий рівень захисту від струму розряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(flag(0x33)), ..SET },
     Field { key: "discharge_ocp_3", addr: 0x1114, kind: Bit { bit: 13, of: 2 },
         label: ("Discharge over-current level 3", "Третій рівень захисту від струму розряду"),
-        group: CURRENT, ..SET },
+        group: CURRENT,
+        write: Some(flag(0x34)), ..SET },
 
     Field { key: "disable_temp_sensors", addr: 0x1114, kind: Bit { bit: 1, of: 2 },
         label: ("Battery temperature sensors disabled", "Датчики температури батареї вимкнено"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(flag(0x28)), ..SET },
     Field { key: "disable_mos_temp", addr: 0x1121, kind: Bit { bit: 3, of: 1 },
         label: ("MOS temperature disabled", "Температуру MOS вимкнено"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(flag(0x3F)), ..SET },
     Field { key: "charge_otp", addr: 0x104C, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge over-temperature", "Перегрів під час заряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x14, 30.0, 100.0)), ..SET },
     Field { key: "charge_otp_recovery", addr: 0x1050, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge over-temperature recovery", "Відновлення після перегріву заряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x15, 30.0, 100.0)), ..SET },
     Field { key: "charge_utp_recovery", addr: 0x1060, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge under-temperature recovery", "Відновлення після холоду заряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x19, -45.0, 20.0)), ..SET },
     Field { key: "charge_utp", addr: 0x105C, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge under-temperature", "Занизька температура для заряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x18, -45.0, 20.0)), ..SET },
     Field { key: "discharge_otp", addr: 0x1054, kind: I32, scale: 0.1, unit: "°C",
         label: ("Discharge over-temperature", "Перегрів під час розряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x16, 30.0, 100.0)), ..SET },
     Field { key: "discharge_otp_recovery", addr: 0x1058, kind: I32, scale: 0.1, unit: "°C",
         label: ("Discharge over-temperature recovery", "Відновлення після перегріву розряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x17, 30.0, 100.0)), ..SET },
     Field { key: "discharge_utp_recovery", addr: 0x1123, kind: I8, unit: "°C",
         label: ("Discharge under-temperature recovery", "Відновлення після холоду розряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(celsius8(0x3B)), ..SET },
     Field { key: "discharge_utp", addr: 0x1122, kind: I8, unit: "°C",
         label: ("Discharge under-temperature", "Занизька температура для розряду"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(celsius8(0x3A)), ..SET },
     Field { key: "mos_otp", addr: 0x1064, kind: I32, scale: 0.1, unit: "°C",
-        label: ("MOS over-temperature", "Перегрів MOS"), group: TEMPERATURE, ..SET },
+        label: ("MOS over-temperature", "Перегрів MOS"), group: TEMPERATURE,
+        write: Some(temp(0x1A, 50.0, 110.0)), ..SET },
     Field { key: "mos_otp_recovery", addr: 0x1068, kind: I32, scale: 0.1, unit: "°C",
         label: ("MOS over-temperature recovery", "Відновлення після перегріву MOS"),
-        group: TEMPERATURE, ..SET },
+        group: TEMPERATURE,
+        write: Some(temp(0x1B, 50.0, 110.0)), ..SET },
 
     Field { key: "scp_delay", addr: 0x1080, unit: "µs",
         label: ("Short-circuit detection delay", "Затримка виявлення КЗ"),
-        group: SHORT_CIRCUIT, ..SET },
+        group: SHORT_CIRCUIT,
+        write: Some(w(0x21, 0.0, 50.0)), ..SET },
     Field { key: "scp_recovery", addr: 0x1044, unit: "s",
         label: ("Short-circuit recovery time", "Час відновлення після КЗ"),
-        group: SHORT_CIRCUIT, ..SET },
+        group: SHORT_CIRCUIT,
+        write: Some(w(0x12, 2.0, 600.0)), ..SET },
 
     Field { key: "heating", addr: 0x1114, kind: Bit { bit: 0, of: 2 },
-        label: ("Heating enabled", "Підігрів дозволено"), group: HEATING, ..SET },
+        label: ("Heating enabled", "Підігрів дозволено"), group: HEATING,
+        write: Some(flag(0x27)), ..SET },
     Field { key: "heating_stop", addr: 0x1117, kind: I8, unit: "°C",
         label: ("Heating stop temperature", "Температура вимкнення підігріву"),
-        group: HEATING, ..SET },
+        group: HEATING,
+        write: Some(celsius8(0x38)), ..SET },
     Field { key: "heating_start", addr: 0x1116, kind: I8, unit: "°C",
         label: ("Heating start temperature", "Температура увімкнення підігріву"),
-        group: HEATING, ..SET },
+        group: HEATING,
+        write: Some(celsius8(0x37)), ..SET },
 
     Field { key: "intermittent_alarm", addr: 0x1114, kind: Bit { bit: 11, of: 2 },
         label: ("Dry-contact alarm intermittent", "Переривчаста тривога сухого контакту"),
-        group: ALARM, ..SET },
+        group: ALARM,
+        write: Some(flag(0x32)), ..SET },
     Field { key: "buzzer_source", addr: 0x14E4, kind: U8,
-        label: ("Display buzzer source", "Джерело зумера дисплея"), group: ALARM, ..INF },
+        label: ("Display buzzer source", "Джерело зумера дисплея"), group: ALARM,
+        write: Some(w8(0xA9, 0.0, 14.0)), ..INF },
     Field { key: "buzzer_trigger", addr: 0x14E8, kind: I32,
         label: ("Display buzzer trigger value", "Поріг увімкнення зумера"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xAC)), ..INF },
     Field { key: "buzzer_release", addr: 0x14EC, kind: I32,
         label: ("Display buzzer release value", "Поріг вимкнення зумера"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xAD)), ..INF },
     Field { key: "dry1_source", addr: 0x14E5, kind: U8,
-        label: ("Dry contact 1 source", "Джерело сухого контакту 1"), group: ALARM, ..INF },
+        label: ("Dry contact 1 source", "Джерело сухого контакту 1"), group: ALARM,
+        write: Some(w8(0xAA, 0.0, 14.0)), ..INF },
     Field { key: "dry1_trigger", addr: 0x14F0, kind: I32,
         label: ("Dry contact 1 trigger value", "Поріг увімкнення сухого контакту 1"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xAE)), ..INF },
     Field { key: "dry1_release", addr: 0x14F4, kind: I32,
         label: ("Dry contact 1 release value", "Поріг вимкнення сухого контакту 1"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xAF)), ..INF },
     Field { key: "dry2_source", addr: 0x14E6, kind: U8,
-        label: ("Dry contact 2 source", "Джерело сухого контакту 2"), group: ALARM, ..INF },
+        label: ("Dry contact 2 source", "Джерело сухого контакту 2"), group: ALARM,
+        write: Some(w8(0xAB, 0.0, 14.0)), ..INF },
     Field { key: "dry2_trigger", addr: 0x14F8, kind: I32,
         label: ("Dry contact 2 trigger value", "Поріг увімкнення сухого контакту 2"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xB0)), ..INF },
     Field { key: "dry2_release", addr: 0x14FC, kind: I32,
         label: ("Dry contact 2 release value", "Поріг вимкнення сухого контакту 2"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(alarm(0xB1)), ..INF },
     Field { key: "button_emergency", addr: 0x1114, kind: Bit { bit: 10, of: 2 },
-        label: ("Emergency start by button", "Аварійний пуск кнопкою"), group: ALARM, ..SET },
+        label: ("Emergency start by button", "Аварійний пуск кнопкою"), group: ALARM,
+        write: Some(flag(0x31)), ..SET },
     Field { key: "emergency_duration", addr: 0x1507, kind: U8, unit: "min",
         label: ("Emergency start duration", "Тривалість аварійного пуску"),
-        group: ALARM, ..INF },
+        group: ALARM,
+        write: Some(Write { guard: Guard::Service, ..w8(0xB5, 1.0, 30.0) }), ..INF },
 
     Field { key: "smart_sleep", addr: 0x1114, kind: Bit { bit: 6, of: 2 },
-        label: ("Smart sleep", "Розумний сон"), group: SLEEP, ..SET },
+        label: ("Smart sleep", "Розумний сон"), group: SLEEP,
+        write: Some(flag(0x2D)), ..SET },
     Field { key: "smart_sleep_voltage", addr: 0x1000, scale: 0.001, unit: "V",
-        label: ("Smart sleep voltage", "Напруга розумного сну"), group: SLEEP, ..SET },
+        label: ("Smart sleep voltage", "Напруга розумного сну"), group: SLEEP,
+        write: Some(w(0x01, 1.2, 4.4)), ..SET },
     Field { key: "smart_sleep_delay", addr: 0x1118, kind: U8, unit: "h",
-        label: ("Smart sleep delay", "Затримка розумного сну"), group: SLEEP, ..SET },
+        label: ("Smart sleep delay", "Затримка розумного сну"), group: SLEEP,
+        write: Some(w8(0x39, 1.0, 100.0)), ..SET },
 
     Field { key: "device_address", addr: 0x1108,
-        label: ("Pack address", "Адреса батареї"), group: DATA, ..SET },
+        label: ("Pack address", "Адреса батареї"), group: DATA,
+        write: Some(Write { guard: ADDRESS, ..w(0x24, 0.0, 999_999_999.0) }), ..SET },
     Field { key: "timed_logging", addr: 0x1114, kind: Bit { bit: 8, of: 2 },
-        label: ("Timed data logging", "Запис даних за часом"), group: DATA, ..SET },
+        label: ("Timed data logging", "Запис даних за часом"), group: DATA,
+        write: Some(flag(0x2F)), ..SET },
     Field { key: "logging_period", addr: 0x1500, kind: I32, unit: "s",
-        label: ("Data logging period", "Період запису даних"), group: DATA, ..INF },
+        label: ("Data logging period", "Період запису даних"), group: DATA,
+        write: Some(Write { code: 0xB2, enc: Enc::I32, range: Some((5.0, 864_000.0)), ..W }),
+        ..INF },
     Field { key: "device_name", addr: 0x1460, kind: Text(16),
         label: ("Device name (user data 1)", "Назва пристрою (дані користувача 1)"),
-        group: DATA, ..INF },
+        group: DATA,
+        write: Some(string(0x9F)), ..INF },
     Field { key: "user_data", addr: 0x1480, kind: Text(16),
-        label: ("User data (user data 2)", "Дані користувача 2"), group: DATA, ..INF },
+        label: ("User data (user data 2)", "Дані користувача 2"), group: DATA,
+        write: Some(string(0xA2)), ..INF },
     Field { key: "can_protocol", addr: 0x14B3, kind: U8,
-        label: ("CAN protocol number", "Номер протоколу CAN"), group: DATA, ..INF },
+        label: ("CAN protocol number", "Номер протоколу CAN"), group: DATA,
+        write: Some(Write { guard: PROTOCOL, ..w8(0xA6, 0.0, 127.0) }), ..INF },
     Field { key: "uart1_protocol", addr: 0x14B2, kind: U8,
-        label: ("UART1 protocol number", "Номер протоколу UART1"), group: DATA, ..INF },
+        label: ("UART1 protocol number", "Номер протоколу UART1"), group: DATA,
+        write: Some(Write { guard: PROTOCOL, ..w8(0xA5, 0.0, 127.0) }), ..INF },
     Field { key: "uart2_protocol", addr: 0x14D4, kind: U8,
-        label: ("UART2 protocol number", "Номер протоколу UART2"), group: DATA, ..INF },
+        label: ("UART2 protocol number", "Номер протоколу UART2"), group: DATA,
+        write: Some(Write { code: 0xA8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
     Field { key: "uart3_protocol", addr: 0x1508, kind: U8,
-        label: ("UART3 protocol number", "Номер протоколу UART3"), group: DATA, ..INF },
+        label: ("UART3 protocol number", "Номер протоколу UART3"), group: DATA,
+        write: Some(Write { guard: PROTOCOL, ..w8(0xB6, 0.0, 31.0) }), ..INF },
+    // app only: the register map calls 0x1511 part of a RAM copy of the settings.
+    Field { key: "uart4_protocol", addr: 0x1511, kind: U8,
+        label: ("UART4 protocol number", "Номер протоколу UART4"), group: DATA,
+        write: Some(Write { code: 0xB8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
 
     Field { key: "special_charger", addr: 0x1114, kind: Bit { bit: 5, of: 2 },
         label: ("Special charger detection", "Виявлення спеціального зарядного"),
-        group: CHARGE, ..SET },
+        group: CHARGE,
+        write: Some(flag(0x2C)), ..SET },
     Field { key: "charging_float_mode", addr: 0x1114, kind: Bit { bit: 9, of: 2 },
         label: ("Charging float mode (RCV, then RFV)", "Режим підтримки (RCV, потім RFV)"),
-        group: CHARGE, ..SET },
+        group: CHARGE,
+        write: Some(Write { verified: true, ..flag(0x30) }), ..SET },
     Field { key: "rcv_time", addr: 0x1504, kind: U8, scale: 0.1, unit: "h",
-        label: ("RCV time", "Час на напрузі RCV"), group: CHARGE, ..INF },
+        label: ("RCV time", "Час на напрузі RCV"), group: CHARGE,
+        write: Some(w8(0xB3, 0.1, 25.0)), ..INF },
     Field { key: "rfv_time", addr: 0x1505, kind: U8, scale: 0.1, unit: "h",
-        label: ("RFV time", "Час на напрузі RFV"), group: CHARGE, ..INF },
+        label: ("RFV time", "Час на напрузі RFV"), group: CHARGE,
+        write: Some(w8(0xB4, 0.0, 25.0)), ..INF },
     Field { key: "cell_rfv", addr: 0x1024, scale: 0.001, unit: "V",
         label: ("Cell RFV (float voltage)", "Напруга підтримки комірки (RFV)"),
-        group: CHARGE, ..SET },
+        group: CHARGE,
+        write: Some(Write { guard: VOLTS, ..w(0x0A, 1.2, 4.4) }), ..SET },
     Field { key: "rebulk_soc", addr: 0x1510, kind: U8, unit: "%",
-        label: ("Re-bulk SOC drop", "Падіння SOC до нового заряду"), group: CHARGE, ..INF },
+        label: ("Re-bulk SOC drop", "Падіння SOC до нового заряду"), group: CHARGE,
+        write: Some(w8(0xB7, 1.0, 50.0)), ..INF },
 
     Field { key: "kers", addr: 0x1121, kind: Bit { bit: 0, of: 1 },
-        label: ("KERS", "KERS"), group: FACTORY, ..SET },
+        label: ("KERS", "KERS"), group: FACTORY,
+        write: Some(flag(0x3C)), ..SET },
     Field { key: "cell_voltage_filter", addr: 0x1121, kind: Bit { bit: 1, of: 1 },
-        label: ("Cell voltage filter", "Фільтр напруги комірок"), group: FACTORY, ..SET },
+        label: ("Cell voltage filter", "Фільтр напруги комірок"), group: FACTORY,
+        write: Some(flag(0x3D)), ..SET },
     Field { key: "charge_discharge_mutex", addr: 0x1121, kind: Bit { bit: 2, of: 1 },
         label: ("Charge and discharge exclude each other", "Заряд і розряд взаємовиключні"),
-        group: FACTORY, ..SET },
+        group: FACTORY,
+        write: Some(flag(0x3E)), ..SET },
     Field { key: "distributor_id", addr: 0x14B0, kind: U16,
-        label: ("Distributor ID", "Ідентифікатор дистриб'ютора"), group: FACTORY, ..INF },
-    Field { key: "undocumented_1110", addr: 0x1110,
-        label: ("Not documented (0x1110)", "Не задокументовано (0x1110)"),
-        group: FACTORY, ..SET },
+        label: ("Distributor ID", "Ідентифікатор дистриб'ютора"), group: FACTORY,
+        write: Some(Write { code: 0xA4, enc: Enc::U16, guard: DISTRIBUTOR, ..W }), ..INF },
+    // The app's "Current Range" (factory only): the current sensor's range, u32 mA.
+    Field { key: "current_range", addr: 0x1110, scale: 0.001, unit: "A",
+        label: ("Current sensor range", "Діапазон датчика струму"), group: FACTORY,
+        write: Some(Write { guard: CURRENT_RANGE, ..w(0x26, 100.0, 2000.0) }), ..SET },
 
     wire("wire_resistance_01", 0x1088), wire("wire_resistance_02", 0x108C),
     wire("wire_resistance_03", 0x1090), wire("wire_resistance_04", 0x1094),
@@ -674,7 +1130,8 @@ pub static FIELDS: &[Field] = &[
         label: ("Serial number", "Серійний номер"), group: DEVICE, ..INF },
     Field { key: "manufacturing_date", addr: 0x1448, kind: Text(8),
         label: ("Manufacturing date (YYMMDD)", "Дата виготовлення (РРММДД)"),
-        group: DEVICE, ..INF },
+        group: DEVICE,
+        write: Some(string(0x9E)), ..INF },
     Field { key: "total_run_time", addr: 0x1420, kind: U32, unit: "s",
         label: ("Total run time", "Загальний час роботи"), group: DEVICE, ..INF },
     Field { key: "power_on_count", addr: 0x1424, kind: U32,
@@ -688,16 +1145,20 @@ pub static FIELDS: &[Field] = &[
     Field { key: "mptl_version", addr: 0x14E7, kind: U8,
         label: ("MPTL version", "Версія MPTL"), group: DEVICE, ..INF },
     Field { key: "bt_name", addr: 0x1428, kind: Text(16),
-        label: ("Bluetooth name", "Назва Bluetooth"), group: DEVICE, ..INF },
+        label: ("Bluetooth name", "Назва Bluetooth"), group: DEVICE,
+        write: Some(string(0x9B)), ..INF },
     Field { key: "bt_passcode", addr: 0x1438, kind: Text(16), secret: true,
-        label: ("Bluetooth passcode", "Пароль Bluetooth"), group: DEVICE, ..INF },
+        label: ("Bluetooth passcode", "Пароль Bluetooth"), group: DEVICE,
+        write: Some(Write { guard: PASSCODE, ..string(0x9C) }), ..INF },
     Field { key: "setup_passcode", addr: 0x1470, kind: Text(16), secret: true,
-        label: ("Setup passcode", "Пароль налаштувань"), group: DEVICE, ..INF },
+        label: ("Setup passcode", "Пароль налаштувань"), group: DEVICE,
+        write: Some(Write { guard: PASSCODE, ..string(0xA0) }), ..INF },
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::NEVER;
 
     fn info() -> [u8; 300] {
         *include_bytes!("../tests/vectors/v19.30-info.bin")
@@ -887,6 +1348,178 @@ mod tests {
             ("pack_balance_bit4", 0.0), ("pack_balance_current", 0.0),
         ] {
             assert!((num(key, &t) - v).abs() < 1e-9, "{key}");
+        }
+    }
+
+    /// Space-separated hex bytes into a request.
+    fn hex(s: &str) -> Request {
+        let v: Vec<u8> =
+            s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect();
+        v.try_into().expect("20 bytes")
+    }
+    fn req(key: &str, s: &str) -> Request {
+        let f = field(key).unwrap();
+        f.request(&f.parse(s).unwrap()).unwrap()
+    }
+    fn cmd(key: &str, v: Option<Value>) -> Request {
+        let c = COMMANDS.iter().find(|c| c.key == key).unwrap();
+        command_request(c, v.as_ref()).unwrap()
+    }
+    fn warns(key: &str, s: &str) -> Vec<String> {
+        let f = field(key).unwrap();
+        f.warnings(&f.parse(s).unwrap(), &settings(), &info())
+    }
+
+    #[test]
+    fn encodings_byte_for_byte() {
+        assert_eq!(
+            req("max_balance_current", "1"),
+            hex("AA 55 90 EB 13 04 E8 03 00 00 00 00 00 00 00 00 00 00 00 7C")
+        );
+        assert_eq!(
+            req("charging_float_mode", "1"),
+            hex("AA 55 90 EB 30 04 01 00 00 00 00 00 00 00 00 00 00 00 00 AF")
+        );
+        assert_eq!(
+            req("heating_start", "-10"),
+            hex("AA 55 90 EB 37 01 F6 00 00 00 00 00 00 00 00 00 00 00 00 A8")
+        );
+        assert_eq!(
+            req("wire_resistance_06", "0.2"),
+            hex("AA 55 90 EB 23 05 C8 00 00 00 05 ED 65 45 EF FA 8A 35 66 14")
+        );
+        assert_eq!(
+            req("user_data", "abc"),
+            hex("AA 55 90 EB A2 03 61 62 63 00 00 00 00 00 00 00 00 00 00 45")
+        );
+    }
+
+    #[test]
+    fn commands_byte_for_byte() {
+        assert_eq!(
+            cmd("emergency_on", None),
+            hex("AA 55 90 EB 6B 01 01 00 00 00 00 00 00 00 00 00 00 00 00 E7")
+        );
+        assert_eq!(
+            cmd("emergency_off", None),
+            hex("AA 55 90 EB 6B 04 00 00 00 00 00 00 00 00 00 00 00 00 00 E9")
+        );
+        assert_eq!(
+            cmd("clock", Some(Value::Num(1766217600.0))),
+            hex("AA 55 90 EB 6C 04 00 E7 3A 0B 00 00 00 00 00 00 00 00 00 16")
+        );
+    }
+
+    #[test]
+    fn parse_accepts_comma_and_unit() {
+        let f = field("cell_ovp").unwrap();
+        for s in ["3.6", "3,6", "3.6V", "3,6 v"] {
+            assert_eq!(f.parse(s).unwrap(), Value::Num(3.6), "{s}");
+        }
+        for s in ["", "3.6 A", "nan", "inf", "3.6.1"] {
+            assert!(f.parse(s).is_err(), "{s}");
+        }
+    }
+
+    #[test]
+    fn text_over_12_refused() {
+        let f = field("user_data").unwrap();
+        assert!(f.parse("abcdefghijklm").is_err());
+        assert!(f.parse("abcdefghijkl").is_ok());
+        assert!(f.parse("").is_err() && f.parse("é").is_err());
+    }
+
+    #[test]
+    fn out_of_range_warns_not_clamps() {
+        assert!(!warns("max_balance_current", "2.001").is_empty());
+        assert_eq!(&req("max_balance_current", "2.001")[6..10], &[0xD1, 0x07, 0x00, 0x00]);
+        assert!(warns("max_balance_current", "2").is_empty());
+        // A value the encoding cannot hold is refused, not cut to fit.
+        let f = field("heating_start").unwrap();
+        assert!(f.request(&Value::Num(-200.0)).is_err());
+        assert!(field("nominal_capacity").unwrap().request(&Value::Num(-1.0)).is_err());
+        let c = COMMANDS.iter().find(|c| c.key == "clock").unwrap();
+        assert!(command_request(c, Some(&Value::Num(0.0))).is_err()); // before 2020
+    }
+
+    #[test]
+    fn chain_warning_names_the_rule() {
+        let s = settings();
+        close(num("cell_rcv", &s), 3.45);
+        close(num("cell_ovp", &s), 3.6);
+        let w = warns("cell_rcv", "3.7");
+        assert!(w.iter().any(|w| w.contains("RCV < OVP")), "{w:?}");
+        assert!(warns("cell_rcv", "3.5").is_empty());
+        let w = warns("power_off_voltage", "3");
+        assert!(w.iter().any(|w| w.contains("power-off < UVP")), "{w:?}");
+    }
+
+    #[test]
+    fn unlisted_code_warns() {
+        let w = warns("device_address", "1");
+        assert!(w.iter().any(|w| w.contains("not listed by this BMS")), "{w:?}");
+        assert!(field("device_address").unwrap().request(&Value::Num(1.0)).is_ok());
+    }
+
+    #[test]
+    fn wire_past_cell_count_warns() {
+        assert!(warns("wire_resistance_16", "0").is_empty());
+        assert!(warns("wire_resistance_17", "0").iter().any(|w| w.contains("cell count")));
+    }
+
+    #[test]
+    fn table_never_holds_forbidden_codes() {
+        let codes = FIELDS.iter().filter_map(|f| f.write.as_ref().map(|w| w.code));
+        for c in codes.chain(COMMANDS.iter().map(|c| c.code)) {
+            assert!(!NEVER.contains(&c), "{c:#x}");
+        }
+        assert!(field("serial").unwrap().request(&Value::Text("x".into())).is_err());
+    }
+
+    #[test]
+    fn guards_per_spec() {
+        let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
+        let careful =
+            ["cell_count", "bt_passcode", "setup_passcode", "nominal_capacity", "port_switch"];
+        for k in careful {
+            assert!(matches!(guard(k), Guard::Careful { .. }), "{k}");
+        }
+        assert_eq!(guard("emergency_duration"), Guard::Service);
+        assert_eq!(guard("balance_trigger_delta"), Guard::Normal);
+    }
+
+    /// Typos in the hand-typed table: the codes follow the docs' numbering, the encoding fits
+    /// the field's kind, and no code is used twice.
+    #[test]
+    fn write_table_is_consistent() {
+        let mut seen = Vec::new();
+        for f in FIELDS {
+            let Some(w) = &f.write else { continue };
+            // 0x23 is one code per cell.
+            let id = match w.enc {
+                Enc::WireRes { cell } => (w.code, cell),
+                _ => (w.code, u8::MAX),
+            };
+            assert!(!seen.contains(&id), "{}: code {:#x} used twice", f.key, w.code);
+            seen.push(id);
+            let ok = match (f.kind, w.enc) {
+                (U32, Enc::WireRes { cell }) => f.addr == 0x1088 + 4 * cell as u16,
+                (U32, Enc::U32 | Enc::Flag) | (I32, Enc::I32) | (U8, Enc::Byte) => true,
+                (I8, Enc::I8) | (U16, Enc::U16) | (Text(_), Enc::Text) => true,
+                (Bit { .. }, Enc::Flag | Enc::Byte) => true,
+                _ => false,
+            };
+            assert!(ok, "{}: {:?} for {:?}", f.key, w.enc, f.kind);
+            let set = f.block == Block::Settings;
+            let want = match (f.addr, f.kind) {
+                (a @ 0x1000..=0x1084, U32 | I32) if set => Some(((a - 0x1000) / 4 + 1) as u8),
+                (0x1114, Bit { bit, .. }) if set => Some(0x27 + bit),
+                (0x1121, Bit { bit, .. }) if set => Some(0x3C + bit),
+                _ => None,
+            };
+            if let Some(c) = want {
+                assert_eq!(w.code, c, "{}", f.key);
+            }
         }
     }
 }

@@ -113,7 +113,7 @@ pub enum Guard {
 /// How a field is written. Only the table holds one (its fields are read, not set):
 ///
 /// ```compile_fail
-/// use jkble::fields::{Enc, Guard, Write};
+/// use jkpulse::fields::{Enc, Guard, Write};
 /// let _ = Write {
 ///     code: 0x01, enc: Enc::U32, guard: Guard::Normal, range: None, chain: None, verified: false,
 /// };
@@ -307,7 +307,7 @@ fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> 
 /// send a table code with its own encoding.
 ///
 /// ```compile_fail
-/// use jkble::fields::{Block, Field, Kind};
+/// use jkpulse::fields::{Block, Field, Kind};
 /// let _ = Field {
 ///     key: "mine", block: Block::Settings, addr: 0x1000, kind: Kind::U32, scale: 1.0, unit: "",
 ///     label: ("", ""), group: "", secret: false, write: None,
@@ -526,10 +526,10 @@ pub fn protocol_byte(info: &[u8; 300]) -> u8 {
 ///
 /// ```compile_fail
 /// // A row of one's own: write 0x01 would go with length 0.
-/// let c = jkble::fields::Command {
+/// let c = jkpulse::fields::Command {
 ///     key: "mine", code: 0x01, enc: None, label: ("", ""), verified: false,
 /// };
-/// let _ = jkble::fields::command_request(&c, None);
+/// let _ = jkpulse::fields::command_request(&c, None);
 /// ```
 #[derive(Debug)]
 #[non_exhaustive]

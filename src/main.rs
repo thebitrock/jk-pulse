@@ -1,17 +1,17 @@
-//! jkble: JK-BMS Bluetooth client (JK02). With no arguments the window (`gui`), else the CLI.
+//! jkpulse: JK-BMS Bluetooth client (JK02). With no arguments the window (`gui`), else the CLI.
 //!
 //! Every command but `scan` and `keys` connects: a scan, the one device NAME names, the link, the
 //! session on a driver thread; its events are read here.
 
 mod gui;
 
-use jkble::bt::{self, Found};
-use jkble::csv;
-use jkble::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
-use jkble::frame::{AckStatus, Frame, Request};
-use jkble::guard::{Missing, guard_ok, list, named, pick, service_ok};
-use jkble::link::{DeviceEvent, drive};
-use jkble::session::Event;
+use jkpulse::bt::{self, Found};
+use jkpulse::csv;
+use jkpulse::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
+use jkpulse::frame::{AckStatus, Frame, Request};
+use jkpulse::guard::{Missing, guard_ok, list, named, pick, service_ok};
+use jkpulse::link::{DeviceEvent, drive};
+use jkpulse::session::Event;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
@@ -19,17 +19,17 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const USAGE: &str = "usage:
-  jkble                               the window: devices, readings, settings, charts
-  jkble scan                          the JK-BMS devices in range: name, RSSI, id
-  jkble keys                          every field key and command
-  jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
-  jkble watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
-                                      Ctrl-C
-  jkble get NAME KEY...               the fields named
-  jkble set NAME KEY VALUE [--confirm KEY] [--service NAME]
-                                      write one setting, then read it back
-  jkble cmd NAME KEY [VALUE] --service NAME
-                                      send a command (`clock` with no VALUE: now)
+  jkpulse                               the window: devices, readings, settings, charts
+  jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
+  jkpulse keys                          every field key and command
+  jkpulse info NAME [--show-passcodes]  device info and settings, `key = value` per line
+  jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
+                                        Ctrl-C
+  jkpulse get NAME KEY...               the fields named
+  jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
+                                        write one setting, then read it back
+  jkpulse cmd NAME KEY [VALUE] --service NAME
+                                        send a command (`clock` with no VALUE: now)
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
@@ -162,14 +162,14 @@ fn keys() {
         let line = format!("{:<30} {:<4} {:<24} {w}", f.key, f.unit, f.group);
         println!("{}", line.trim_end());
     }
-    println!("\ncommands (jkble cmd NAME KEY [VALUE] --service NAME):");
+    println!("\ncommands (jkpulse cmd NAME KEY [VALUE] --service NAME):");
     for c in COMMANDS {
         println!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, note(c.verified), c.label.0);
     }
 }
 
 fn known(key: &str) -> Result<&'static Field, String> {
-    field(key).ok_or_else(|| format!("unknown key {key:?} (`jkble keys` lists them)"))
+    field(key).ok_or_else(|| format!("unknown key {key:?} (`jkpulse keys` lists them)"))
 }
 
 /// A connected BMS: its driver thread's channels and what came from it so far.
@@ -472,7 +472,7 @@ fn unix_now() -> f64 {
 
 fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Result<(), String> {
     let c = COMMANDS.iter().find(|c| c.key == key);
-    let c = c.ok_or_else(|| format!("unknown command {key:?} (`jkble keys` lists them)"))?;
+    let c = c.ok_or_else(|| format!("unknown command {key:?} (`jkpulse keys` lists them)"))?;
     let v = value.map(number).transpose()?;
     // `clock` with no value: now, taken when it is sent.
     let request = || match (c.key, &v) {
@@ -575,9 +575,9 @@ fn watch_line(t: &[u8; 300]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkble::fields::{byte, field};
-    use jkble::frame::AckStatus;
-    use jkble::session::Event;
+    use jkpulse::fields::{byte, field};
+    use jkpulse::frame::AckStatus;
+    use jkpulse::session::Event;
     use std::sync::mpsc::channel;
 
     fn dev(name: &str, id: &str) -> Found {

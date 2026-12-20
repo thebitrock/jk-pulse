@@ -1457,7 +1457,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "jkble"
+name = "jkpulse"
 version = "0.1.0"
 dependencies = [
  "btleplug",

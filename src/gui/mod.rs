@@ -16,7 +16,7 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
 };
 use i18n::Lang;
-use jkble::hub::{Device, Hub, LinkState};
+use jkpulse::hub::{Device, Hub, LinkState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::{Pal, bold, note};
@@ -77,13 +77,13 @@ struct App {
     after: u64,
     /// The page and device last drawn: opening the Settings page is told by a change.
     viewed: Option<(Page, Option<usize>)>,
-    /// `JKBLE_SHOTS`' folder.
+    /// `JKPULSE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
-    /// Scroll the page to its top (`Min`), middle or end (`Max`) once (`JKBLE_SHOTS`).
+    /// Scroll the page to its top (`Min`), middle or end (`Max`) once (`JKPULSE_SHOTS`).
     #[cfg(debug_assertions)]
     scroll: Option<Align>,
-    /// Draw the window as maximized (`JKBLE_SHOTS`; nothing is sent to the window).
+    /// Draw the window as maximized (`JKPULSE_SHOTS`; nothing is sent to the window).
     #[cfg(debug_assertions)]
     shot_max: bool,
 }
@@ -91,8 +91,8 @@ struct App {
 /// Opens the window and returns when it is closed.
 pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("jkble")
-        .with_app_id("jkble")
+        .with_title("JK Pulse")
+        .with_app_id("jkpulse")
         .with_inner_size([1280.0, 860.0])
         .with_min_inner_size([900.0, 600.0]);
     if frame::OWN {
@@ -101,7 +101,7 @@ pub fn run() {
     }
     let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let r = eframe::run_native(
-        "jkble",
+        "JK Pulse",
         opts,
         Box::new(|cc| {
             theme::setup_fonts(&cc.egui_ctx);
@@ -110,7 +110,7 @@ pub fn run() {
         }),
     );
     if let Err(e) = r {
-        eprintln!("cannot open the window: {e}\nThe command line works without it: jkble --help");
+        eprintln!("cannot open the window: {e}\nThe command line works without it: jkpulse --help");
         std::process::exit(1);
     }
 }
@@ -118,14 +118,14 @@ pub fn run() {
 impl App {
     fn new() -> App {
         #[cfg(debug_assertions)]
-        if let Some(dir) = std::env::var_os("JKBLE_SHOTS") {
+        if let Some(dir) = std::env::var_os("JKPULSE_SHOTS") {
             let (lang, page, hub) = (Lang::Uk, Page::Overview, demo_hub());
             let mut app = App::with(lang, page, hub, Some(0));
             app.shots = Some(dir.into());
             return app;
         }
         // Opens a link only when a device is connected; nothing scans or connects by itself.
-        App::with(Lang::from_env(), Page::Devices, Hub::new(Arc::new(jkble::bt::open)), None)
+        App::with(Lang::from_env(), Page::Devices, Hub::new(Arc::new(jkpulse::bt::open)), None)
     }
 
     fn with(lang: Lang, page: Page, hub: Hub, cur: Option<usize>) -> App {
@@ -187,10 +187,10 @@ impl App {
                 ui.add_space(18.0);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
-                    let name = RichText::new("jkble").size(17.0).family(bold()).color(p.text);
+                    let name = RichText::new("JK Pulse").size(17.0).family(bold()).color(p.text);
                     // The title is the bar's: a drag on it moves the window, not selects it.
                     let title = egui::Label::new(name).selectable(!frame::OWN);
-                    ui.add_sized(vec2(56.0, 34.0), title);
+                    ui.add_sized(vec2(80.0, 34.0), title);
                     ui.add_space(18.0);
                     for pg in Page::ALL {
                         if bar_tab(ui, pg.title(l), self.page == pg, 14.5, 34.0) {
@@ -386,11 +386,11 @@ const SETTINGS: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings
 #[cfg(debug_assertions)]
 const TELEMETRY: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
 
-/// One Ready device whose frames are the test vectors, no thread: what `JKBLE_SHOTS` shows.
+/// One Ready device whose frames are the test vectors, no thread: what `JKPULSE_SHOTS` shows.
 #[cfg(debug_assertions)]
 fn demo_hub() -> Hub {
-    use jkble::bt::Found;
-    use jkble::fields::{Value, field};
+    use jkpulse::bt::Found;
+    use jkpulse::fields::{Value, field};
     let name = match field("bt_name").map(|f| f.read(INFO)) {
         Some(Value::Text(t)) => t,
         _ => "JK-TEST".into(),
@@ -402,8 +402,8 @@ fn demo_hub() -> Hub {
 /// `key`'s bytes of a frame replaced by `le`.
 #[cfg(debug_assertions)]
 fn poke(f: &mut [u8; 300], key: &str, le: &[u8]) {
-    let k = jkble::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
-    let b = jkble::fields::byte(k.block, k.addr);
+    let k = jkpulse::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
+    let b = jkpulse::fields::byte(k.block, k.addr);
     f[b..b + le.len()].copy_from_slice(le);
 }
 
@@ -451,7 +451,7 @@ enum Data {
     Stale,
 }
 
-/// One screenshot of `JKBLE_SHOTS`.
+/// One screenshot of `JKPULSE_SHOTS`.
 #[cfg(debug_assertions)]
 struct Shot {
     name: String,
@@ -474,8 +474,8 @@ struct Shot {
 /// An edit of `key` on the demo device, `text` typed.
 #[cfg(debug_assertions)]
 fn demo_edit(key: &str, text: &str) -> Edit {
-    let f = jkble::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
-    let frame = if f.block == jkble::fields::Block::Info { INFO } else { SETTINGS };
+    let f = jkpulse::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
+    let frame = if f.block == jkpulse::fields::Block::Info { INFO } else { SETTINGS };
     let mut e = Edit::new(0, f, &f.read(frame));
     e.text = text.into();
     e
@@ -484,11 +484,11 @@ fn demo_edit(key: &str, text: &str) -> Edit {
 /// The balance delta written as 0.011 V (it was 0.010 V), answered `w` and read back as `back`
 /// mV, through `Edit`'s own steps.
 #[cfg(debug_assertions)]
-fn written(w: Option<jkble::hub::WriteState>, back: Option<u32>) -> Edit {
+fn written(w: Option<jkpulse::hub::WriteState>, back: Option<u32>) -> Edit {
     let key = "balance_trigger_delta";
     let mut e = demo_edit(key, "0.011");
     let code = e.field().write.as_ref().map_or(0, |w| w.code);
-    e.sent(code, jkble::fields::Value::Num(0.010));
+    e.sent(code, jkpulse::fields::Value::Num(0.010));
     if let Some(w) = w {
         e.on_write(&w);
     }
@@ -502,9 +502,9 @@ fn written(w: Option<jkble::hub::WriteState>, back: Option<u32>) -> Edit {
 
 /// The stages a write goes through, as the shots show them: name, the answer, the read-back.
 #[cfg(debug_assertions)]
-fn stages() -> Vec<(&'static str, Option<jkble::hub::WriteState>, Option<u32>)> {
-    use jkble::frame::AckStatus::{Accepted, OutOfRange};
-    use jkble::hub::WriteState::{Answered, Lost, NoAnswer};
+fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)> {
+    use jkpulse::frame::AckStatus::{Accepted, OutOfRange};
+    use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
     let code = 0x06;
     let ok = Some(Answered { code, status: Accepted, certain: true });
     vec![
@@ -595,7 +595,7 @@ fn shot_list() -> Vec<Shot> {
     v
 }
 
-/// Debug builds only: `JKBLE_SHOTS=<dir>` takes the shots of `shot_list` (a PPM each), then
+/// Debug builds only: `JKPULSE_SHOTS=<dir>` takes the shots of `shot_list` (a PPM each), then
 /// closes.
 #[cfg(debug_assertions)]
 impl App {
@@ -729,7 +729,7 @@ mod tests {
         for (sent, cur) in [(false, Some(1)), (true, Some(1)), (false, None)] {
             let mut e = demo_edit("balance_trigger_delta", "0.011");
             if sent {
-                e.sent(0x06, jkble::fields::Value::Num(0.010));
+                e.sent(0x06, jkpulse::fields::Value::Num(0.010));
             }
             (app.edit, app.cur) = (Some(e), Some(0));
             app.feed();
@@ -744,8 +744,8 @@ mod tests {
     /// a frame from before the answer is not one.
     #[test]
     fn read_back_is_a_frame_after_the_answer() {
-        use jkble::frame::AckStatus::Accepted;
-        use jkble::hub::WriteState::{Answered, Lost};
+        use jkpulse::frame::AckStatus::Accepted;
+        use jkpulse::hub::WriteState::{Answered, Lost};
         let key = "balance_trigger_delta";
         let mut back = *SETTINGS;
         poke(&mut back, key, &11u32.to_le_bytes());
@@ -755,7 +755,7 @@ mod tests {
             settings::write(&mut app.hub, &mut e);
             app.edit = Some(e);
             let d = &mut app.hub.devices[0];
-            assert_eq!(d.write, Some(jkble::hub::WriteState::Sent { code: 0x06 }));
+            assert_eq!(d.write, Some(jkpulse::hub::WriteState::Sent { code: 0x06 }));
             // The answer, and a settings frame that came just before it.
             let answer = Answered { code: 0x06, status: Accepted, certain: true };
             d.write = Some(if lost { Lost { code: 0x06 } } else { answer });
@@ -768,7 +768,7 @@ mod tests {
             let d = &mut app.hub.devices[0];
             (d.frame_no[0], d.write, d.answer_no) = (8, Some(answer), 9);
             app.feed();
-            let done = Stage::Done { read_back: jkble::fields::Value::Num(0.011), matches: true };
+            let done = Stage::Done { read_back: jkpulse::fields::Value::Num(0.011), matches: true };
             assert_eq!(app.edit.as_ref().unwrap().stage, done);
         }
     }
@@ -781,7 +781,7 @@ mod tests {
         let mut e = demo_edit("balance_trigger_delta", "0.011");
         settings::write(&mut hub, &mut e);
         assert!(hub.devices[0].last_sent.take().is_some());
-        let lost = jkble::hub::WriteState::Lost { code: 0x06 };
+        let lost = jkpulse::hub::WriteState::Lost { code: 0x06 };
         hub.devices[0].write = Some(lost);
         e.on_write(&lost);
         settings::write(&mut hub, &mut e);
@@ -855,7 +855,7 @@ mod tests {
         let old = Instant::now().checked_sub(Duration::from_secs(11));
         app.hub.devices[0].settings_at = old;
         assert_eq!(open(&mut app, Page::Overview), None, "another page");
-        assert_eq!(open(&mut app, Page::Settings), Some(jkble::frame::read_settings()));
+        assert_eq!(open(&mut app, Page::Settings), Some(jkpulse::frame::read_settings()));
         app.hub.devices[0].write = None; // answered (the demo hub answers nothing)
         assert_eq!(open(&mut app, Page::Settings), None, "once per opening");
         open(&mut app, Page::Overview);
@@ -863,7 +863,7 @@ mod tests {
         assert_eq!(open(&mut app, Page::Settings), None, "fresh settings");
         open(&mut app, Page::Overview);
         let d = &mut app.hub.devices[0];
-        (d.settings_at, d.write) = (old, Some(jkble::hub::WriteState::Sent { code: 0x06 }));
+        (d.settings_at, d.write) = (old, Some(jkpulse::hub::WriteState::Sent { code: 0x06 }));
         assert_eq!(open(&mut app, Page::Settings), None, "a request waits");
     }
 

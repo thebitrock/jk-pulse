@@ -10,12 +10,12 @@ use std::ops::Deref;
 ///
 /// ```compile_fail
 /// // Not from bytes:
-/// jkble::session::Session::new(std::time::Instant::now()).queue([0xAA; 20]);
+/// jkpulse::session::Session::new(std::time::Instant::now()).queue([0xAA; 20]);
 /// ```
 ///
 /// ```compile_fail
 /// // Nor from a code of one's choosing:
-/// let _ = jkble::frame::build(0x13, 0, &[]);
+/// let _ = jkpulse::frame::build(0x13, 0, &[]);
 /// ```
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Request([u8; 20]);

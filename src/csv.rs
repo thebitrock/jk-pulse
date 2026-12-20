@@ -79,7 +79,7 @@ mod tests {
 
     #[test]
     fn csv_file_is_never_overwritten() {
-        let dir = std::env::temp_dir().join(format!("jkble-csv-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("jkpulse-csv-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
         std::fs::create_dir_all(&dir).unwrap();
         // A new path: the header, once.

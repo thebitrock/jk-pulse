@@ -7,10 +7,10 @@ use super::edit::{Check, Edit, Stage, plain};
 use super::i18n::Lang;
 use super::theme::{Pal, bold, card, note, row, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
-use jkble::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
-use jkble::frame::{AckStatus, read_settings};
-use jkble::guard::Missing;
-use jkble::hub::{Hub, LinkState, WriteState};
+use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
+use jkpulse::frame::{AckStatus, read_settings};
+use jkpulse::guard::Missing;
+use jkpulse::hub::{Hub, LinkState, WriteState};
 use std::time::{Duration, Instant};
 
 /// Settings younger than this are not read again when the page opens.

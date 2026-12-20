@@ -1,4 +1,6 @@
-# jkble
+# JK Pulse
+
+Unofficial client, not affiliated with JK BMS / Jikong.
 
 A desktop Bluetooth client for JK-BMS batteries (JK-PB family, the JK02 protocol) on Linux,
 Windows and macOS. A command line now, a window later.
@@ -10,16 +12,16 @@ Windows and macOS. A command line now, a window later.
 ## Usage
 
 ```
-jkble scan                          the JK-BMS devices in range: name, RSSI, id
-jkble keys                          every field key and command
-jkble info NAME [--show-passcodes]  device info and settings, `key = value` per line
-jkble watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
-                                    Ctrl-C
-jkble get NAME KEY...               the fields named
-jkble set NAME KEY VALUE [--confirm KEY] [--service NAME]
-                                    write one setting, then read it back
-jkble cmd NAME KEY [VALUE] --service NAME
-                                    send a command (`clock` with no VALUE: now)
+jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
+jkpulse keys                          every field key and command
+jkpulse info NAME [--show-passcodes]  device info and settings, `key = value` per line
+jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
+                                      Ctrl-C
+jkpulse get NAME KEY...               the fields named
+jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
+                                      write one setting, then read it back
+jkpulse cmd NAME KEY [VALUE] --service NAME
+                                      send a command (`clock` with no VALUE: now)
 ```
 
 - `NAME` is the device's advertised name or its id, as `scan` shows them; exactly one device must
@@ -49,14 +51,14 @@ what they would do and send nothing.
   own socket, because BlueZ's D-Bus GATT client shows no services of these modules.
 - **macOS:** allow Bluetooth for the terminal you run it in (System Settings, Privacy & Security,
   Bluetooth). The id `scan` shows is a CoreBluetooth UUID, not an address. The binary is not signed
-  or notarized: allow it once with `xattr -d com.apple.quarantine jkble`.
+  or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
 - **Windows:** nothing to note yet. The binary is not signed, so SmartScreen warns.
 
 The Windows and macOS builds are made by CI and have not been run against a BMS yet.
 
 ## Download
 
-[Releases](https://github.com/thebitrock/jkble/releases): built by GitHub Actions from the tagged
+[Releases](https://github.com/thebitrock/jk-pulse/releases): built by GitHub Actions from the tagged
 source for Linux x86_64/arm64 (glibc 2.35 or newer), Windows x86_64 and macOS arm64/x86_64, with
 `SHA256SUMS`.
 

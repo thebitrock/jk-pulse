@@ -34,7 +34,7 @@ impl Lang {
 
     /// A unit of the field table ("V", "mΩ") as this language writes it.
     pub fn unit(self, u: &str) -> &str {
-        self.t(u, jkble::fields::unit_uk(u))
+        self.t(u, jkpulse::fields::unit_uk(u))
     }
 
     /// A value `Field::show` gave ("53.229 V", "-5.0 °C") with this language's unit and a
@@ -104,7 +104,7 @@ pub fn signed(x: f64, d: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkble::fields::FIELDS;
+    use jkpulse::fields::FIELDS;
 
     #[test]
     fn numbers_as_the_pages_write_them() {

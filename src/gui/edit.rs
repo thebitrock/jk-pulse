@@ -2,10 +2,10 @@
 //! rules), and what became of the write: the BMS's answer, then the value read back. No I/O:
 //! the window feeds it the hub's write state and the frames that came after the answer.
 
-use jkble::fields::{Field, Value, Warning};
-use jkble::frame::AckStatus;
-use jkble::guard::{Missing, guard_ok};
-use jkble::hub::WriteState;
+use jkpulse::fields::{Field, Value, Warning};
+use jkpulse::frame::AckStatus;
+use jkpulse::guard::{Missing, guard_ok};
+use jkpulse::hub::WriteState;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stage {
@@ -169,7 +169,7 @@ impl Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkble::fields::{Block, byte, field};
+    use jkpulse::fields::{Block, byte, field};
     use AckStatus::{Accepted, OutOfRange};
 
     const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");

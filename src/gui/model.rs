@@ -1,7 +1,7 @@
 //! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
 //! egui in here: the V19.30 vectors test it.
 
-use jkble::fields::{Block, FIELDS, Field, Value, field};
+use jkpulse::fields::{Block, FIELDS, Field, Value, field};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -324,7 +324,7 @@ pub fn status_rows(t: &[u8; 300]) -> Vec<(&'static Field, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkble::fields::byte;
+    use jkpulse::fields::byte;
 
     const T: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
     const S: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings.bin");

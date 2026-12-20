@@ -15,7 +15,7 @@ const POLL: Duration = Duration::from_millis(100);
 ///
 /// ```compile_fail
 /// // Not raw bytes:
-/// fn raw(l: &mut dyn jkble::link::Link) {
+/// fn raw(l: &mut dyn jkpulse::link::Link) {
 ///     let _ = l.send(&[0xAA; 20]);
 /// }
 /// ```

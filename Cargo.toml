@@ -1,10 +1,10 @@
 [package]
-name = "jkble"
+name = "jkpulse"
 version = "0.1.0"
 edition = "2024"
 description = "Bluetooth client for JK-BMS batteries (JK02 protocol): window, CLI and library."
 license = "MIT"
-repository = "https://github.com/thebitrock/jkble"
+repository = "https://github.com/thebitrock/jk-pulse"
 
 [dependencies]
 btleplug = "0.13"

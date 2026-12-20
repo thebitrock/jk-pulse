@@ -57,6 +57,9 @@ struct Sent {
     resent: bool,
     /// For a read: its answer frame has come, so the next ack is its own.
     answered: bool,
+    /// For a read: this copy's own ack came without its answer frame (one lost), so its timeout
+    /// owes no more ack.
+    acked: bool,
 }
 
 pub struct Session {
@@ -111,9 +114,11 @@ impl Session {
             // reconnect, not a wrong write); a late ack between a read's frame and its own ack
             // still completes the read (the hold below then catches the read's own ack).
             Rx::Ack(status) => match self.cur.take() {
-                Some(s) if answer_of(s.req.code()).is_some() && !s.answered => {
-                    self.cur = Some(s);
+                // With nothing owed it can only be this read's own ack, its frame lost.
+                Some(mut s) if answer_of(s.req.code()).is_some() && !s.answered => {
+                    s.acked |= self.owed == 0;
                     self.owed = self.owed.saturating_sub(1);
+                    self.cur = Some(s);
                 }
                 None => self.owed = self.owed.saturating_sub(1),
                 Some(s) => {
@@ -153,11 +158,14 @@ impl Session {
         let mut out = Vec::new();
         if let Some(s) = self.cur.take_if(|s| now.saturating_duration_since(s.at) >= ACK_TIMEOUT) {
             let code = s.req.code();
-            // Either way one more ack may come: the first copy's, or this one's, late.
-            self.owed = self.owed.saturating_add(1);
+            // Either way one more ack may come: the first copy's, or this one's, late; unless
+            // this copy's ack came already.
+            if !s.acked {
+                self.owed = self.owed.saturating_add(1);
+            }
             if is_read(code) && !s.resent {
                 out.push(Action::Send(s.req));
-                self.cur = Some(Sent { resent: true, at: now, ..s });
+                self.cur = Some(Sent { resent: true, at: now, acked: false, ..s });
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
                 if !is_read(code) {
@@ -211,7 +219,7 @@ impl Session {
             return;
         }
         self.queue.pop_front();
-        self.cur = Some(Sent { req, at: now, resent: false, answered: false });
+        self.cur = Some(Sent { req, at: now, resent: false, answered: false, acked: false });
         out.push(Action::Send(req));
     }
 }
@@ -372,6 +380,27 @@ mod tests {
         assert!(!sends(&s.tick(ms(t0, 9499)), write_0x6b()));
         assert_eq!(s.tick(ms(t0, 9500)), vec![Action::Send(write_0x6b())]);
         let a = s.on_rx(ack(OK), ms(t0, 9600));
+        assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
+    }
+
+    /// Plan 1's final re-review, minor 3: a read's frame 0x01 is lost (a bad sum), so its own
+    /// ack comes before any answer frame, with nothing owed: that ack is its own. The resend
+    /// then owes nothing more, and its answer is certain (so is the next write's).
+    #[test]
+    fn lost_answer_frame_owes_no_ack() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        s.queue(read_settings());
+        assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(read_settings())]);
+        // Frame 0x01 lost; frame 0x03 and the ack come. Nothing is completed by them.
+        s.on_rx(frame(0x03), ms(t0, 600));
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 610)), vec![]);
+        assert_eq!(s.tick(ms(t0, 3500)), vec![Action::Send(read_settings())]);
+        s.on_rx(frame(0x01), ms(t0, 3600));
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 3700)), vec![acked(0x96, OK, true)]);
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 3800)), vec![Action::Send(write_0x6b())]);
+        let a = s.on_rx(ack(OK), ms(t0, 3900));
         assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
     }
 

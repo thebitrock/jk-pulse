@@ -74,6 +74,8 @@ struct App {
     /// `Device::answer_no` when the edit's write was answered: frames counted past it came
     /// after the answer, the read-back.
     after: u64,
+    /// The page and device last drawn: opening the Settings page is told by a change.
+    viewed: Option<(Page, Option<usize>)>,
     /// `JKBLE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
@@ -129,6 +131,7 @@ impl App {
             edit: None,
             group: settings::groups().next().unwrap_or_default(),
             after: 0,
+            viewed: None,
             #[cfg(debug_assertions)]
             shots: None,
             #[cfg(debug_assertions)]
@@ -288,6 +291,14 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.shots(&ctx);
         let p = theme::pal(&ctx);
+        // Opening the Settings page (or another device's) reads its settings once (spec 4).
+        let viewed = Some((self.page, self.cur));
+        if self.viewed != viewed {
+            self.viewed = viewed;
+            if let (Page::Settings, Some(i)) = (self.page, self.cur) {
+                settings::opened(&mut self.hub, i, Instant::now());
+            }
+        }
         Frame::new().fill(p.bg).show(root, |ui| {
             ui.set_min_size(ui.available_size());
             self.top_bar(ui, p);
@@ -558,6 +569,9 @@ impl App {
             };
             let d = &mut self.hub.devices[0];
             (d.telemetry, d.telemetry_at) = (Some(tel.into()), Some(Instant::now()));
+            // Settings just read and nothing waiting, as on a device that has just connected:
+            // opening the page reads nothing (the demo hub would only record it).
+            (d.settings_at, d.write) = (Some(Instant::now()), None);
             d.state = LinkState::Ready;
             if s.data == Data::Stale {
                 d.telemetry_at = Instant::now().checked_sub(Duration::from_secs(42));
@@ -761,5 +775,36 @@ mod tests {
         draw(&mut app);
         (app.cur, app.hub.devices[0].settings) = (Some(0), None);
         draw(&mut app);
+    }
+
+    /// Opening the Settings page reads the settings once (a 0x96 the demo hub records): not
+    /// again while it stays open, not when they are fresh, not while a request waits.
+    #[test]
+    fn settings_read_once_when_opened() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut open = |app: &mut App, page| {
+            app.page = page;
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            app.hub.devices[0].last_sent.take()
+        };
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
+        let old = Instant::now().checked_sub(Duration::from_secs(11));
+        app.hub.devices[0].settings_at = old;
+        assert_eq!(open(&mut app, Page::Overview), None, "another page");
+        assert_eq!(open(&mut app, Page::Settings), Some(jkble::frame::read_settings()));
+        app.hub.devices[0].write = None; // answered (the demo hub answers nothing)
+        assert_eq!(open(&mut app, Page::Settings), None, "once per opening");
+        open(&mut app, Page::Overview);
+        app.hub.devices[0].settings_at = Some(Instant::now());
+        assert_eq!(open(&mut app, Page::Settings), None, "fresh settings");
+        open(&mut app, Page::Overview);
+        let d = &mut app.hub.devices[0];
+        (d.settings_at, d.write) = (old, Some(jkble::hub::WriteState::Sent { code: 0x06 }));
+        assert_eq!(open(&mut app, Page::Settings), None, "a request waits");
     }
 }

@@ -155,7 +155,7 @@ fn keys() {
             let g = match w.guard {
                 Guard::Normal => "normal",
                 Guard::Careful { .. } => "careful",
-                Guard::Service => "service",
+                Guard::Service { .. } => "service",
             };
             format!("0x{:02X} {g}{}", w.code, note(w.verified))
         });
@@ -373,6 +373,15 @@ impl Dev {
     }
 }
 
+/// A Careful or Service field's consequence, printed before the write is confirmed.
+fn consequence(g: Guard) -> Option<String> {
+    match g {
+        Guard::Normal => None,
+        Guard::Careful { why } => Some(format!("careful: {}", why.0)),
+        Guard::Service { why } => Some(format!("service: {}", why.0)),
+    }
+}
+
 /// What a write still needs, in the CLI's words: the flag that gives it.
 fn needs(m: Missing, key: &str, name: &str) -> String {
     match m {
@@ -438,8 +447,8 @@ fn set(
     if !w.verified {
         println!("note: write 0x{:02X} has not been tried on a device yet", w.code);
     }
-    if let Guard::Careful { why } = w.guard {
-        println!("careful: {}", why.0);
+    if let Some(c) = consequence(w.guard) {
+        println!("{c}");
     }
     for x in &warnings {
         println!("warning: {}", x.text(false));
@@ -692,6 +701,13 @@ mod tests {
         assert!(warned.ends_with("a write with a warning needs --confirm balance_trigger_delta"));
         let service = needs(Missing::Name, "restart", "JK-01");
         assert!(service.ends_with("--service \"JK-01\""), "{service}");
+        // A Service field's consequence is printed before the name is asked for (ruling P12).
+        let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
+        let said = consequence(guard("emergency_duration")).unwrap();
+        assert!(said.starts_with("service: Writing this value arms the emergency start"));
+        let said = consequence(guard("cell_count")).unwrap();
+        assert!(said.starts_with("careful: A wrong cell count"), "{said}");
+        assert_eq!(consequence(guard("balance_trigger_delta")), None);
     }
 
     fn telemetry() -> [u8; 300] {

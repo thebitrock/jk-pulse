@@ -111,6 +111,8 @@ pub struct Device {
     pub history: VecDeque<Sample>,
     /// When the last telemetry frame came (kept past the history's 2 hours).
     pub telemetry_at: Option<Instant>,
+    /// When the last settings frame came.
+    pub settings_at: Option<Instant>,
     pub write: Option<WriteState>,
     /// Frames stored so far.
     pub frames_seen: u64,
@@ -142,6 +144,7 @@ impl Device {
             info: None,
             history: VecDeque::new(),
             telemetry_at: None,
+            settings_at: None,
             write: None,
             frames_seen: 0,
             frame_no: [0; 3],
@@ -234,6 +237,9 @@ impl Device {
             self.telemetry_at = Some(at);
             self.row(&f, wall);
         }
+        if f[4] == 1 {
+            self.settings_at = Some(at);
+        }
         let t = f[4];
         let slot = match t {
             1 => &mut self.settings,
@@ -304,9 +310,9 @@ impl Hub {
     /// takes a request (see `last_sent`), nothing answers it.
     #[cfg(any(test, debug_assertions))]
     pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
-        let mut d = Device::new(found, LinkState::Ready);
+        let (mut d, now) = (Device::new(found, LinkState::Ready), Instant::now());
         (d.settings, d.telemetry, d.info) = (Some(settings), Some(telemetry), Some(info));
-        (d.frames_seen, d.telemetry_at) = (3, Some(Instant::now()));
+        (d.frames_seen, d.telemetry_at, d.settings_at) = (3, Some(now), Some(now));
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
     }
@@ -865,13 +871,15 @@ mod tests {
         for ack_first in [false, true] {
             let (mut hub, tx) = fed();
             hub.send(0, write()).unwrap();
-            let settings = || event(frame(SETTINGS), Instant::now());
+            let at = Instant::now() + Duration::from_secs(7);
+            let settings = || event(frame(SETTINGS), at);
             let msgs = if ack_first { [ack(), settings()] } else { [settings(), ack()] };
             msgs.into_iter().for_each(|m| tx.send(m).unwrap());
             tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
             hub.poll(Instant::now());
             let d = &hub.devices[0];
             assert_eq!(d.frame_no[0] > d.answer_no, ack_first, "ack first: {ack_first}");
+            assert_eq!(d.settings_at, Some(at), "when the settings frame came");
             assert!(d.frame_no[1] > d.frame_no[0]);
         }
         // Lost while waiting: the frames of the next session come after it.

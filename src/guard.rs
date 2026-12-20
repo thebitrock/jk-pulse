@@ -31,7 +31,7 @@ pub fn guard_ok(
     if (careful || !warnings.is_empty()) && confirm != Some(f.key) {
         return Err(Missing::Confirm { careful });
     }
-    if w.guard == Guard::Service {
+    if let Guard::Service { .. } = w.guard {
         service_ok(service, name)?;
     }
     Ok(())

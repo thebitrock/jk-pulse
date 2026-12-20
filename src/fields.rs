@@ -105,8 +105,9 @@ pub enum Guard {
     Normal,
     /// The consequence (English, Ukrainian), shown in red with an "I understand" box.
     Careful { why: (&'static str, &'static str) },
-    /// The Service page: the BMS's name typed to confirm.
-    Service,
+    /// The BMS's name typed to confirm; the consequence (English, Ukrainian) shown in red, as
+    /// for Careful.
+    Service { why: (&'static str, &'static str) },
 }
 
 /// How a field is written. Only the table holds one (its fields are read, not set):
@@ -761,6 +762,13 @@ const GPS_DISCHARGE: Guard = Guard::Careful { why: (
     "1 lets the GPS remote lock stop discharging: the load can lose power",
     "1 дозволяє віддаленому блокуванню через GPS зупиняти розряд: навантаження може знеструмитися",
 ) };
+// The Service guards' consequences.
+const EMERGENCY: Guard = Guard::Service { why: (
+    "Writing this value arms the emergency start for that time at once (the discharge MOSFET \
+     turns on even while a protection is active); cancel it on the Service page.",
+    "Запис цього значення одразу вмикає аварійний пуск на цей час (розрядний ключ відкривається \
+     навіть під час захисту); скасувати — на сторінці «Сервіс».",
+) };
 const PASSCODE: Guard = Guard::Careful { why: (
     "The JK app asks for this passcode: note the new one down",
     "Застосунок JK питає цей пароль: запишіть новий",
@@ -1221,7 +1229,7 @@ pub static FIELDS: &[Field] = &[
     Field { key: "emergency_duration", addr: 0x1507, kind: U8, unit: "min",
         label: ("Emergency start duration", "Тривалість аварійного пуску"),
         group: ALARM,
-        write: Some(Write { guard: Guard::Service, ..w8(0xB5, 1.0, 30.0) }), ..INF },
+        write: Some(Write { guard: EMERGENCY, ..w8(0xB5, 1.0, 30.0) }), ..INF },
 
     Field { key: "smart_sleep", addr: 0x1114, kind: Bit { bit: 6, of: 2 },
         label: ("Smart sleep", "Розумний сон"), group: SLEEP,
@@ -1800,9 +1808,13 @@ mod tests {
         ];
         careful.sort_unstable();
         assert_eq!(keys(|g| matches!(g, Guard::Careful { .. })), careful);
-        assert_eq!(keys(|g| *g == Guard::Service), ["emergency_duration"]);
+        assert_eq!(keys(|g| matches!(g, Guard::Service { .. })), ["emergency_duration"]);
         let guard = |k: &str| field(k).unwrap().write.as_ref().unwrap().guard;
         assert_eq!(guard("balance_trigger_delta"), Guard::Normal);
+        // A Service field says what it does, as a Careful one (ruling P12).
+        let Guard::Service { why } = guard("emergency_duration") else { unreachable!() };
+        assert!(why.0.starts_with("Writing this value arms the emergency start"), "{}", why.0);
+        assert!(why.1.starts_with("Запис цього значення одразу вмикає аварійний пуск"));
     }
 
     #[test]

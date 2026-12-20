@@ -11,6 +11,31 @@ use jkble::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field
 use jkble::frame::{AckStatus, read_settings};
 use jkble::guard::Missing;
 use jkble::hub::{Hub, LinkState, WriteState};
+use std::time::{Duration, Instant};
+
+/// Settings younger than this are not read again when the page opens.
+const FRESH: Duration = Duration::from_secs(10);
+
+/// Whether opening the page reads the settings again (spec 4: once when the user opens it):
+/// the device Ready, no request of the window waiting for its answer, its last settings
+/// frame older than 10 s (or none).
+pub fn should_reread(
+    state: &LinkState,
+    write_pending: bool,
+    settings_age: Option<Duration>,
+) -> bool {
+    *state == LinkState::Ready && !write_pending && settings_age.is_none_or(|a| a > FRESH)
+}
+
+/// The page was opened on device `i` (`now`): one 0x96 if `should_reread` says so.
+pub fn opened(hub: &mut Hub, i: usize, now: Instant) {
+    let Some(d) = hub.devices.get(i) else { return };
+    let pending = matches!(d.write, Some(WriteState::Sent { .. }));
+    let age = d.settings_at.map(|t| now.saturating_duration_since(t));
+    if should_reread(&d.state, pending, age) {
+        let _ = hub.send(i, read_settings());
+    }
+}
 
 /// The groups of this page in the app's order: those with fields outside the telemetry, but
 /// the Device group (its own page: the passcodes).
@@ -93,7 +118,7 @@ pub fn show(
     // Why Write and Read back cannot go now.
     let busy = match (&d.state, d.write) {
         (LinkState::Ready, Some(WriteState::Sent { .. })) => {
-            Some(l.t("A write is still waiting for its answer", "Запис ще чекає на відповідь"))
+            Some(l.t("A request is still waiting for its answer", "Запит ще чекає на відповідь"))
         }
         (LinkState::Ready, _) => None,
         _ => Some(l.t("The device is not connected", "Пристрій не підключено")),
@@ -260,7 +285,7 @@ fn input(
     for x in &c.warnings {
         boxed(ui, format!("⚠ {}", x.text(l == Lang::Uk)), p.warn, p.warn_bg);
     }
-    if let Guard::Careful { why } = w.guard {
+    if let Guard::Careful { why } | Guard::Service { why } = w.guard {
         let t = format!("{}: {}", l.t("Careful", "Обережно"), l.t(why.0, why.1));
         ui.label(RichText::new(t).size(13.5).color(p.danger));
     }
@@ -430,4 +455,23 @@ fn outcome(
             }
         });
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reread_on_open_only_when_ready_idle_and_old() {
+        let (old, new) = (Some(Duration::from_secs(11)), Some(Duration::from_secs(9)));
+        let ready = LinkState::Ready;
+        assert!(should_reread(&ready, false, old));
+        assert!(should_reread(&ready, false, None), "no settings frame yet");
+        assert!(!should_reread(&ready, false, new), "fresh");
+        assert!(!should_reread(&ready, true, old), "a request waits for its answer");
+        let lost = LinkState::Lost { reason: String::new(), retry_at: Instant::now() };
+        for s in [LinkState::Connecting, LinkState::Handshake, LinkState::Off, lost] {
+            assert!(!should_reread(&s, false, old), "{s:?}");
+        }
+    }
 }

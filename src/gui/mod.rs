@@ -314,9 +314,8 @@ struct Shot {
 }
 
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
-/// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`, the Status
-/// page also scrolled to its end: `busy-bottom-…`); the same at the minimum size (`min-…`, the
-/// Status page also at its middle and end).
+/// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the same at
+/// the minimum size (`min-…`, the Status page also at its middle and end).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -338,11 +337,12 @@ fn shot_list() -> Vec<Shot> {
     let empty = shot("empty-", Page::Overview, Light, Lang::Uk, false, Align::Min, false);
     v.push(Shot { device: false, ..empty });
     let readouts = [Page::Overview, Page::Cells, Page::Status];
-    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
-        for page in readouts {
-            v.push(shot("busy-", page, theme, lang, true, Align::Min, false));
+    for theme in [Light, Dark] {
+        for lang in [Lang::Uk, Lang::En] {
+            for page in readouts {
+                v.push(shot("busy-", page, theme, lang, true, Align::Min, false));
+            }
         }
-        v.push(shot("busy-bottom-", Page::Status, theme, lang, true, Align::Max, false));
     }
     for lang in [Lang::Uk, Lang::En] {
         for page in readouts {

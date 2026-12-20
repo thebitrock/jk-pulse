@@ -16,7 +16,8 @@ pub enum Event {
     Ready,
     /// A request got no ack in time (a toggle is never sent again).
     NoAnswer { code: u8 },
-    /// Ready, and no frame for 20 s.
+    /// No frame for 20 s after Ready, or still not Ready 20 s after the start (the handshake never
+    /// completed): the driver should reconnect. Once per silence.
     Silent,
 }
 
@@ -30,7 +31,7 @@ pub enum Action {
 const FIRST_DELAY: Duration = Duration::from_millis(300);
 /// How long a request waits for its ack.
 const ACK_TIMEOUT: Duration = Duration::from_secs(3);
-/// Ready, and no frame for this long: the link is silent.
+/// Not Ready this long after the start, or Ready and no frame this long: the link is silent.
 const SILENCE: Duration = Duration::from_secs(20);
 
 /// 0x97 / 0x96 only read: they are the only requests that may be sent twice.
@@ -50,7 +51,7 @@ pub struct Session {
     /// Nothing goes before this.
     start: Instant,
     ready: bool,
-    /// The last frame, or the moment of Ready if no frame came since.
+    /// The start until Ready, then the last frame (or the moment of Ready if none came since).
     last_rx: Instant,
     silent: bool,
 }
@@ -72,8 +73,11 @@ impl Session {
         let mut out = Vec::new();
         match rx {
             Rx::Frame(f) => {
-                self.last_rx = now;
-                self.silent = false;
+                // Frames during the handshake do not count: Ready is what is waited for.
+                if self.ready {
+                    self.last_rx = now;
+                    self.silent = false;
+                }
                 out.push(Action::Emit(Event::Frame(f)));
             }
             // The ack carries no code: it belongs to the request in flight. With none in flight
@@ -85,6 +89,7 @@ impl Session {
                     if code == 0x96 && !self.ready {
                         self.ready = true;
                         self.last_rx = now;
+                        self.silent = false;
                         out.push(Action::Emit(Event::Ready));
                     }
                     if status == AckStatus::Accepted && !is_read(code) {
@@ -112,7 +117,7 @@ impl Session {
                 }
             }
         }
-        if self.ready && !self.silent && now.saturating_duration_since(self.last_rx) >= SILENCE {
+        if !self.silent && now.saturating_duration_since(self.last_rx) >= SILENCE {
             self.silent = true;
             out.push(Action::Emit(Event::Silent));
         }
@@ -371,14 +376,37 @@ mod tests {
     }
 
     #[test]
-    fn no_silence_before_ready() {
+    fn silent_when_handshake_never_completes() {
+        let t0 = Instant::now();
+        let mut s = Session::new(t0);
+        let mut silent_at = Vec::new();
+        for n in (0..=60_000).step_by(100) {
+            let a = s.tick(ms(t0, n));
+            if a.contains(&Action::Emit(Event::Silent)) {
+                silent_at.push(n);
+            }
+            // NoAnswer of 0x97 still goes on to 0x96 (and 0x96's own NoAnswer ends the handshake).
+            if n == 6300 {
+                let no_answer = Action::Emit(Event::NoAnswer { code: 0x97 });
+                assert_eq!(a, [no_answer, Action::Send(read_settings())]);
+            }
+        }
+        assert_eq!(silent_at, vec![20_000]);
+        assert!(!s.ready());
+    }
+
+    #[test]
+    fn frames_before_ready_do_not_postpone_or_repeat_silent() {
         let t0 = Instant::now();
         let mut s = Session::new(t0);
         s.tick(ms(t0, 300));
-        // 0x97 never answered: NoAnswer comes, Silent does not.
-        let all: Vec<_> =
-            [3300, 6300, 30_000, 60_000].into_iter().flat_map(|n| s.tick(ms(t0, n))).collect();
-        assert!(!all.contains(&Action::Emit(Event::Silent)), "{all:?}");
+        s.on_rx(frame(0x03), ms(t0, 418));
+        s.on_rx(frame(0x01), ms(t0, 19_000)); // a stream without acks: still not Ready
+        assert!(!s.tick(ms(t0, 19_999)).contains(&Action::Emit(Event::Silent)));
+        let a = s.tick(ms(t0, 20_000));
+        assert!(a.contains(&Action::Emit(Event::Silent)), "{a:?}");
+        s.on_rx(frame(0x01), ms(t0, 21_000));
+        assert!(!s.tick(ms(t0, 22_000)).contains(&Action::Emit(Event::Silent)));
     }
 
     #[test]

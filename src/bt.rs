@@ -1,0 +1,254 @@
+//! Scanning (btleplug on every system) and opening a link to a BMS: Linux's own ATT socket
+//! (BlueZ's D-Bus GATT client shows no services of this BMS, spec 5), btleplug elsewhere.
+
+use crate::link::Link;
+use btleplug::api::bleuuid::uuid_from_u16;
+use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFilter};
+use btleplug::platform::{Adapter, Manager};
+use std::cmp::Reverse;
+use std::io;
+use std::time::Duration;
+use tokio::runtime::Runtime;
+use uuid::Uuid;
+
+const FFE0: Uuid = uuid_from_u16(0xFFE0);
+
+/// A BMS seen in a scan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    pub name: String,
+    /// The address on Linux and Windows, the CoreBluetooth UUID on macOS.
+    pub id: String,
+    pub rssi: Option<i16>,
+    /// A random (not public) address.
+    pub random: bool,
+}
+
+/// What a scan saw of one device: name, id, RSSI, random address, advertises FFE0.
+type Seen = (String, String, Option<i16>, bool, bool);
+
+/// The devices that advertise FFE0, strongest first (no RSSI last).
+fn keep(v: Vec<Seen>) -> Vec<Found> {
+    let mut found: Vec<Found> = v
+        .into_iter()
+        .filter(|s| s.4)
+        .map(|(name, id, rssi, random, _)| Found { name, id, rssi, random })
+        .collect();
+    found.sort_by_key(|f| Reverse(f.rssi));
+    found
+}
+
+fn io_err(e: btleplug::Error) -> io::Error {
+    io::Error::other(e)
+}
+
+/// A runtime for one blocking call or one link: btleplug's tasks run only inside its `block_on`.
+fn runtime() -> io::Result<Runtime> {
+    tokio::runtime::Builder::new_current_thread().enable_all().build()
+}
+
+async fn adapter() -> io::Result<Adapter> {
+    let adapters = Manager::new().await.map_err(io_err)?.adapters().await.map_err(io_err)?;
+    let none = || io::Error::new(io::ErrorKind::NotFound, "no Bluetooth adapter");
+    adapters.into_iter().next().ok_or_else(none)
+}
+
+/// Scans for `secs` seconds; the devices that advertise FFE0, strongest first.
+pub fn scan(secs: u64) -> io::Result<Vec<Found>> {
+    runtime()?.block_on(async {
+        let a = adapter().await?;
+        a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
+        tokio::time::sleep(Duration::from_secs(secs)).await;
+        let mut seen = Vec::new();
+        for p in a.peripherals().await.map_err(io_err)? {
+            let Ok(Some(pr)) = p.properties().await else { continue };
+            // macOS gives no address: its id is CoreBluetooth's UUID. Linux's id is BlueZ's path.
+            let linux = cfg!(target_os = "linux");
+            let id = if linux { pr.address.to_string() } else { p.id().to_string() };
+            let name = pr.local_name.or(pr.advertisement_name).unwrap_or_default();
+            let random = pr.address_type == Some(AddressType::Random);
+            seen.push((name, id, pr.rssi, random, pr.services.contains(&FFE0)));
+        }
+        a.stop_scan().await.map_err(io_err)?;
+        Ok(keep(seen))
+    })
+}
+
+/// Connects to `f` with notifications on.
+#[cfg(target_os = "linux")]
+pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
+    let addr: btleplug::api::BDAddr = f.id.parse().map_err(io::Error::other)?;
+    Ok(Box::new(crate::att::AttLink::connect(addr.into_inner(), f.random)?))
+}
+
+/// Connects to `f` with notifications on.
+#[cfg(not(target_os = "linux"))]
+pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
+    Ok(Box::new(other::BtLink::open(f)?))
+}
+
+/// The link on Windows and macOS: btleplug's GATT client.
+#[cfg(not(target_os = "linux"))]
+mod other {
+    use super::{FFE0, Found, adapter, io_err, runtime};
+    use crate::link::Link;
+    use btleplug::api::bleuuid::uuid_from_u16;
+    use btleplug::api::{
+        CharPropFlags, Central, Characteristic, Peripheral as _, ScanFilter, ValueNotification,
+        WriteType,
+    };
+    use btleplug::platform::{Adapter, Peripheral};
+    use futures::{Stream, StreamExt};
+    use std::io;
+    use std::pin::Pin;
+    use std::time::{Duration, Instant};
+    use tokio::runtime::Runtime;
+    use tokio::time::{sleep, timeout};
+    use uuid::Uuid;
+
+    const FFE1: Uuid = uuid_from_u16(0xFFE1);
+    /// How long `open` scans for the device before it gives up.
+    const FIND: Duration = Duration::from_secs(10);
+    /// The longest wait for the connect, and for the discovery (connects took up to 10 s on a
+    /// weak link, spec 5).
+    const WAIT: Duration = Duration::from_secs(30);
+
+    type Notifications = Pin<Box<dyn Stream<Item = ValueNotification> + Send>>;
+
+    /// A connected BMS. Dropping it disconnects.
+    pub struct BtLink {
+        p: Peripheral,
+        write: Characteristic,
+        kind: WriteType,
+        rx: Notifications,
+        /// Keeps btleplug's manager (and its event tasks) alive while connected.
+        _adapter: Adapter,
+        /// Last: dropped after everything that may still need it.
+        rt: Runtime,
+    }
+
+    impl BtLink {
+        /// Finds `f` again by a short scan (a peripheral from another runtime must not be used),
+        /// connects, discovers, picks FFE1 and enables its notifications. On an error after the
+        /// device is found, it is disconnected.
+        pub fn open(f: &Found) -> io::Result<BtLink> {
+            let rt = runtime()?;
+            let (a, p) = rt.block_on(async {
+                let a = adapter().await?;
+                a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
+                let p = find(&a, &f.id).await;
+                a.stop_scan().await.map_err(io_err)?;
+                Ok::<_, io::Error>((a, p?))
+            })?;
+            match rt.block_on(setup(&p)) {
+                Ok((write, kind, rx)) => Ok(BtLink { p, write, kind, rx, _adapter: a, rt }),
+                Err(e) => {
+                    let _ = rt.block_on(p.disconnect());
+                    Err(e)
+                }
+            }
+        }
+    }
+
+    /// Connect, discovery, FFE1 by properties, notifications on.
+    async fn setup(p: &Peripheral) -> io::Result<(Characteristic, WriteType, Notifications)> {
+        p.connect_with_timeout(WAIT).await.map_err(io_err)?;
+        p.discover_services_with_timeout(WAIT).await.map_err(io_err)?;
+        let chars = p.characteristics();
+        let ffe1 = || chars.iter().filter(|c| c.service_uuid == FFE0 && c.uuid == FFE1);
+        let write_props = CharPropFlags::WRITE | CharPropFlags::WRITE_WITHOUT_RESPONSE;
+        let write = ffe1().find(|c| c.properties.intersects(write_props));
+        let notify = ffe1().find(|c| c.properties.contains(CharPropFlags::NOTIFY));
+        // ponytail: btleplug 0.13.6 keeps one characteristic per UUID (spec 5), so a module with
+        // one FFE1 to write and another to notify shows only one of them and fails here. Fix
+        // upstream (key characteristics by handle), then this picks both as it stands.
+        let (Some(write), Some(notify)) = (write, notify) else {
+            let e = if ffe1().next().is_none() {
+                let n = p.services().len();
+                format!("no characteristic FFE1 in service FFE0 ({n} services seen)")
+            } else {
+                "this module has separate write and notify FFE1 characteristics, which btleplug \
+                 cannot use yet"
+                    .into()
+            };
+            return Err(io::Error::new(io::ErrorKind::NotFound, e));
+        };
+        let kind = if write.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
+            WriteType::WithoutResponse
+        } else {
+            WriteType::WithResponse
+        };
+        // The stream first: nothing that comes after the subscribe is missed.
+        let rx = p.notifications().await.map_err(io_err)?;
+        p.subscribe(notify).await.map_err(io_err)?;
+        Ok((write.clone(), kind, rx))
+    }
+
+    /// The peripheral whose id is `id`, once a scan running on `a` has seen it.
+    async fn find(a: &Adapter, id: &str) -> io::Result<Peripheral> {
+        let until = Instant::now() + FIND;
+        while Instant::now() < until {
+            let all = a.peripherals().await.map_err(io_err)?;
+            if let Some(p) = all.into_iter().find(|p| p.id().to_string() == id) {
+                return Ok(p);
+            }
+            sleep(Duration::from_millis(200)).await;
+        }
+        let e = format!("{id} not seen in {} s", FIND.as_secs());
+        Err(io::Error::new(io::ErrorKind::NotFound, e))
+    }
+
+    impl Link for BtLink {
+        fn send(&mut self, req: &[u8]) -> io::Result<()> {
+            self.rt.block_on(self.p.write(&self.write, req, self.kind)).map_err(io_err)
+        }
+
+        fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            let lost = || io::Error::new(io::ErrorKind::ConnectionAborted, "link lost");
+            match self.rt.block_on(timeout(wait, self.rx.next())) {
+                Ok(Some(n)) if n.uuid == FFE1 => Ok(Some(n.value)),
+                Ok(Some(_)) => Ok(None),
+                Ok(None) => Err(lost()),
+                // The stream does not end on a disconnect: ask. No answer in 1 s counts as lost;
+                // an error from the backend does not.
+                Err(_) => {
+                    let ask = timeout(Duration::from_secs(1), self.p.is_connected());
+                    match self.rt.block_on(ask) {
+                        Ok(Ok(false)) | Err(_) => Err(lost()),
+                        Ok(_) => Ok(None),
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for BtLink {
+        fn drop(&mut self) {
+            let _ = self.rt.block_on(self.p.disconnect());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seen(name: &str, rssi: Option<i16>, ffe0: bool) -> Seen {
+        (name.into(), format!("id-{name}"), rssi, false, ffe0)
+    }
+
+    #[test]
+    fn found_sorted_by_rssi_and_ffe0_only() {
+        let v = vec![
+            seen("weak", Some(-85), true),
+            seen("other", Some(-40), false),
+            seen("cached", None, true),
+            seen("near", Some(-60), true),
+        ];
+        let names: Vec<String> = keep(v).into_iter().map(|f| f.name).collect();
+        assert_eq!(names, ["near", "weak", "cached"]);
+        let one = keep(vec![("JK".into(), "id-1".into(), Some(-70), true, true)]);
+        let want = Found { name: "JK".into(), id: "id-1".into(), rssi: Some(-70), random: true };
+        assert_eq!(one, [want]);
+    }
+}

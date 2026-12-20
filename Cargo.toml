@@ -17,11 +17,6 @@ libc = "0.2"
 # vendored: this PC has no dbus-1 headers
 dbus = { version = "0.9", features = ["vendored"] }
 
-# Task 1 declares every dependency the plan needs before any module uses it.
-# Remove this once the last of them is used.
-[lints.cargo]
-unused_dependencies = "allow"
-
 [profile.release]
 strip = true
 lto = true

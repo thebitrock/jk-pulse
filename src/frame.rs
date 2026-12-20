@@ -3,6 +3,7 @@
 
 use crate::fields::{COMMANDS, FIELDS, Field};
 use std::fmt;
+use std::ops::Deref;
 
 /// One request, 20 bytes. Only the table makes one, so a code outside it never reaches the BMS
 /// (spec 4): `read_info`, `read_settings`, `Field::request` and `command_request`.
@@ -86,8 +87,31 @@ pub fn read_settings() -> Request {
 /// A frame from the BMS is always this long (header, type, counter, body, sum8).
 pub const FRAME_LEN: usize = 300;
 
-/// One whole 300-byte frame whose sum8 was good.
-pub type Frame = Box<[u8; FRAME_LEN]>;
+/// One whole 300-byte frame whose sum8 was good. Read it as `[u8; 300]` (`Deref`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct Frame(Box<[u8; FRAME_LEN]>);
+
+impl Deref for Frame {
+    type Target = [u8; FRAME_LEN];
+
+    fn deref(&self) -> &[u8; FRAME_LEN] {
+        &self.0
+    }
+}
+
+impl From<[u8; FRAME_LEN]> for Frame {
+    fn from(b: [u8; FRAME_LEN]) -> Self {
+        Frame(Box::new(b))
+    }
+}
+
+/// The type and the counter, never the bytes: frame 0x03 holds both passcodes, and whatever
+/// holds a frame (`Rx`, `Event`, a window's state) may be printed with `{:?}`.
+impl fmt::Debug for Frame {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "Frame(type 0x{:02X}, counter {})", self[4], self[5])
+    }
+}
 
 /// What the BMS says about a write (ack, code 0xC8, bytes 5 and 6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +207,7 @@ impl Reassembler {
             };
             self.buf.drain(..used);
             out.push(if is_frame {
-                Rx::Frame(m.try_into().expect("FRAME_LEN bytes"))
+                Rx::Frame(Frame(m.try_into().expect("FRAME_LEN bytes")))
             } else {
                 Rx::Ack(match (m[5], m[6]) {
                     (1, 1) => AckStatus::Accepted,
@@ -255,7 +279,7 @@ mod tests {
     /// A 300-byte frame (type 2, counter `c`) with a good sum. The body counts up in steps of one
     /// below 98, so it never holds a header by accident.
     fn fr(c: u8) -> Frame {
-        let mut f = Box::new([0u8; FRAME_LEN]);
+        let mut f = [0u8; FRAME_LEN];
         f[..4].copy_from_slice(&[0x55, 0xAA, 0xEB, 0x90]);
         f[4] = 2;
         f[5] = c;
@@ -263,7 +287,7 @@ mod tests {
             *b = (i % 97) as u8 + 1;
         }
         f[299] = sum8(&f[..299]);
-        f
+        Frame::from(f)
     }
 
     /// An ack with bytes 5 and 6 as given and a good sum.
@@ -323,11 +347,11 @@ mod tests {
 
     #[test]
     fn at_bytes_inside_a_good_frame_are_kept() {
-        let mut f = fr(1);
+        let mut f = *fr(1);
         f[100..104].copy_from_slice(ATS);
         f[299] = sum8(&f[..299]);
         let (out, bad) = run(&[&f[..150], &f[150..]]);
-        assert_eq!(out, vec![Rx::Frame(f)]);
+        assert_eq!(out, vec![Rx::Frame(Frame::from(f))]);
         assert_eq!(bad, 0);
     }
 
@@ -370,7 +394,7 @@ mod tests {
 
     #[test]
     fn bad_sum_resyncs() {
-        let mut bad = fr(1);
+        let mut bad = *fr(1);
         bad[299] ^= 0xFF;
         let good = fr(2);
         let (out, n) = run(&[&bad[..], &good[..]]);

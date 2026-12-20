@@ -769,10 +769,10 @@ mod tests {
 
     /// Settings frame with `balance_trigger_delta` (0x1014, u32 mV) = `mv`.
     fn settings(mv: u32) -> DeviceEvent {
-        let mut f = Box::new(*include_bytes!("../tests/vectors/v19.30-settings.bin"));
+        let mut f = *include_bytes!("../tests/vectors/v19.30-settings.bin");
         let i = byte(Block::Settings, 0x1014);
         f[i..i + 4].copy_from_slice(&mv.to_le_bytes());
-        DeviceEvent::Session(Event::Frame(f))
+        DeviceEvent::Session(Event::Frame(Frame::from(f)))
     }
 
     fn ack(code: u8, status: AckStatus) -> DeviceEvent {

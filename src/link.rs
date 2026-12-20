@@ -71,7 +71,7 @@ pub fn drive(mut link: Box<dyn Link>, requests: Receiver<Request>, events: Sende
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{FRAME_LEN, build, read_info, read_settings, sum8};
+    use crate::frame::{FRAME_LEN, Frame, Rx, build, read_info, read_settings, sum8};
     use std::collections::VecDeque;
     use std::sync::mpsc::channel;
     use std::sync::{Arc, Mutex};
@@ -192,5 +192,27 @@ mod tests {
         drive(Box::new(fake), req_rx, ev_tx);
         // Returned at the first event, not at the silence 20 s on.
         assert!(t0.elapsed() < Duration::from_secs(5), "{:?}", t0.elapsed());
+    }
+
+    /// A frame's Debug is its type and counter, never its bytes: frame 0x03 holds both
+    /// passcodes, and a `{:?}` or a failing `assert_eq!` anywhere must not print them.
+    #[test]
+    fn debug_never_shows_frame_bytes() {
+        let mut info = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        info[5] = 7;
+        let f = Frame::from(info);
+        let shown = [
+            format!("{f:?}"),
+            format!("{:?}", Rx::Frame(f.clone())),
+            format!("{:?}", Event::Frame(f.clone())),
+            format!("{:?}", Action::Emit(Event::Frame(f.clone()))),
+            format!("{:?}", DeviceEvent::Session(Event::Frame(f))),
+        ];
+        for s in shown {
+            // Not the bytes (only the length is printed if it fails)...
+            assert!(s.len() < 80, "{} characters", s.len());
+            // ...but the type and the counter.
+            assert!(s.contains("type 0x03") && s.contains("counter 7"), "{s}");
+        }
     }
 }

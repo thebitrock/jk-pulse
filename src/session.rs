@@ -229,10 +229,10 @@ mod tests {
 
     /// A frame of the given type (byte 4); nothing else in it matters to the session.
     fn frame(kind: u8) -> Rx {
-        let mut b = Box::new([0u8; FRAME_LEN]);
+        let mut b = [0u8; FRAME_LEN];
         b[..4].copy_from_slice(&[0x55, 0xAA, 0xEB, 0x90]);
         b[4] = kind;
-        Rx::Frame(b)
+        Rx::Frame(Frame::from(b))
     }
 
     /// A toggle-like write (the emergency command's code).

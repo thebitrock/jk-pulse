@@ -152,7 +152,7 @@ pub enum Warning {
     /// Breaks a link of the rule chain; `other` is the value on the other side of the link.
     Chain { rule: &'static str, other: f64, unit: &'static str },
     /// The write's code is not in this BMS's list of supported codes.
-    NotListed,
+    NotListed { code: u8 },
     /// A cell count above the board's own maximum (`max_cells`).
     AboveMaxCells { max: u32 },
     /// A wire resistance slot past the cell count.
@@ -194,14 +194,15 @@ impl Warning {
                 format!("Breaks the rule {rule} (the other value is {})", shown(other, unit))
             }
             (Warning::Chain { rule, other, unit }, true) => {
-                format!("Порушує правило {rule} (друге значення — {})", shown(other, unit))
+                format!("Порушує правило {rule} (інше значення — {})", shown(other, unit))
             }
-            (Warning::NotListed, false) => {
-                "This BMS does not list this command: it may answer \"not supported\"".into()
-            }
-            (Warning::NotListed, true) => "Ця BMS не вказує цю команду у своєму списку: \
-                може відповісти «не підтримується»"
-                .into(),
+            (Warning::NotListed { code }, false) => format!(
+                "Code 0x{code:02X} is not listed by this BMS: it may answer \"not supported\""
+            ),
+            (Warning::NotListed { code }, true) => format!(
+                "Команди з кодом 0x{code:02X} немає у списку цієї BMS: \
+                 вона може відповісти «не підтримується»"
+            ),
             (Warning::AboveMaxCells { max }, false) => {
                 format!("More than this BMS supports: up to {max} cells")
             }
@@ -213,7 +214,7 @@ impl Warning {
                  both MOS switching off for a second"
             ),
             (Warning::WireSlotPastCells { cells }, true) => format!(
-                "Слот поза кількістю комірок ({cells}): такий запис одного разу збігся з \
+                "Слот виходить за межі {cells} комірок: такий запис одного разу збігся з \
                  вимкненням обох MOS на секунду"
             ),
         }
@@ -438,7 +439,7 @@ impl Field {
             }
         }
         if !listed(info, w.code) {
-            out.push(Warning::NotListed);
+            out.push(Warning::NotListed { code: w.code });
         }
         out
     }
@@ -1669,7 +1670,7 @@ mod tests {
     #[test]
     fn unlisted_code_warns() {
         let w = warns("device_address", "1");
-        assert!(w.contains(&Warning::NotListed), "{w:?}");
+        assert!(w.contains(&Warning::NotListed { code: 0x24 }), "{w:?}");
         assert!(field("device_address").unwrap().request(&Value::Num(1.0)).is_ok());
     }
 
@@ -1730,7 +1731,7 @@ mod tests {
             Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" },
             Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" },
             Warning::Chain { rule: "RCV < OVP", other: 3.6, unit: "V" },
-            Warning::NotListed,
+            Warning::NotListed { code: 0x1C },
             Warning::AboveMaxCells { max: 16 },
             Warning::WireSlotPastCells { cells: 16 },
         ];
@@ -1751,6 +1752,16 @@ mod tests {
         let (en, uk) = (w[0].text(false), w[0].text(true));
         assert!(en.contains("RCV < OVP") && uk.contains("RCV < OVP"), "{en} / {uk}");
         assert!(en.contains("3.6 V") && uk.contains("3.6 В"), "{en} / {uk}");
+        // The edited value is the upper side (OVP): the other side shown is RCV, the first term
+        // of the rule, so the Ukrainian must not call it "the second".
+        let w = warns("cell_ovp", "3.4");
+        let (en, uk) = (w[0].text(false), w[0].text(true));
+        assert!(en.contains("RCV < OVP") && en.contains("3.45 V"), "{en}");
+        assert!(uk.contains("RCV < OVP") && uk.contains("3.45 В"), "{uk}");
+        assert!(uk.contains("інше значення") && !uk.contains("друге"), "{uk}");
+        // The code is named, in the same capitals the CLI used.
+        let w = Warning::NotListed { code: 0x1C };
+        assert!(w.text(false).contains("0x1C") && w.text(true).contains("0x1C"));
     }
 
     #[test]

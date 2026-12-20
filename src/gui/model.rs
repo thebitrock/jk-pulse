@@ -111,6 +111,16 @@ fn time_left(flow: Flow, amps: f64, remaining: f64, nominal: f64) -> Option<Dura
     (hours.is_finite() && hours > 0.0).then(|| Duration::from_secs_f64(hours * 3600.0))
 }
 
+/// `balance_state`: 1 and 2 as the app reads them; 0 and any state the map does not describe
+/// are Off. Both pages take it from here, so they agree.
+fn balance(t: &[u8; 300]) -> Balance {
+    match num(t, "balance_state") as u32 {
+        1 => Balance::MaxDischarging,
+        2 => Balance::MinCharging,
+        _ => Balance::Off,
+    }
+}
+
 pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
     let amps = num(t, "pack_current");
     let flow = match amps {
@@ -140,7 +150,7 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
         soh: num(t, "soh"),
         charge_mos: num(t, "charge_mos_on") != 0.0,
         discharge_mos: num(t, "discharge_mos_on") != 0.0,
-        balancing: num(t, "balance_state") != 0.0,
+        balancing: balance(t) != Balance::Off,
         stage: match num(t, "charge_stage") as u32 {
             0 => Some(("Bulk", "Основний")),
             1 => Some(("Absorption", "Насичення")),
@@ -178,11 +188,7 @@ pub fn cells(t: &[u8; 300]) -> Cells {
         c.dev_mv = mv(c.volts) - mv(avg);
     }
     let widest = cells.iter().map(|c| c.dev_mv.abs()).fold(0.0, f64::max);
-    let balance = match num(t, "balance_state") as u32 {
-        1 => Balance::MaxDischarging,
-        2 => Balance::MinCharging,
-        _ => Balance::Off, // 0, and any state the map does not describe
-    };
+    let balance = balance(t);
     Cells {
         cells,
         avg,
@@ -338,6 +344,9 @@ mod tests {
         let t = with(T, "balance_state", &[2]);
         assert!(overview(&t, S).balancing);
         assert!(cells(&t).balancing);
+        // A state the map does not describe: neither page says balancing.
+        let t = with(T, "balance_state", &[3]);
+        assert!(!overview(&t, S).balancing && !cells(&t).balancing);
         let t = with(T, "charge_stage", &[1]);
         assert_eq!(overview(&t, S).stage, Some(("Absorption", "Насичення")));
         let t = with(T, "charge_stage", &[2]);

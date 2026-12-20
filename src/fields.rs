@@ -160,12 +160,13 @@ pub enum Warning {
 }
 
 /// A unit as the Ukrainian page writes it.
-fn unit_uk(unit: &str) -> &str {
+pub fn unit_uk(unit: &str) -> &str {
     match unit {
         "V" => "В",
         "A" => "А",
         "Ah" => "А·год",
         "mV" => "мВ",
+        "mA" => "мА",
         "mΩ" => "мОм",
         "µs" => "мкс",
         "s" => "с",

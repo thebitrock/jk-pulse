@@ -1,9 +1,6 @@
 //! The approved look (`docs/jkble-mockup/`, FlatJack's): the light and dark palettes, the
 //! platform UI font, and the widgets the pages are built of.
 
-// The pages of the later tasks use the widgets and colours this skeleton does not yet.
-#![allow(dead_code)]
-
 use eframe::egui::{
     self, Align, Color32, FontFamily, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Theme,
     UiBuilder, Visuals, pos2, vec2,
@@ -262,10 +259,25 @@ pub fn row(
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
     if !last {
-        let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.top() + 2.0, Stroke::new(1.0, p.border));
-        ui.add_space(5.0);
+        separator(ui, p);
     }
+}
+
+/// The 1 px line between two rows.
+pub fn separator(ui: &mut egui::Ui, p: Pal) {
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range(), r.top() + 2.0, Stroke::new(1.0, p.border));
+    ui.add_space(5.0);
+}
+
+/// A row's value: bold, the text colour.
+pub fn value(ui: &mut egui::Ui, p: Pal, text: impl Into<String>) -> egui::Response {
+    ui.label(RichText::new(text).size(14.5).family(bold()).color(p.text))
+}
+
+/// A muted line of text `size` px high (a note, an explanation).
+pub fn note(ui: &mut egui::Ui, p: Pal, text: impl Into<String>, size: f32) {
+    ui.label(RichText::new(text).size(size).color(p.muted));
 }
 
 /// Two columns, `ratio` of the width left (0.58 on the pages), a 14 px gap.

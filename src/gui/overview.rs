@@ -1,0 +1,246 @@
+//! The Overview page as the approved mock-up: the SOC card and the temperatures left; cells,
+//! capacity, switches, charge stage, cycles and alarms right, the model line below them.
+
+use super::i18n::{Lang, signed};
+use super::model::{self, Cells, Flow, Overview};
+use super::theme::{
+    GAP, Pal, big_value, bold, card, note, pill, row, separator, two_cols, value,
+};
+use eframe::egui::{
+    self, Align, CursorIcon, FontFamily, FontId, Frame, Label, Layout, Margin, Rect, RichText,
+    Sense, Stroke, StrokeKind, pos2, vec2,
+};
+use jkble::fields::field;
+
+/// The page for the telemetry `t`, the settings `s` and the device info (once read); true when
+/// the cells row was clicked: the window then shows the Cells page.
+pub fn show(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    t: &[u8; 300],
+    s: &[u8; 300],
+    info: Option<&[u8; 300]>,
+) -> bool {
+    let (o, c) = (model::overview(t, s), model::cells(t));
+    let mut to_cells = false;
+    let left = |ui: &mut egui::Ui| {
+        card(ui, p, |ui| soc(ui, p, l, &o));
+        ui.add_space(GAP);
+        card(ui, p, |ui| temps(ui, p, l, &o));
+    };
+    let right = |ui: &mut egui::Ui| {
+        card(ui, p, |ui| to_cells = state(ui, p, l, &o, &c));
+        ui.add_space(GAP);
+        card(ui, p, |ui| about(ui, p, l, &o, s, info));
+    };
+    two_cols(ui, 0.58, left, right);
+    to_cells
+}
+
+/// SOC, the flow and the time to full or empty under it, the battery, V / A / W.
+fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
+    let (flow, eta) = match o.flow {
+        Flow::Charging => (l.t("Charging", "Заряджається"), l.t("to full", "до повного")),
+        Flow::Discharging => {
+            (l.t("Discharging", "Розряджається"), l.t("to empty", "до порожнього"))
+        }
+        Flow::Idle => (l.t("Idle", "Спокій"), ""),
+    };
+    let eta = o.time_left.map(|d| format!("{eta} ≈ {}", l.dur(d)));
+    ui.horizontal(|ui| {
+        let soc = RichText::new(format!("{:.0}", o.soc)).size(86.0).family(bold());
+        ui.label(soc.color(p.text));
+        ui.label(RichText::new("%").size(34.0).color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The flow and the time as one block, centred on the numeral's row.
+            let rh = |size, fam| ui.ctx().fonts_mut(|f| f.row_height(&FontId::new(size, fam)));
+            let mut h = rh(19.0, bold());
+            if eta.is_some() {
+                h += ui.spacing().item_spacing.y + rh(13.5, FontFamily::Proportional);
+            }
+            let size = vec2(ui.available_width(), h);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Max), |ui| {
+                ui.label(RichText::new(flow).size(19.0).family(bold()).color(p.muted));
+                if let Some(e) = &eta {
+                    note(ui, p, e, 13.5);
+                }
+            });
+        });
+    });
+    // The battery: a body with the SOC's fill, a terminal at the right.
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+    let body = Rect::from_min_max(r.min, pos2(r.max.x - 7.0, r.max.y));
+    ui.painter().rect_stroke(body, 7, Stroke::new(2.0, p.text), StrokeKind::Inside);
+    let inner = body.shrink(5.0);
+    let fill = (o.soc.clamp(0.0, 100.0) / 100.0) as f32;
+    let fill = Rect::from_min_size(inner.min, vec2(inner.width() * fill, inner.height()));
+    ui.painter().rect_filled(fill, 3, p.bar);
+    let terminal = Rect::from_center_size(pos2(r.max.x - 2.5, r.center().y), vec2(5.0, 12.0));
+    ui.painter().rect_filled(terminal, 1, p.text);
+    ui.add_space(14.0);
+    ui.columns(3, |c| {
+        let v = format!("{:.2} {}", o.volts, l.unit("V"));
+        big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v);
+        let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));
+        big_value(&mut c[1], p, l.t("Current", "Струм"), a);
+        let w = format!("{:.0} {}", o.watts, l.unit("W"));
+        big_value(&mut c[2], p, l.t("Power", "Потужність"), w);
+    });
+}
+
+fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
+    let title = RichText::new(l.t("Temperatures", "Температури")).size(16.0).family(bold());
+    ui.label(title.color(p.text));
+    ui.add_space(6.0);
+    // `temps` is T1..T5, then the MOSFET; an absent sensor is "NA".
+    let three = |i: [usize; 3]| {
+        let t = i.map(|i| o.temps[i].map_or("NA".into(), |c| signed(c, 1).replace('+', "")));
+        format!("{} °C", t.join(" / "))
+    };
+    row(ui, p, "T1 / T2 / MOSFET", false, |ui| {
+        value(ui, p, three([0, 1, 5]));
+    });
+    row(ui, p, "T3 / T4 / T5", true, |ui| {
+        value(ui, p, three([2, 3, 4]));
+    });
+}
+
+/// The right card's rows; true when the cells row was clicked.
+fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
+    let mut go = false;
+    row(ui, p, l.t("Cells", "Комірки"), false, |ui| {
+        let more = Label::new(RichText::new("›").size(18.0).color(p.muted)).sense(Sense::click());
+        go |= ui.add(more).on_hover_cursor(CursorIcon::PointingHand).clicked();
+        value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
+        go |= mini_cells(ui, p, c).on_hover_cursor(CursorIcon::PointingHand).clicked();
+    });
+    row(ui, p, l.t("Capacity", "Ємність"), false, |ui| {
+        let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
+        value(ui, p, format!("{:.1} {of} {:.1} {ah}", o.remaining_ah, o.nominal_ah));
+    });
+    switches(ui, p, l, o, c);
+    row(ui, p, l.t("Charge stage", "Стадія заряду"), false, |ui| {
+        // The byte reads Bulk whenever float charging is off: a stage only while charging.
+        match o.stage.filter(|_| o.flow == Flow::Charging) {
+            Some((en, uk)) => value(ui, p, l.t(en, uk)),
+            None => ui.label(RichText::new("—").size(14.5).color(p.muted)),
+        };
+    });
+    row(ui, p, l.t("Cycles, SOH", "Цикли, SOH"), false, |ui| {
+        value(ui, p, format!("{}, {:.0} %", o.cycles, o.soh));
+    });
+    row(ui, p, l.t("Alarms", "Тривоги"), true, |ui| {
+        if o.alarms.is_empty() {
+            ui.label(RichText::new(l.t("none", "немає")).size(14.5).family(bold()).color(p.green));
+        } else {
+            let n = RichText::new(o.alarms.len().to_string()).size(14.5).family(bold());
+            ui.label(n.color(p.warn));
+        }
+    });
+    // Each fault in words, with its release countdown.
+    for a in &o.alarms {
+        ui.add_space(4.0);
+        let fill = Frame::new().fill(p.warn_bg).corner_radius(8);
+        fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let mut text = format!("⚠ {}", l.t(a.en, a.uk));
+            if let Some(s) = a.release_s {
+                let (in_, s_) = (l.t("releases in", "знімається через"), l.unit("s"));
+                text += &format!(" · {in_} {s} {s_}");
+            }
+            ui.label(RichText::new(text).size(13.5).color(p.warn));
+        });
+    }
+    go
+}
+
+/// The switches row: the charge and discharge MOSFETs and the balancer as pills, beside the
+/// label when they fit, else on a line of their own under it.
+fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
+    type Pair = (&'static str, &'static str);
+    // A MOSFET's pill: its name, the hover when on and when off.
+    let mos = |on: bool, [name, yes, no]: [Pair; 3]| {
+        let (fg, bg, hover) =
+            if on { (p.green, p.green_bg, yes) } else { (p.danger, p.grey_bg, no) };
+        (l.t(name.0, name.1).to_string(), fg, bg, Some(l.t(hover.0, hover.1)))
+    };
+    let balancer = if c.balancing {
+        let ma = c.balance_a.abs() * 1000.0;
+        let text = format!("{} {ma:.0} {}", l.t("Balancing", "Баланс"), l.unit("mA"));
+        (text, p.warn, p.warn_bg, None)
+    } else {
+        (l.t("Balancer idle", "Баланс чекає").into(), p.muted, p.grey_bg, None)
+    };
+    let pills = [
+        mos(o.charge_mos, [
+            ("Charge", "Заряд"),
+            ("Charge MOSFET on", "MOSFET заряду відкритий"),
+            ("Charge MOSFET off", "MOSFET заряду закритий"),
+        ]),
+        mos(o.discharge_mos, [
+            ("Discharge", "Розряд"),
+            ("Discharge MOSFET on", "MOSFET розряду відкритий"),
+            ("Discharge MOSFET off", "MOSFET розряду закритий"),
+        ]),
+        balancer,
+    ];
+    let label = l.t("Switches", "Ключі");
+    // A pill is its text and 9 px on each side; 16 px at least between the label and them.
+    let width = |t: &str, size, fam| {
+        let font = FontId::new(size, fam);
+        ui.ctx().fonts_mut(|f| f.layout_no_wrap(t.into(), font, p.text).size().x)
+    };
+    let gap = ui.spacing().item_spacing.x;
+    let need: f32 = pills.iter().map(|x| width(&x.0, 13.0, bold()) + 18.0 + gap).sum();
+    let fits = width(label, 14.5, FontFamily::Proportional) + 16.0 + need < ui.available_width();
+    let add = |ui: &mut egui::Ui| {
+        // Right to left: the balancer, discharge, charge.
+        for (text, fg, bg, hover) in pills.iter().rev() {
+            let r = ui.scope(|ui| pill(ui, text, *fg, *bg)).response;
+            if let Some(h) = hover {
+                r.on_hover_text(*h);
+            }
+        }
+    };
+    if fits {
+        return row(ui, p, label, false, add);
+    }
+    row(ui, p, label, true, |_| {});
+    let line = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(vec2(ui.available_width(), 30.0), line, add);
+    ui.add_space(4.0);
+    separator(ui, p);
+}
+
+/// The cells as small bars: up for above the average (orange), down for below (blue).
+fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) -> egui::Response {
+    let w = c.cells.len() as f32 * 4.0;
+    let (r, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
+    for (i, x) in c.cells.iter().enumerate() {
+        let h = 6.0 + (x.dev_mv as f32 * 4.0).clamp(-5.0, 9.0);
+        let col = match x.dev_mv {
+            d if d > 0.0 => p.hi,
+            d if d < 0.0 => p.lo,
+            _ => p.border,
+        };
+        let left = r.left() + i as f32 * 4.0;
+        let bar = Rect::from_min_max(pos2(left, r.bottom() - h), pos2(left + 2.5, r.bottom()));
+        ui.painter().rect_filled(bar, 0, col);
+    }
+    resp
+}
+
+/// The model and versions (once the device info is read); the cell count and rated capacity.
+fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, s: &[u8; 300], i: Option<&[u8; 300]>) {
+    let show = |key: &str, f: &[u8; 300]| field(key).map(|x| x.show(f, false)).unwrap_or_default();
+    if let Some(i) = i {
+        let (m, hw, fw) =
+            (show("model", i), show("hardware_version", i), show("firmware_version", i));
+        note(ui, p, format!("{m}  ·  {hw} / {fw}"), 14.0);
+    }
+    let (cells, rated) = (l.t("Cells", "Комірок"), l.t("rated capacity", "ємність за паспортом"));
+    let n = show("cell_count", s);
+    let text = format!("{cells} {n}, {rated} {:.0} {}", o.nominal_ah, l.unit("Ah"));
+    note(ui, p, text, 13.0);
+}

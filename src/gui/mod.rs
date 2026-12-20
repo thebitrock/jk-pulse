@@ -1,9 +1,11 @@
 //! The window (egui): the top bar, the pages, the devices of the hub. The window never waits on
 //! Bluetooth: the hub's threads connect and talk, the window only polls what they brought.
 
+mod cells;
 mod i18n;
-#[allow(dead_code)] // until the Overview, Cells and Status pages use it
 mod model;
+mod overview;
+mod status;
 mod theme;
 
 use eframe::egui::{
@@ -13,9 +15,9 @@ use i18n::Lang;
 use jkble::hub::{Device, Hub, LinkState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use theme::{Pal, bold, tab};
+use theme::{Pal, bold, note, tab};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
     Devices,
     Overview,
@@ -65,6 +67,9 @@ struct App {
     /// `JKBLE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
+    /// Scroll the page to its top (`Min`), middle or end (`Max`) once (`JKBLE_SHOTS`).
+    #[cfg(debug_assertions)]
+    scroll: Option<Align>,
 }
 
 /// Opens the window and returns when it is closed.
@@ -97,7 +102,8 @@ impl App {
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("JKBLE_SHOTS") {
             let (lang, page, hub) = (Lang::Uk, Page::Overview, demo_hub());
-            return App { lang, page, hub, cur: Some(0), shots: Some(dir.into()) };
+            let shots = Some(dir.into());
+            return App { lang, page, hub, cur: Some(0), shots, scroll: None };
         }
         App {
             lang: Lang::from_env(),
@@ -107,6 +113,8 @@ impl App {
             cur: None,
             #[cfg(debug_assertions)]
             shots: None,
+            #[cfg(debug_assertions)]
+            scroll: None,
         }
     }
 
@@ -146,8 +154,30 @@ impl App {
     }
 
     fn page(&mut self, ui: &mut egui::Ui, p: Pal) {
-        // Each page comes with its task; until then "…".
-        ui.label(RichText::new("…").size(14.5).color(p.muted));
+        let l = self.lang;
+        if !matches!(self.page, Page::Overview | Page::Cells | Page::Status) {
+            // Each page comes with its task; until then "…".
+            return note(ui, p, "…", 14.5);
+        }
+        let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) else {
+            let none = l.t(
+                "No device: connect one on the Devices page.",
+                "Немає пристрою: підключіть його на сторінці «Пристрої».",
+            );
+            return note(ui, p, none, 14.5);
+        };
+        // A page shows only frames the device sent: never a placeholder.
+        let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
+        match (self.page, t, s) {
+            (Page::Overview, Some(t), Some(s)) => {
+                if overview::show(ui, p, l, t, s, d.info.as_deref()) {
+                    self.page = Page::Cells;
+                }
+            }
+            (Page::Cells, Some(t), _) => cells::show(ui, p, l, t),
+            (Page::Status, Some(t), _) => status::show(ui, p, l, t),
+            _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
+        }
     }
 }
 
@@ -193,7 +223,8 @@ impl eframe::App for App {
             self.top_bar(ui, p);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            // Each page keeps its own scroll position.
+            egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
                 // The page's bounds from the visible area: 48 px from the sides, 1180 at most.
                 let clip = ui.clip_rect();
                 let left = clip.left() + theme::SIDE;
@@ -205,40 +236,132 @@ impl eframe::App for App {
                 let bottom = r.bottom() + 22.0;
                 let used = Rect::from_min_max(pos2(clip.left(), top), pos2(clip.right(), bottom));
                 ui.allocate_rect(used, Sense::hover());
+                #[cfg(debug_assertions)]
+                if let Some(a) = self.scroll.take() {
+                    // From the top margin: `Min` is the unscrolled page.
+                    let all = used.with_min_y(top - 22.0);
+                    let now = egui::style::ScrollAnimation::none();
+                    ui.scroll_to_rect_animation(all, Some(a), now);
+                }
             });
         });
     }
 }
 
-/// One Ready device whose frames are the V19.30 test vectors (dummy name and passcodes), no
-/// thread: what `JKBLE_SHOTS` shows.
+/// The V19.30 test vectors (dummy name and passcodes).
+#[cfg(debug_assertions)]
+const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
+#[cfg(debug_assertions)]
+const SETTINGS: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings.bin");
+#[cfg(debug_assertions)]
+const TELEMETRY: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
+
+/// One Ready device whose frames are the test vectors, no thread: what `JKBLE_SHOTS` shows.
 #[cfg(debug_assertions)]
 fn demo_hub() -> Hub {
     use jkble::bt::Found;
     use jkble::fields::{Value, field};
-    let info = *include_bytes!("../../tests/vectors/v19.30-info.bin");
-    let settings = *include_bytes!("../../tests/vectors/v19.30-settings.bin");
-    let telemetry = *include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
-    let name = match field("bt_name").map(|f| f.read(&info)) {
+    let name = match field("bt_name").map(|f| f.read(INFO)) {
         Some(Value::Text(t)) => t,
         _ => "JK-TEST".into(),
     };
     let found = Found { name, id: "demo".into(), rssi: Some(-85), random: false };
-    Hub::demo(found, settings.into(), telemetry.into(), info.into())
+    Hub::demo(found, (*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into())
 }
 
-/// Debug builds only: `JKBLE_SHOTS=<dir>` walks every page in light and dark and in both
-/// languages (`<page>-<theme>-<lang>.ppm`), then the bar with no device (`empty-light-uk`) and
-/// the minimum size (`min-light-uk`); saves a PPM of each, then closes.
+/// `key`'s bytes of a frame replaced by `le`.
+#[cfg(debug_assertions)]
+fn poke(f: &mut [u8; 300], key: &str, le: &[u8]) {
+    let k = jkble::fields::field(key).unwrap_or_else(|| panic!("no field {key}"));
+    let b = jkble::fields::byte(k.block, k.addr);
+    f[b..b + le.len()].copy_from_slice(le);
+}
+
+/// The telemetry vector with the states it does not show (its type byte kept): 12.5 A of
+/// charging in absorption, the highest cell (#8) balanced at 420 mA, cell 3's lead alarm at
+/// 180 mΩ, and alarm bits 0 (a fault: the balance wire) and 4 (a state: fully charged, its
+/// countdown at 30 s).
+#[cfg(debug_assertions)]
+fn busy_telemetry() -> [u8; 300] {
+    let mut t = *TELEMETRY;
+    poke(&mut t, "pack_current", &12_500i32.to_le_bytes());
+    poke(&mut t, "pack_power", &665_363u32.to_le_bytes());
+    poke(&mut t, "charge_stage", &[1]);
+    poke(&mut t, "balance_state", &[1]);
+    poke(&mut t, "balance_current", &420i16.to_le_bytes());
+    poke(&mut t, "lead_resistance_alarms", &(1u32 << 2).to_le_bytes());
+    poke(&mut t, "lead_resistance_03", &180u16.to_le_bytes());
+    poke(&mut t, "alarms", &(1u32 | 1 << 4).to_le_bytes());
+    poke(&mut t, "ovp_release", &30u16.to_le_bytes());
+    t
+}
+
+/// One screenshot of `JKBLE_SHOTS`.
+#[cfg(debug_assertions)]
+struct Shot {
+    name: String,
+    page: Page,
+    theme: egui::Theme,
+    lang: Lang,
+    /// False: no device chosen.
+    device: bool,
+    /// `busy_telemetry` instead of the vector.
+    busy: bool,
+    /// Where the page is scrolled to: its top, middle or end (the Status page's alarms).
+    at: Align,
+    /// 900 × 600, the minimum size: these come last, the window stays small.
+    small: bool,
+}
+
+/// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
+/// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`, the Status
+/// page also scrolled to its end: `busy-bottom-…`); the same at the minimum size (`min-…`, the
+/// Status page also at its middle and end).
+#[cfg(debug_assertions)]
+fn shot_list() -> Vec<Shot> {
+    use egui::Theme::{Dark, Light};
+    let shot = |prefix: &str, page: Page, theme, lang, busy, at, small| {
+        let t = if theme == Light { "light" } else { "dark" };
+        let l = if lang == Lang::Uk { "uk" } else { "en" };
+        let pg = page.title(Lang::En).to_lowercase();
+        let name = format!("{prefix}{pg}-{t}-{l}");
+        Shot { name, page, theme, lang, device: true, busy, at, small }
+    };
+    let mut v = Vec::new();
+    for theme in [Light, Dark] {
+        for lang in [Lang::Uk, Lang::En] {
+            for page in Page::ALL {
+                v.push(shot("", page, theme, lang, false, Align::Min, false));
+            }
+        }
+    }
+    let empty = shot("empty-", Page::Overview, Light, Lang::Uk, false, Align::Min, false);
+    v.push(Shot { device: false, ..empty });
+    let readouts = [Page::Overview, Page::Cells, Page::Status];
+    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
+        for page in readouts {
+            v.push(shot("busy-", page, theme, lang, true, Align::Min, false));
+        }
+        v.push(shot("busy-bottom-", Page::Status, theme, lang, true, Align::Max, false));
+    }
+    for lang in [Lang::Uk, Lang::En] {
+        for page in readouts {
+            v.push(shot("min-", page, Light, lang, true, Align::Min, true));
+        }
+        v.push(shot("min-middle-", Page::Status, Light, lang, true, Align::Center, true));
+        v.push(shot("min-bottom-", Page::Status, Light, lang, true, Align::Max, true));
+    }
+    v
+}
+
+/// Debug builds only: `JKBLE_SHOTS=<dir>` takes the shots of `shot_list` (a PPM each), then
+/// closes.
 #[cfg(debug_assertions)]
 impl App {
     fn shots(&mut self, ctx: &egui::Context) {
-        use egui::Theme;
         let Some(dir) = self.shots.clone() else { return };
         // Frames per shot: set the state, let it settle, take it.
         const N: u64 = 20;
-        let all = Page::ALL.len();
-        let (empty, min) = (4 * all, 4 * all + 1);
         let f = ctx.cumulative_frame_nr();
         let (k, t) = ((f / N) as usize, f % N);
         ctx.request_repaint();
@@ -246,34 +369,22 @@ impl App {
             // What a plain start shows, before the walk sets its own.
             eprintln!("theme at start: {:?}", ctx.options(|o| o.theme_preference));
         }
-        if k > min {
+        let Some(s) = shot_list().into_iter().nth(k) else {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             return;
-        }
-        let (page, theme, lang) = match k {
-            _ if k == empty => (Page::Devices, Theme::Light, Lang::Uk),
-            _ if k == min => (Page::Overview, Theme::Light, Lang::Uk),
-            _ => {
-                let theme = if k < 2 * all { Theme::Light } else { Theme::Dark };
-                (Page::ALL[k % all], theme, if (k / all) % 2 == 0 { Lang::Uk } else { Lang::En })
-            }
         };
         if t == 0 {
-            (self.page, self.lang, self.cur) = (page, lang, (k != empty).then_some(0));
-            ctx.set_theme(theme);
-            if k == min {
+            (self.page, self.lang, self.cur) = (s.page, s.lang, s.device.then_some(0));
+            self.scroll = Some(s.at);
+            let tel = if s.busy { busy_telemetry() } else { *TELEMETRY };
+            self.hub.devices[0].telemetry = Some(tel.into());
+            ctx.set_theme(s.theme);
+            if s.small {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(900.0, 600.0)));
             }
         }
         if t == 15 {
-            let name = match k {
-                _ if k == empty => "empty".to_string(),
-                _ if k == min => "min".to_string(),
-                _ => page.title(Lang::En).to_lowercase(),
-            };
-            let theme = if theme == Theme::Light { "light" } else { "dark" };
-            let lang = if lang == Lang::Uk { "uk" } else { "en" };
-            let path = dir.join(format!("{name}-{theme}-{lang}.ppm"));
+            let path = dir.join(format!("{}.ppm", s.name));
             ctx.request_screenshot(move |im| {
                 let mut b = format!("P6 {} {} 255\n", im.width(), im.height()).into_bytes();
                 for c in im.pixels() {
@@ -317,9 +428,47 @@ mod tests {
             hub: demo_hub(),
             cur: Some(0),
             shots: None,
+            scroll: None,
         };
         assert_eq!(repaints(&mut app), vec![REPAINT]);
         app.hub.disconnect(0);
         assert_eq!(repaints(&mut app), vec![]);
+    }
+
+    /// The readout pages draw any frame without a panic: the vector, the busy one, no cells,
+    /// all 32 cells with absent sensors and every alarm bit; and with no device or no frames.
+    #[test]
+    fn pages_draw_every_shape_of_frame() {
+        let mut odd = busy_telemetry();
+        poke(&mut odd, "cell_mask", &u32::MAX.to_le_bytes());
+        poke(&mut odd, "temperature_3", &(-2000i16).to_le_bytes());
+        poke(&mut odd, "mos_temperature", &(-2000i16).to_le_bytes());
+        poke(&mut odd, "alarms", &u32::MAX.to_le_bytes());
+        poke(&mut odd, "pack_current", &(-30_000i32).to_le_bytes());
+        let mut none = busy_telemetry();
+        poke(&mut none, "cell_mask", &0u32.to_le_bytes());
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = App {
+            lang: Lang::En,
+            page: Page::Overview,
+            hub: demo_hub(),
+            cur: Some(0),
+            shots: None,
+            scroll: None,
+        };
+        let readouts = [Page::Overview, Page::Cells, Page::Status];
+        for t in [Some(*TELEMETRY), Some(busy_telemetry()), Some(odd), Some(none), None] {
+            app.hub.devices[0].telemetry = t.map(Into::into);
+            let all = [(Lang::Uk, Some(0)), (Lang::En, Some(0)), (Lang::En, None)];
+            for (page, (lang, cur)) in readouts.iter().flat_map(|&pg| all.map(|x| (pg, x))) {
+                (app.page, app.lang, app.cur) = (page, lang, cur);
+                let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+                out.textures_delta.clear(); // no painter takes them
+            }
+        }
     }
 }

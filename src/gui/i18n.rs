@@ -1,5 +1,7 @@
 //! The window's language. Every visible text is an `(en, uk)` pair at the call site, through
-//! `Lang::t`; the field table's labels already carry both.
+//! `Lang::t`; the field table's labels already carry both. Also the numbers' shared forms.
+
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lang {
@@ -27,6 +29,33 @@ impl Lang {
         match self {
             Lang::En => en,
             Lang::Uk => uk,
+        }
+    }
+
+    /// A unit of the field table ("V", "mΩ") as this language writes it.
+    pub fn unit(self, u: &str) -> &str {
+        self.t(u, jkble::fields::unit_uk(u))
+    }
+
+    /// A value `Field::show` gave ("53.229 V", "-5.0 °C") with this language's unit and a
+    /// typographic minus.
+    pub fn shown(self, v: &str, unit: &str) -> String {
+        let v = match v.strip_suffix(unit) {
+            Some(n) if !unit.is_empty() => format!("{n}{}", self.unit(unit)),
+            _ => v.to_string(),
+        };
+        v.replace('-', "\u{2212}")
+    }
+
+    /// A duration as FlatJack writes it: "3 d 4 h", "2 h 15 min", "8 min".
+    pub fn dur(self, d: Duration) -> String {
+        let s = d.as_secs();
+        let (days, h, m) = (s / 86400, s % 86400 / 3600, s % 3600 / 60);
+        let (d_, h_, m_) = (self.t("d", "д"), self.t("h", "год"), self.t("min", "хв"));
+        match () {
+            _ if days > 0 => format!("{days} {d_} {h} {h_}"),
+            _ if h > 0 => format!("{h} {h_} {m} {m_}"),
+            _ => format!("{m} {m_}"),
         }
     }
 
@@ -59,10 +88,38 @@ impl Lang {
     }
 }
 
+/// `x` with `d` decimals and its sign: "+1.50", "−1.50" (U+2212), and "0.00" for what rounds
+/// to zero.
+pub fn signed(x: f64, d: usize) -> String {
+    let s = format!("{:.d$}", x.abs());
+    if s.bytes().all(|b| b == b'0' || b == b'.') {
+        s
+    } else if x > 0.0 {
+        format!("+{s}")
+    } else {
+        format!("\u{2212}{s}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use jkble::fields::FIELDS;
+
+    #[test]
+    fn numbers_as_the_pages_write_them() {
+        let m = |s: u64| Lang::Uk.dur(Duration::from_secs(s));
+        assert_eq!(m(8 * 60 + 59), "8 хв");
+        assert_eq!(m(2 * 3600 + 15 * 60), "2 год 15 хв");
+        assert_eq!(Lang::En.dur(Duration::from_secs(3 * 86400 + 4 * 3600 + 7)), "3 d 4 h");
+        assert_eq!(signed(1.5, 2), "+1.50");
+        assert_eq!(signed(-1.0, 0), "\u{2212}1");
+        assert_eq!((signed(-0.004, 2), signed(0.0, 0)), ("0.00".into(), "0".into()));
+        assert_eq!(Lang::Uk.shown("53.229 V", "V"), "53.229 В");
+        assert_eq!(Lang::Uk.shown("-5.0 °C", "°C"), "\u{2212}5.0 °C");
+        assert_eq!(Lang::En.shown("98 %", "%"), "98 %");
+        assert_eq!(Lang::Uk.shown("NA", "°C"), "NA");
+    }
 
     #[test]
     fn lang_from_env() {

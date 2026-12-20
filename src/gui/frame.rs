@@ -17,6 +17,18 @@ pub const OWN: bool = cfg!(target_os = "linux");
 /// The resize band along the window's edges.
 const BAND: f32 = 6.0;
 
+/// How far the page keeps clear of the right and bottom edges: nothing it can grab (its scroll
+/// bar) lies under a resize band, which would take the drag.
+pub fn inset(maximized: bool) -> f32 {
+    if OWN && !maximized { BAND } else { 0.0 }
+}
+
+/// A top bar tab's sense: with the own frame a drag that starts on the tab is the tab's, not the
+/// bar's below it (egui gives a click-only button's drag to a dragged widget beneath).
+pub fn tab_sense() -> Sense {
+    if OWN { Sense::click_and_drag() } else { Sense::click() }
+}
+
 /// The resize direction of a point less than `band` px inside an edge of `rect`; a corner where
 /// two bands meet. None inside the bands or outside the rect.
 pub fn resize_direction(pos: Pos2, rect: Rect, band: f32) -> Option<ResizeDirection> {

@@ -19,7 +19,7 @@ use i18n::Lang;
 use jkble::hub::{Device, Hub, LinkState};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use theme::{Pal, bold, note, tab};
+use theme::{Pal, bold, note};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -162,6 +162,10 @@ impl App {
         let l = self.lang;
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
         let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
+        let bar_tab = |ui: &mut egui::Ui, text: &str, selected, size, h| {
+            ui.add(theme::tab_button(p, text, selected, size, h).sense(frame::tab_sense()))
+                .clicked()
+        };
         let row = |ui: &mut egui::Ui| {
             // The row's height first, so the right side centres on the tabs.
             ui.set_min_height(34.0);
@@ -172,7 +176,7 @@ impl App {
                     ui.add_space(14.0);
                 }
                 for (x, name) in [(Lang::En, "Eng"), (Lang::Uk, "Укр")] {
-                    if tab(ui, p, name, self.lang == x, 13.0, 22.0) {
+                    if bar_tab(ui, name, self.lang == x, 13.0, 22.0) {
                         self.lang = x;
                     }
                 }
@@ -189,7 +193,7 @@ impl App {
                     ui.add_sized(vec2(56.0, 34.0), title);
                     ui.add_space(18.0);
                     for pg in Page::ALL {
-                        if tab(ui, p, pg.title(l), self.page == pg, 14.5, 34.0) {
+                        if bar_tab(ui, pg.title(l), self.page == pg, 14.5, 34.0) {
                             self.page = pg;
                         }
                     }
@@ -339,8 +343,14 @@ impl eframe::App for App {
             self.top_bar(ui, p, maximized);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+            // Clear of the right and bottom resize bands (`frame`), which would take a press
+            // meant for the page: the scroll bar in from the edge, the page's view ends above
+            // the bottom one. The page's own margins are unchanged.
+            let inset = frame::inset(maximized);
+            ui.spacing_mut().scroll.bar_outer_margin = inset;
             // Each page keeps its own scroll position.
-            egui::ScrollArea::vertical().id_salt(self.page).show(ui, |ui| {
+            let area = egui::ScrollArea::vertical().id_salt(self.page);
+            area.max_height(r.height() - inset).show(ui, |ui| {
                 // The page's bounds from the visible area: 48 px from the sides, 1180 at most.
                 let clip = ui.clip_rect();
                 let left = clip.left() + theme::SIDE;
@@ -906,7 +916,8 @@ mod tests {
     /// area or its title moves the window, a double-click there maximizes it, a press in an
     /// edge band resizes it (its cursor shown); a drag from a tab or the device chip does not
     /// move it, and a click along the bar still reaches every tab, both languages and the
-    /// window buttons.
+    /// window buttons. Nothing of the page is under a band: a drag on the scroll bar's outer
+    /// edge scrolls; a drag from a Settings group tab moves nothing.
     #[test]
     fn top_bar_is_the_title_bar() {
         use egui::{CursorIcon, Event, PointerButton, ResizeDirection, ViewportCommand as Cmd};
@@ -917,9 +928,10 @@ mod tests {
         let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
         let mut time = 0.0;
         // Frames of events, the first a second after the last gesture (no double-click across
-        // gestures), the rest 50 ms apart: the window's commands and the last cursor.
+        // gestures), the rest 50 ms apart: the window's commands, the last cursor and the
+        // page's first text drawn (below the bar).
         let mut play = |app: &mut App, frames: Vec<Vec<Event>>| {
-            let (mut cmds, mut cursor) = (Vec::new(), CursorIcon::Default);
+            let (mut cmds, mut cursor, mut first) = (Vec::new(), CursorIcon::Default, None);
             for (k, events) in frames.into_iter().enumerate() {
                 time += if k == 0 { 1.0 } else { 0.05 };
                 let (screen_rect, time) = (Some(screen), Some(time));
@@ -930,8 +942,13 @@ mod tests {
                     cmds.extend(v.commands);
                 }
                 cursor = out.platform_output.cursor_icon;
+                let page = out.shapes.iter().filter(|s| s.clip_rect.min.y > 40.0);
+                first = page.into_iter().find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                });
             }
-            (cmds, cursor)
+            (cmds, cursor, first)
         };
         let button = |pos, pressed| Event::PointerButton {
             pos,
@@ -949,29 +966,29 @@ mod tests {
         play(&mut app, vec![vec![]]); // the bar's rect, from the frame before
         // The bar's left margin: empty, clear of the band. Its row's middle is 12 + 34 / 2.
         let empty = pos2(12.0, 29.0);
-        let (cmds, _) = play(&mut app, drag(empty, pos2(80.0, 60.0)));
+        let (cmds, ..) = play(&mut app, drag(empty, pos2(80.0, 60.0)));
         assert_eq!(cmds.contains(&Cmd::StartDrag), own, "a drag on the empty area");
         let title = pos2(50.0, 29.0);
-        let (cmds, _) = play(&mut app, drag(title, pos2(80.0, 60.0)));
+        let (cmds, ..) = play(&mut app, drag(title, pos2(80.0, 60.0)));
         assert_eq!(cmds.contains(&Cmd::StartDrag), own, "a drag on the title");
         // The device chip's labels keep their text selection (the text cursor shows on them).
         let mut text = |pos| play(&mut app, vec![at(pos)]).1 == CursorIcon::Text;
         let chip = (700..1100).step_by(4).map(|x| pos2(x as f32, 29.0)).find(|&p| text(p));
         let chip = chip.expect("the device chip");
-        let (cmds, _) = play(&mut app, drag(chip, pos2(chip.x, 80.0)));
+        let (cmds, ..) = play(&mut app, drag(chip, pos2(chip.x, 80.0)));
         assert!(!cmds.contains(&Cmd::StartDrag), "a drag from the device chip");
         let mut twice = click(empty);
         twice.extend(click(empty).into_iter().skip(1));
-        let (cmds, _) = play(&mut app, twice);
+        let (cmds, ..) = play(&mut app, twice);
         assert_eq!(cmds.contains(&Cmd::Maximized(true)), own, "a double-click");
         for (pos, d, icon) in [
             (pos2(2.0, 400.0), ResizeDirection::West, CursorIcon::ResizeWest),
             (pos2(1279.0, 859.0), ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
             (pos2(640.0, 1.0), ResizeDirection::North, CursorIcon::ResizeNorth),
         ] {
-            let (_, cursor) = play(&mut app, vec![at(pos)]);
+            let (_, cursor, _) = play(&mut app, vec![at(pos)]);
             assert_eq!(cursor == icon, own, "{d:?}'s cursor");
-            let (cmds, _) = play(&mut app, click(pos));
+            let (cmds, ..) = play(&mut app, click(pos));
             assert_eq!(cmds.contains(&Cmd::BeginResize(d)), own, "{d:?}");
             assert!(!cmds.contains(&Cmd::StartDrag), "{d:?}: no move");
         }
@@ -979,8 +996,29 @@ mod tests {
         let devices = pos2(130.0, 29.0);
         play(&mut app, click(devices));
         assert_eq!(app.page, Page::Devices);
-        let (cmds, _) = play(&mut app, drag(devices, pos2(200.0, 80.0)));
+        let (cmds, ..) = play(&mut app, drag(devices, pos2(200.0, 80.0)));
         assert!(!cmds.contains(&Cmd::StartDrag), "a drag from a tab");
+        // The Status page is longer than the window: a drag down its scroll bar's outer edge,
+        // next to the right band, scrolls it and resizes nothing.
+        app.page = Page::Status;
+        let (.., top) = play(&mut app, vec![vec![], vec![]]);
+        let edge = 1280.0 - frame::inset(false) - 1.0;
+        let (cmds, _, now) = play(&mut app, drag(pos2(edge, 200.0), pos2(edge, 700.0)));
+        assert!(cmds.is_empty(), "the scroll bar: {cmds:?}");
+        assert!(top.is_some() && now != top, "scrolled: {top:?}, now {now:?}");
+        // A Settings group tab (the page's first row, 80 + 30 / 2 down): a click selects its
+        // group, a drag from it moves nothing.
+        app.page = Page::Settings;
+        play(&mut app, vec![vec![], vec![]]);
+        let first = app.group;
+        let row = (60..700).step_by(8).map(|x| pos2(x as f32, 95.0));
+        let mut picks = |pos| {
+            play(&mut app, click(pos));
+            app.group != first
+        };
+        let other = row.into_iter().find(|&pos| picks(pos)).expect("a group tab at y = 95");
+        let (cmds, ..) = play(&mut app, drag(other, pos2(other.x + 60.0, 300.0)));
+        assert!(!cmds.contains(&Cmd::StartDrag), "a drag from a Settings group tab");
         // A click every 6 px along the row reaches every tab, both languages and the window
         // buttons.
         let (mut pages, mut langs, mut cmds) = (Vec::new(), Vec::new(), Vec::new());

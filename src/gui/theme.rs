@@ -309,17 +309,19 @@ pub fn big_value(ui: &mut egui::Ui, p: Pal, label: &str, value: impl Into<String
 }
 
 /// A tab as a pill `h` px high (34 in the top bar), filled, bordered and bold when selected;
-/// true when clicked. A drag that starts on a tab is the tab's: it does not move the window
-/// from the top bar (`frame`).
+/// true when clicked.
 pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {
+    ui.add(tab_button(p, text, selected, size, h)).clicked()
+}
+
+/// `tab`'s button, for a tab that needs its own sense (the top bar's, `frame`).
+pub fn tab_button(p: Pal, text: &str, selected: bool, size: f32, h: f32) -> egui::Button<'static> {
     let t = RichText::new(text).size(size).color(if selected { p.text } else { p.muted });
-    let b = egui::Button::new(if selected { t.family(bold()) } else { t })
+    egui::Button::new(if selected { t.family(bold()) } else { t })
         .fill(if selected { p.card } else { Color32::TRANSPARENT })
         .stroke(if selected { Stroke::new(1.0, p.border) } else { Stroke::NONE })
         .corner_radius((h / 2.0) as u8)
         .min_size(vec2(0.0, h))
-        .sense(Sense::click_and_drag());
-    ui.add(b).clicked()
 }
 
 #[cfg(all(test, target_os = "linux"))]

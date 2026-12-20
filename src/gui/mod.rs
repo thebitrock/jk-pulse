@@ -3,6 +3,7 @@
 
 mod cells;
 mod edit;
+mod frame;
 mod i18n;
 mod model;
 mod overview;
@@ -82,18 +83,23 @@ struct App {
     /// Scroll the page to its top (`Min`), middle or end (`Max`) once (`JKBLE_SHOTS`).
     #[cfg(debug_assertions)]
     scroll: Option<Align>,
+    /// Draw the window as maximized (`JKBLE_SHOTS`; nothing is sent to the window).
+    #[cfg(debug_assertions)]
+    shot_max: bool,
 }
 
 /// Opens the window and returns when it is closed.
 pub fn run() {
-    let opts = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("jkble")
-            .with_app_id("jkble")
-            .with_inner_size([1280.0, 860.0])
-            .with_min_inner_size([900.0, 600.0]),
-        ..Default::default()
-    };
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("jkble")
+        .with_app_id("jkble")
+        .with_inner_size([1280.0, 860.0])
+        .with_min_inner_size([900.0, 600.0]);
+    if frame::OWN {
+        // The top bar is the title bar (`frame`).
+        viewport = viewport.with_decorations(false);
+    }
+    let opts = eframe::NativeOptions { viewport, ..Default::default() };
     let r = eframe::run_native(
         "jkble",
         opts,
@@ -136,42 +142,66 @@ impl App {
             shots: None,
             #[cfg(debug_assertions)]
             scroll: None,
+            #[cfg(debug_assertions)]
+            shot_max: false,
         }
     }
 
-    fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal) {
+    /// The window is maximized (a shot can draw it so).
+    fn maximized(&self, ctx: &egui::Context) -> bool {
+        #[cfg(debug_assertions)]
+        if self.shot_max {
+            return true;
+        }
+        ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+    }
+
+    /// The tabs, the current device and the language; on Linux also the title bar (`frame`):
+    /// the bar's own sense is below its widgets, so they keep their clicks.
+    fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) {
         let l = self.lang;
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
-        Frame::new().inner_margin(margin).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                // The row's height first, so the right side centres on the tabs.
-                ui.set_min_height(34.0);
-                // Right to left first, so a narrow window wraps the tabs instead of overlapping.
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    for (x, name) in [(Lang::En, "Eng"), (Lang::Uk, "Укр")] {
-                        if tab(ui, p, name, self.lang == x, 13.0, 22.0) {
-                            self.lang = x;
-                        }
+        let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
+        let row = |ui: &mut egui::Ui| {
+            // The row's height first, so the right side centres on the tabs.
+            ui.set_min_height(34.0);
+            // Right to left first, so a narrow window wraps the tabs instead of overlapping.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if frame::OWN {
+                    frame::buttons(ui, p, l, maximized);
+                    ui.add_space(14.0);
+                }
+                for (x, name) in [(Lang::En, "Eng"), (Lang::Uk, "Укр")] {
+                    if tab(ui, p, name, self.lang == x, 13.0, 22.0) {
+                        self.lang = x;
                     }
-                    if let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) {
-                        ui.add_space(14.0);
-                        link(ui, p, l, d);
-                    }
+                }
+                if let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) {
+                    ui.add_space(14.0);
+                    link(ui, p, l, d);
+                }
+                ui.add_space(18.0);
+                let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
+                ui.with_layout(left, |ui| {
+                    let name = RichText::new("jkble").size(17.0).family(bold()).color(p.text);
+                    // The title is the bar's: a drag on it moves the window, not selects it.
+                    let title = egui::Label::new(name).selectable(!frame::OWN);
+                    ui.add_sized(vec2(56.0, 34.0), title);
                     ui.add_space(18.0);
-                    let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
-                    ui.with_layout(left, |ui| {
-                        let name = RichText::new("jkble").size(17.0).family(bold()).color(p.text);
-                        ui.add_sized(vec2(56.0, 34.0), egui::Label::new(name));
-                        ui.add_space(18.0);
-                        for pg in Page::ALL {
-                            if tab(ui, p, pg.title(l), self.page == pg, 14.5, 34.0) {
-                                self.page = pg;
-                            }
+                    for pg in Page::ALL {
+                        if tab(ui, p, pg.title(l), self.page == pg, 14.5, 34.0) {
+                            self.page = pg;
                         }
-                    });
+                    }
                 });
             });
+        };
+        let bar = ui.scope_builder(UiBuilder::new().sense(sense), |ui| {
+            Frame::new().inner_margin(margin).show(ui, |ui| ui.horizontal(row));
         });
+        if frame::OWN {
+            frame::title_bar(&bar.response, maximized);
+        }
     }
 
     /// The edit's device's answer and the frames that came after it, into the edit. An edit of
@@ -303,9 +333,10 @@ impl eframe::App for App {
                 settings::opened(&mut self.hub, i, Instant::now());
             }
         }
+        let maximized = self.maximized(&ctx);
         Frame::new().fill(p.bg).show(root, |ui| {
             ui.set_min_size(ui.available_size());
-            self.top_bar(ui, p);
+            self.top_bar(ui, p, maximized);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
             // Each page keeps its own scroll position.
@@ -330,6 +361,10 @@ impl eframe::App for App {
                 }
             });
         });
+        if frame::OWN {
+            // Last: the resize bands over the page and its scroll bar.
+            frame::edges(root, p, maximized);
+        }
     }
 }
 
@@ -422,6 +457,8 @@ struct Shot {
     small: bool,
     /// The Settings page's edit (its group shown).
     edit: Option<Edit>,
+    /// Drawn as maximized (the restore button, no border).
+    max: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -476,8 +513,9 @@ fn stages() -> Vec<(&'static str, Option<jkble::hub::WriteState>, Option<u32>)> 
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one (`stale-…`); the Settings page with the mock-up's RCV edit (`edit-…`), a
-/// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the same at
-/// the minimum size (`min-…`, the Status page also at its middle and end).
+/// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the window drawn
+/// as maximized (`max-…`); the same at the minimum size (`min-…`, the Status page also at its
+/// middle and end, the top bar also dark).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -487,7 +525,7 @@ fn shot_list() -> Vec<Shot> {
         let l = if lang == Lang::Uk { "uk" } else { "en" };
         let pg = page.title(Lang::En).to_lowercase();
         let name = format!("{prefix}{pg}-{t}-{l}");
-        Shot { name, page, theme, lang, device: true, data, at, small, edit: None }
+        Shot { name, page, theme, lang, device: true, data, at, small, edit: None, max: false }
     };
     let mut v = Vec::new();
     for theme in [Light, Dark] {
@@ -531,6 +569,10 @@ fn shot_list() -> Vec<Shot> {
             v.push(settings(&format!("stage-{name}-"), Light, lang, written(w, back)));
         }
     }
+    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
+        let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
+        v.push(Shot { max: true, ..max });
+    }
     for lang in [Lang::Uk, Lang::En] {
         for page in readouts {
             v.push(shot("min-", page, Light, lang, Busy, Align::Min, true));
@@ -538,6 +580,7 @@ fn shot_list() -> Vec<Shot> {
         v.push(shot("min-stale-", Page::Overview, Light, lang, Stale, Align::Min, true));
         v.push(shot("min-middle-", Page::Status, Light, lang, Busy, Align::Center, true));
         v.push(shot("min-bottom-", Page::Status, Light, lang, Busy, Align::Max, true));
+        v.push(shot("min-", Page::Overview, Dark, lang, Busy, Align::Min, true));
     }
     v
 }
@@ -567,6 +610,7 @@ impl App {
             self.group = s.edit.as_ref().map_or(first, |e| e.field().group);
             self.edit = s.edit;
             self.scroll = Some(s.at);
+            self.shot_max = s.max;
             let tel = match s.data {
                 Data::Vector => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
@@ -856,5 +900,101 @@ mod tests {
         let mut e = demo_edit("balance_trigger_delta", "0.0115");
         e.understand(true, &[]);
         assert!(!sent(&mut e, &mut hub), "0.0115 V");
+    }
+
+    /// The top bar is the title bar on Linux (`frame::OWN`), nowhere else: a drag on its empty
+    /// area or its title moves the window, a double-click there maximizes it, a press in an
+    /// edge band resizes it (its cursor shown); a drag from a tab or the device chip does not
+    /// move it, and a click along the bar still reaches every tab, both languages and the
+    /// window buttons.
+    #[test]
+    fn top_bar_is_the_title_bar() {
+        use egui::{CursorIcon, Event, PointerButton, ResizeDirection, ViewportCommand as Cmd};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 860.0));
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
+        let mut time = 0.0;
+        // Frames of events, the first a second after the last gesture (no double-click across
+        // gestures), the rest 50 ms apart: the window's commands and the last cursor.
+        let mut play = |app: &mut App, frames: Vec<Vec<Event>>| {
+            let (mut cmds, mut cursor) = (Vec::new(), CursorIcon::Default);
+            for (k, events) in frames.into_iter().enumerate() {
+                time += if k == 0 { 1.0 } else { 0.05 };
+                let (screen_rect, time) = (Some(screen), Some(time));
+                let input = egui::RawInput { screen_rect, time, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+                out.textures_delta.clear(); // no painter takes them
+                if let Some(v) = out.viewport_output.remove(&egui::ViewportId::ROOT) {
+                    cmds.extend(v.commands);
+                }
+                cursor = out.platform_output.cursor_icon;
+            }
+            (cmds, cursor)
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let at = |pos| vec![Event::PointerMoved(pos)];
+        let click = |pos| vec![at(pos), vec![button(pos, true)], vec![button(pos, false)]];
+        let drag = |from: egui::Pos2, to| {
+            let mid = from + (to - from) / 2.0;
+            vec![at(from), vec![button(from, true)], at(mid), at(to), vec![button(to, false)]]
+        };
+        let own = frame::OWN;
+        play(&mut app, vec![vec![]]); // the bar's rect, from the frame before
+        // The bar's left margin: empty, clear of the band. Its row's middle is 12 + 34 / 2.
+        let empty = pos2(12.0, 29.0);
+        let (cmds, _) = play(&mut app, drag(empty, pos2(80.0, 60.0)));
+        assert_eq!(cmds.contains(&Cmd::StartDrag), own, "a drag on the empty area");
+        let title = pos2(50.0, 29.0);
+        let (cmds, _) = play(&mut app, drag(title, pos2(80.0, 60.0)));
+        assert_eq!(cmds.contains(&Cmd::StartDrag), own, "a drag on the title");
+        // The device chip's labels keep their text selection (the text cursor shows on them).
+        let mut text = |pos| play(&mut app, vec![at(pos)]).1 == CursorIcon::Text;
+        let chip = (700..1100).step_by(4).map(|x| pos2(x as f32, 29.0)).find(|&p| text(p));
+        let chip = chip.expect("the device chip");
+        let (cmds, _) = play(&mut app, drag(chip, pos2(chip.x, 80.0)));
+        assert!(!cmds.contains(&Cmd::StartDrag), "a drag from the device chip");
+        let mut twice = click(empty);
+        twice.extend(click(empty).into_iter().skip(1));
+        let (cmds, _) = play(&mut app, twice);
+        assert_eq!(cmds.contains(&Cmd::Maximized(true)), own, "a double-click");
+        for (pos, d, icon) in [
+            (pos2(2.0, 400.0), ResizeDirection::West, CursorIcon::ResizeWest),
+            (pos2(1279.0, 859.0), ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
+            (pos2(640.0, 1.0), ResizeDirection::North, CursorIcon::ResizeNorth),
+        ] {
+            let (_, cursor) = play(&mut app, vec![at(pos)]);
+            assert_eq!(cursor == icon, own, "{d:?}'s cursor");
+            let (cmds, _) = play(&mut app, click(pos));
+            assert_eq!(cmds.contains(&Cmd::BeginResize(d)), own, "{d:?}");
+            assert!(!cmds.contains(&Cmd::StartDrag), "{d:?}: no move");
+        }
+        // The first tab, Devices: a click selects it, a drag from it moves nothing.
+        let devices = pos2(130.0, 29.0);
+        play(&mut app, click(devices));
+        assert_eq!(app.page, Page::Devices);
+        let (cmds, _) = play(&mut app, drag(devices, pos2(200.0, 80.0)));
+        assert!(!cmds.contains(&Cmd::StartDrag), "a drag from a tab");
+        // A click every 6 px along the row reaches every tab, both languages and the window
+        // buttons.
+        let (mut pages, mut langs, mut cmds) = (Vec::new(), Vec::new(), Vec::new());
+        for x in (0..1280).step_by(6) {
+            cmds.extend(play(&mut app, click(pos2(x as f32, 29.0))).0);
+            pages.push(app.page);
+            langs.push(app.lang);
+        }
+        for pg in Page::ALL {
+            assert!(pages.contains(&pg), "{pg:?} not reached");
+        }
+        assert!(langs.contains(&Lang::Uk) && langs.contains(&Lang::En), "{langs:?}");
+        for c in [Cmd::Minimized(true), Cmd::Maximized(true), Cmd::Close] {
+            assert_eq!(cmds.contains(&c), own, "{c:?}");
+        }
     }
 }

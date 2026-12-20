@@ -1,4 +1,5 @@
-//! JK02 requests: 20 bytes, `AA 55 90 EB`, code, length, body, zero padding, sum8 checksum.
+//! JK02 requests: 20 bytes, `AA 55 90 EB`, code, length, body, zero padding, sum8 checksum;
+//! and the parser that turns the BMS's notifications back into frames and acks.
 
 pub type Request = [u8; 20];
 
@@ -35,6 +36,114 @@ pub fn read_info() -> Request {
 /// Settings request (0x96).
 pub fn read_settings() -> Request {
     build(0x96, 0, &[]).expect("0x96 is not in NEVER")
+}
+
+/// A frame from the BMS is always this long (header, type, counter, body, sum8).
+pub const FRAME_LEN: usize = 300;
+
+/// One whole 300-byte frame whose sum8 was good.
+pub type Frame = Box<[u8; FRAME_LEN]>;
+
+/// What the BMS says about a write (ack, code 0xC8, bytes 5 and 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AckStatus {
+    Accepted,
+    OutOfRange,
+    Unsupported,
+    Other(u8, u8),
+}
+
+/// One thing recovered from the byte stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rx {
+    Frame(Frame),
+    Ack(AckStatus),
+}
+
+/// Turns notifications, however the radio cut them, back into frames and acks.
+#[derive(Default)]
+pub struct Reassembler {
+    buf: Vec<u8>,
+    /// Frames and acks dropped because their sum8 was wrong.
+    pub bad_sums: u32,
+}
+
+const FRAME_HEAD: [u8; 4] = [0x55, 0xAA, 0xEB, 0x90];
+const ACK_HEAD: [u8; 4] = [0xAA, 0x55, 0x90, 0xEB];
+const ACK_LEN: usize = 20;
+const ACK_CODE: u8 = 0xC8;
+/// The module's keep-alive line, sent as its own 4-byte notification about every 135 ms.
+const AT: [u8; 4] = *b"AT\r\n";
+
+/// The first `n` bytes of `b` with every `AT\r\n` left out, and how many bytes of `b` that took.
+/// `None` while `b` holds fewer than `n` such bytes.
+fn without_at(b: &[u8], n: usize) -> Option<(Vec<u8>, usize)> {
+    let (mut out, mut i) = (Vec::with_capacity(n), 0);
+    while out.len() < n {
+        if b[i..].starts_with(&AT) {
+            i += AT.len();
+        } else {
+            out.push(*b.get(i)?);
+            i += 1;
+        }
+    }
+    Some((out, i))
+}
+
+fn sum_ok(m: &[u8]) -> bool {
+    sum8(&m[..m.len() - 1]) == m[m.len() - 1]
+}
+
+impl Reassembler {
+    /// Feeds one notification; returns everything that became complete, in stream order.
+    ///
+    /// Notification boundaries mean nothing: the bytes are appended to one buffer and a frame or an
+    /// ack is cut out at its header. Bytes before a header (`AT\r\n` among them) are dropped. The
+    /// module may also put an `AT\r\n` inside a message; that is taken out when the sum is wrong
+    /// as received (a frame that holds those bytes itself keeps them if its sum is good).
+    pub fn push(&mut self, notification: &[u8]) -> Vec<Rx> {
+        self.buf.extend_from_slice(notification);
+        let mut out = Vec::new();
+        loop {
+            let Some(at) = self.buf.windows(4).position(|w| w == FRAME_HEAD || w == ACK_HEAD) else {
+                // No header yet: keep the last 3 bytes, which may be the start of one.
+                let keep = self.buf.len().saturating_sub(3);
+                self.buf.drain(..keep);
+                return out;
+            };
+            self.buf.drain(..at);
+            let is_frame = self.buf[0] == FRAME_HEAD[0];
+            if !is_frame && self.buf.get(4).is_some_and(|&c| c != ACK_CODE) {
+                self.buf.drain(..4); // `AA 55 90 EB` with another code is no ack of ours
+                continue;
+            }
+            let want = if is_frame { FRAME_LEN } else { ACK_LEN };
+            let raw = self.buf.get(..want).filter(|m| sum_ok(m)).map(|m| (m.to_vec(), want));
+            let found = match raw {
+                Some(m) => Some(m),
+                None => match without_at(&self.buf, want) {
+                    None => return out, // not all there yet
+                    Some((m, used)) => sum_ok(&m).then_some((m, used)),
+                },
+            };
+            let Some((m, used)) = found else {
+                self.bad_sums += 1;
+                self.buf.drain(..4);
+                continue;
+            };
+            self.buf.drain(..used);
+            out.push(if is_frame {
+                Rx::Frame(m.try_into().expect("FRAME_LEN bytes"))
+            } else {
+                Rx::Ack(match (m[5], m[6]) {
+                    (1, 1) => AckStatus::Accepted,
+                    (1, 0) => AckStatus::OutOfRange,
+                    (1, 2) | (2, 0) => AckStatus::Unsupported,
+                    (a, b) => AckStatus::Other(a, b),
+                })
+            });
+        }
+    }
 }
 
 #[cfg(test)]
@@ -78,5 +187,138 @@ mod tests {
         let f = build(0x9F, 13, &[b'a'; 13]).unwrap();
         assert_eq!(&f[6..19], &[b'a'; 13]);
         assert_eq!(f[19], sum8(&f[..19]));
+    }
+
+    /// A 300-byte frame (type 2, counter `c`) with a good sum. The body counts up in steps of one
+    /// below 98, so it never holds a header by accident.
+    fn fr(c: u8) -> Frame {
+        let mut f = Box::new([0u8; FRAME_LEN]);
+        f[..4].copy_from_slice(&[0x55, 0xAA, 0xEB, 0x90]);
+        f[4] = 2;
+        f[5] = c;
+        for (i, b) in f[6..299].iter_mut().enumerate() {
+            *b = (i % 97) as u8 + 1;
+        }
+        f[299] = sum8(&f[..299]);
+        f
+    }
+
+    /// An ack with bytes 5 and 6 as given and a good sum.
+    fn ack(b5: u8, b6: u8) -> Vec<u8> {
+        let mut a = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, b5, b6];
+        a.resize(19, 0);
+        a.push(sum8(&a));
+        a
+    }
+
+    const ATS: &[u8] = &AT;
+
+    /// Pushes every piece into a fresh reassembler; everything it returned, in order.
+    fn run(pieces: &[&[u8]]) -> (Vec<Rx>, u32) {
+        let mut r = Reassembler::default();
+        let out = pieces.iter().flat_map(|p| r.push(p)).collect();
+        (out, r.bad_sums)
+    }
+
+    #[test]
+    fn whole_frame_in_two_150_byte_halves() {
+        let f = fr(1);
+        let mut r = Reassembler::default();
+        assert!(r.push(&f[..150]).is_empty());
+        assert_eq!(r.push(&f[150..]), vec![Rx::Frame(f)]);
+        assert_eq!(r.bad_sums, 0);
+    }
+
+    #[test]
+    fn frame_in_odd_pieces() {
+        let f = fr(1);
+        let (a, b, c) = (4, 4 + 104, 4 + 104 + 154);
+        let (out, bad) = run(&[&f[..a], &f[a..b], &f[b..c], &f[c..]]);
+        assert_eq!(out, vec![Rx::Frame(f)]);
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn at_lines_anywhere_dropped() {
+        let f = fr(1);
+        let want = vec![Rx::Frame(fr(1))];
+        let (h1, h2) = (&f[..150], &f[150..]);
+        let glue = |a: &[u8], b: &[u8]| [a, b].concat();
+        // AT alone: nothing comes out, and it does not hurt the frame that follows.
+        assert_eq!(run(&[ATS]), (vec![], 0));
+        assert_eq!(run(&[ATS, h1, h2]), (want.clone(), 0)); // before
+        assert_eq!(run(&[h1, ATS, h2]), (want.clone(), 0)); // between, a notification of its own
+        assert_eq!(run(&[h1, h2, ATS]), (want.clone(), 0)); // after
+        assert_eq!(run(&[ATS, h1, ATS, h2, ATS]), (want.clone(), 0)); // all of them
+        assert_eq!(run(&[&glue(ATS, h1), h2]), (want.clone(), 0)); // glued to the front of the first half
+        assert_eq!(run(&[&glue(h1, ATS), h2]), (want.clone(), 0)); // glued to the end of the first half
+        assert_eq!(run(&[h1, &glue(ATS, h2)]), (want.clone(), 0)); // glued to the front of the second half
+        assert_eq!(run(&[h1, &glue(h2, ATS)]), (want, 0)); // glued to the end of the second half
+    }
+
+    #[test]
+    fn at_bytes_inside_a_good_frame_are_kept() {
+        let mut f = fr(1);
+        f[100..104].copy_from_slice(ATS);
+        f[299] = sum8(&f[..299]);
+        let (out, bad) = run(&[&f[..150], &f[150..]]);
+        assert_eq!(out, vec![Rx::Frame(f)]);
+        assert_eq!(bad, 0);
+    }
+
+    #[test]
+    fn ack_statuses() {
+        for (b5, b6, st) in [
+            (1, 1, AckStatus::Accepted),
+            (1, 0, AckStatus::OutOfRange),
+            (1, 2, AckStatus::Unsupported),
+            (2, 0, AckStatus::Unsupported),
+            (3, 7, AckStatus::Other(3, 7)),
+        ] {
+            assert_eq!(run(&[&ack(b5, b6)]), (vec![Rx::Ack(st)], 0));
+        }
+        // The accepted ack as the doc prints it.
+        let doc = hex("AA 55 90 EB C8 01 01 00 00 00 00 00 00 00 00 00 00 00 00 44");
+        assert_eq!(ack(1, 1), doc);
+        assert_eq!(run(&[&doc]), (vec![Rx::Ack(AckStatus::Accepted)], 0));
+    }
+
+    #[test]
+    fn ack_split_16_plus_4() {
+        let a = ack(1, 1);
+        let mut r = Reassembler::default();
+        assert!(r.push(&a[..16]).is_empty());
+        assert_eq!(r.push(&a[16..]), vec![Rx::Ack(AckStatus::Accepted)]);
+        assert_eq!(r.bad_sums, 0);
+    }
+
+    #[test]
+    fn ack_between_frames_in_one_notification() {
+        let (a, b) = (fr(1), fr(2));
+        let mut r = Reassembler::default();
+        assert!(r.push(&a[..250]).is_empty());
+        let mid = [&a[250..], &ack(1, 1)[..], &b[..50]].concat();
+        assert_eq!(r.push(&mid), vec![Rx::Frame(a), Rx::Ack(AckStatus::Accepted)]);
+        assert_eq!(r.push(&b[50..]), vec![Rx::Frame(b)]);
+        assert_eq!(r.bad_sums, 0);
+    }
+
+    #[test]
+    fn bad_sum_resyncs() {
+        let mut bad = fr(1);
+        bad[299] ^= 0xFF;
+        let good = fr(2);
+        let (out, n) = run(&[&bad[..], &good[..]]);
+        assert_eq!(out, vec![Rx::Frame(good)]);
+        assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn bad_ack_sum_resyncs() {
+        let mut a = ack(1, 1);
+        a[19] ^= 0xFF;
+        let (out, n) = run(&[&a, &ack(1, 0)]);
+        assert_eq!(out, vec![Rx::Ack(AckStatus::OutOfRange)]);
+        assert_eq!(n, 1);
     }
 }

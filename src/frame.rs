@@ -433,6 +433,38 @@ mod tests {
         assert_eq!(r.bad_sums, 0);
     }
 
+    /// The Task 0 bench run from its first frame 0x02 on (so no frame 0x03 is in it): 583
+    /// notifications as the radio cut them (16 to 509 bytes, `AT` lines among them), each a
+    /// record of u32 LE milliseconds, u16 LE length and the bytes. Every frame comes out whole
+    /// and in order. Messages hold indices and counts only: the CI log is public.
+    #[test]
+    fn replay_of_bench_notifications() {
+        let raw: &[u8] = include_bytes!("../tests/vectors/notifications.raw");
+        let (mut r, mut out, mut at, mut records) = (Reassembler::default(), vec![], 0, 0);
+        while at < raw.len() {
+            let len = u16::from_le_bytes([raw[at + 4], raw[at + 5]]) as usize;
+            out.extend(r.push(&raw[at + 6..at + 6 + len]));
+            at += 6 + len;
+            records += 1;
+        }
+        assert_eq!((records, at), (583, raw.len()), "whole records");
+        assert_eq!(r.bad_sums, 0);
+        let frames: Vec<&Frame> = out
+            .iter()
+            .filter_map(|x| match x {
+                Rx::Frame(f) => Some(f),
+                Rx::Ack(_) => None,
+            })
+            .collect();
+        for (i, f) in frames.iter().enumerate() {
+            assert!(sum8(&f[..299]) == f[299], "frame {i}: bad sum");
+            assert!(f[4] == 2, "frame {i}: type {}", f[4]);
+            let prev = frames[i.saturating_sub(1)][5];
+            assert!(i == 0 || f[5] == prev.wrapping_add(1), "frame {i}: counter not consecutive");
+        }
+        assert_eq!((frames.len(), out.len() - frames.len()), (148, 0), "frames, acks");
+    }
+
     #[test]
     fn header_split_across_notifications() {
         let (f, a) = (fr(1), ack(1, 1));

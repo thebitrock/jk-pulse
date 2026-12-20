@@ -169,11 +169,9 @@ impl Session {
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
                 if !is_read(code) {
-                    // What the BMS did with it is unknown: read it back before anything else
-                    // goes (a late ack of this request comes before the 0x96's frame).
-                    let r = read_settings();
-                    self.queue.retain(|q| *q != r);
-                    self.queue.push_front(r);
+                    // What the BMS did with it is unknown: read it back (a late ack of this
+                    // request comes before the 0x96's frame).
+                    self.reread();
                 }
             }
         }
@@ -201,11 +199,12 @@ impl Session {
         self.cur.as_ref().map(|s| s.req.code())
     }
 
-    /// 0x96 after a write, unless one is already waiting.
+    /// 0x96 after a write, before anything else queued (unless a 0x96 is next anyway): what the
+    /// write did is read back before another write goes. Nothing queued is dropped.
     fn reread(&mut self) {
         let r = read_settings();
-        if !self.queue.contains(&r) {
-            self.queue.push_back(r);
+        if self.queue.front() != Some(&r) {
+            self.queue.push_front(r);
         }
     }
 
@@ -381,6 +380,26 @@ mod tests {
         assert_eq!(s.tick(ms(t0, 9500)), vec![Action::Send(write_0x6b())]);
         let a = s.on_rx(ack(OK), ms(t0, 9600));
         assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
+    }
+
+    /// Plan 1's final re-review, minor 2: a write's answer may be another's, so what it did is
+    /// read back before the write queued behind it goes.
+    #[test]
+    fn read_back_goes_first_after_an_uncertain_ack() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        let write_0x6c = build(0x6C, 4, &[1, 0, 0, 0]).unwrap();
+        // A read sent twice, answered once: its other copy's ack may still come.
+        s.queue(read_settings());
+        s.tick(ms(t0, 500));
+        s.tick(ms(t0, 3500));
+        s.on_rx(frame(0x01), ms(t0, 3600));
+        assert_eq!(s.on_rx(ack(OK), ms(t0, 3700)), vec![acked(0x96, OK, false)]);
+        s.queue(write_0x6b());
+        s.queue(write_0x6c);
+        assert_eq!(s.tick(ms(t0, 6700)), vec![Action::Send(write_0x6b())]);
+        let a = s.on_rx(ack(OK), ms(t0, 6800));
+        assert_eq!(a, vec![acked(0x6B, OK, false), Action::Send(read_settings())]);
     }
 
     /// Plan 1's final re-review, minor 3: a read's frame 0x01 is lost (a bad sum), so its own

@@ -13,7 +13,8 @@ mod theme;
 
 use edit::{Edit, Stage};
 use eframe::egui::{
-    self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
+    self, Align, FontId, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2,
+    vec2,
 };
 use i18n::Lang;
 use jkpulse::hub::{Device, Hub, LinkState};
@@ -188,10 +189,18 @@ impl App {
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
                     let name = RichText::new("JK Pulse").size(17.0).family(bold()).color(p.text);
+                    // Tight spacing and a slot of the text's own width: the Ukrainian tabs (the
+                    // widest) fit one row at the shots' width (1296 pt); a fixed slot for
+                    // "JK Pulse" and the old spacing did not.
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let font = FontId::new(17.0, bold());
+                    let w = ui.ctx().fonts_mut(|f| {
+                        f.layout_no_wrap("JK Pulse".into(), font, p.text).size().x
+                    });
                     // The title is the bar's: a drag on it moves the window, not selects it.
                     let title = egui::Label::new(name).selectable(!frame::OWN);
-                    ui.add_sized(vec2(80.0, 34.0), title);
-                    ui.add_space(18.0);
+                    ui.add_sized(vec2(w.ceil(), 34.0), title);
+                    ui.add_space(14.0);
                     for pg in Page::ALL {
                         if bar_tab(ui, pg.title(l), self.page == pg, 14.5, 34.0) {
                             self.page = pg;

@@ -1,6 +1,7 @@
 //! Scanning (btleplug on every system) and opening a link to a BMS: Linux's own ATT socket
 //! (BlueZ's D-Bus GATT client shows no services of this BMS, spec 5), btleplug elsewhere.
 
+use crate::gatt::{self, WriteKind};
 use crate::link::Link;
 use btleplug::api::bleuuid::uuid_from_u16;
 use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFilter};
@@ -132,6 +133,19 @@ pub fn no_ffe1_pair(services: usize, ffe0_chars: usize, ffe1: usize) -> io::Erro
     }
 }
 
+/// The FFE1 to write to and the one to notify with among the `ffe1` characteristics of FFE0 (the
+/// indices into `ffe1`, and how to write), by `gatt::pick_ffe1`. When there is none, the error of
+/// `no_ffe1_pair` for what the discovery showed: `services` seen, `ffe0_chars` characteristics in
+/// FFE0, `ffe1.len()` of them FFE1. The transports whose discovery is the OS's (btleplug, the
+/// Windows GATT link) call this; Linux's ATT client says what it saw in its own words.
+pub fn pick(
+    services: usize,
+    ffe0_chars: usize,
+    ffe1: &[gatt::Char],
+) -> io::Result<(usize, usize, WriteKind)> {
+    gatt::pick_ffe1(ffe1).map_err(|_| no_ffe1_pair(services, ffe0_chars, ffe1.len()))
+}
+
 /// Connects to `f` with notifications on.
 #[cfg(target_os = "linux")]
 pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
@@ -148,13 +162,12 @@ pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
 /// The link on Windows and macOS: btleplug's GATT client.
 #[cfg(not(target_os = "linux"))]
 mod other {
-    use super::{FFE0, Found, adapter, io_err, runtime};
+    use super::{FFE0, Found, WriteKind, adapter, gatt, io_err, runtime};
     use crate::frame::Request;
     use crate::link::Link;
     use btleplug::api::bleuuid::uuid_from_u16;
     use btleplug::api::{
-        CharPropFlags, Central, Characteristic, Peripheral as _, ScanFilter, ValueNotification,
-        WriteType,
+        Central, Characteristic, Peripheral as _, ScanFilter, ValueNotification, WriteType,
     };
     use btleplug::platform::{Adapter, Peripheral};
     use futures::{Stream, StreamExt};
@@ -216,22 +229,20 @@ mod other {
         p.connect_with_timeout(WAIT).await.map_err(io_err)?;
         p.discover_services_with_timeout(WAIT).await.map_err(io_err)?;
         let chars = p.characteristics();
-        let ffe1 = || chars.iter().filter(|c| c.service_uuid == FFE0 && c.uuid == FFE1);
-        let write_props = CharPropFlags::WRITE | CharPropFlags::WRITE_WITHOUT_RESPONSE;
-        let write = ffe1().find(|c| c.properties.intersects(write_props));
-        let notify = ffe1().find(|c| c.properties.contains(CharPropFlags::NOTIFY));
-        // ponytail: btleplug 0.13.6 keeps one characteristic per UUID (spec 5), so a module with
+        let in_ffe0: Vec<_> = chars.iter().filter(|c| c.service_uuid == FFE0).collect();
+        let ffe1: Vec<_> = in_ffe0.iter().copied().filter(|c| c.uuid == FFE1).collect();
+        // btleplug shows no handle: the pick answers with indices into `ffe1`.
+        let props: Vec<gatt::Char> =
+            ffe1.iter().map(|c| gatt::Char { props: c.properties.bits() }).collect();
+        // ponytail: btleplug 0.13 keeps one characteristic per UUID (spec 5), so a module with
         // one FFE1 to write and another to notify shows only one of them and fails here. Fix
         // upstream (key characteristics by handle), then this picks both as it stands.
-        let (Some(write), Some(notify)) = (write, notify) else {
-            let in_ffe0 = chars.iter().filter(|c| c.service_uuid == FFE0).count();
-            return Err(super::no_ffe1_pair(p.services().len(), in_ffe0, ffe1().count()));
+        let (write, notify, kind) = super::pick(p.services().len(), in_ffe0.len(), &props)?;
+        let kind = match kind {
+            WriteKind::WithoutResponse => WriteType::WithoutResponse,
+            WriteKind::WithResponse => WriteType::WithResponse,
         };
-        let kind = if write.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
-            WriteType::WithoutResponse
-        } else {
-            WriteType::WithResponse
-        };
+        let (write, notify) = (ffe1[write], ffe1[notify]);
         // The stream first: nothing that comes after the subscribe is missed.
         let rx = p.notifications().await.map_err(io_err)?;
         p.subscribe(notify).await.map_err(io_err)?;
@@ -325,6 +336,28 @@ mod tests {
         let e = no_ffe1_pair(4, 1, 1);
         assert!(lasting(&e) && e.to_string() == SEPARATE_FFE1, "{e}");
         assert!(!SEPARATE_FFE1.contains("btleplug"), "the user reads it");
+    }
+
+    /// The pick's failures say what `no_ffe1_pair` says: the OS's discovery with no FFE0 or an
+    /// empty one is passing, a module that shows it cannot be used is lasting; a pair is a pair.
+    #[test]
+    fn a_pick_that_fails_is_lasting_only_when_the_module_shows_it() {
+        use crate::gatt::{Char, WriteKind::WithoutResponse};
+        use crate::link::lasting;
+        let chars = |props: &[u8]| props.iter().map(|&props| Char { props }).collect::<Vec<_>>();
+        // The new module (two FFE1) and the old / bench one (one): the same pair everywhere.
+        assert_eq!(pick(4, 2, &chars(&[0x0c, 0x12])).unwrap(), (0, 1, WithoutResponse));
+        assert_eq!(pick(4, 3, &chars(&[0x1c])).unwrap(), (0, 0, WithoutResponse));
+        // No FFE1: passing when FFE0 shows nothing (the OS), lasting when it shows others.
+        let e = pick(4, 0, &[]).unwrap_err();
+        assert!(!lasting(&e) && e.kind() == io::ErrorKind::NotFound, "{e}");
+        let e = pick(4, 3, &[]).unwrap_err();
+        assert!(lasting(&e) && e.to_string().contains("no characteristic FFE1"), "{e}");
+        // FFE1s with none to write or none to notify with: lasting.
+        for props in [&[0x04][..], &[0x10], &[0x0c, 0x0c], &[0x02]] {
+            let e = pick(4, props.len() + 1, &chars(props)).unwrap_err();
+            assert!(lasting(&e) && e.to_string() == SEPARATE_FFE1, "{props:02X?}: {e}");
+        }
     }
 
     #[test]

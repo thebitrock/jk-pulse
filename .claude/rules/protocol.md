@@ -5,6 +5,7 @@ paths:
   - "src/session.rs"
   - "src/link.rs"
   - "src/att.rs"
+  - "src/gatt.rs"
   - "src/bt.rs"
   - "tests/vectors/**"
 ---
@@ -58,6 +59,14 @@ history.
   and a search finds nothing. Seen on the bench 2026-12-21.
 - btleplug keeps one characteristic per UUID in every backend (0.13.7 too): a module with two FFE1
   characteristics can only be reached on Linux.
+- One pick for every transport (`gatt::pick_ffe1`, pure): over the FFE1 characteristics of FFE0 as
+  property bits (write without response 0x04, write 0x08, notify 0x10; read and indicate are not
+  used), it returns the indices of the one to write to (the first that writes without response, else
+  the first that writes) and the one to notify with (the first that notifies); one characteristic may
+  be both. The layouts: old module, one FFE1 0x1c; new module, FFE1 0x0c at handle 0x03 and 0x12 at
+  0x05 (CCCD 0x06), both from syssi's `jk_bms_ble.cpp`, neither seen on the bench; bench module, one
+  FFE1 0x14. `att::pick_ffe1` maps the indices to handles;
+  `bt::pick` maps a failure onto `bt::no_ffe1_pair` (below).
 - A connect error that retrying cannot change is made with `link::unsupported` (`ErrorKind::Unsupported`)
   and told by `link::lasting`, never by its text. Lasting: on Linux no FFE0, no FFE1, none to write or to
   notify with, no CCCD (a complete ATT answer); on Windows / macOS only what btleplug's discovery shows of

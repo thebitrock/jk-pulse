@@ -4,6 +4,7 @@
 //! PDU gives an empty list or drops the truncated last entry. `discover` runs the whole lookup
 //! over any request / answer function; on Linux `AttLink` runs it over its own socket.
 
+use crate::gatt::{self, PickError, WriteKind};
 use crate::link::unsupported;
 use std::io;
 
@@ -29,9 +30,6 @@ pub struct Handles {
     pub cccd: u16,
 }
 
-const PROP_WRITE_CMD: u8 = 0x04;
-const PROP_WRITE: u8 = 0x08;
-const PROP_NOTIFY: u8 = 0x10;
 const UUID_FFE0: u16 = 0xFFE0;
 const UUID_FFE1: u16 = 0xFFE1;
 const UUID_CCCD: u16 = 0x2902;
@@ -97,14 +95,14 @@ pub fn parse_find_info(rsp: &[u8]) -> Vec<(u16, u16)> {
     rest.chunks_exact(4).map(|e| (le16(e), le16(&e[2..]))).collect()
 }
 
-/// The FFE1 characteristics: (write handle, write-without-response, notify handle). The module
-/// has either one FFE1 that does both (props 0x14) or one to write and one to notify. A write
-/// command is preferred when the write handle allows it: it needs no answer.
-pub fn pick_ffe1(chars: &[CharDecl]) -> Option<(u16, bool, u16)> {
-    let mut ffe1 = chars.iter().filter(|c| c.uuid16 == Some(UUID_FFE1));
-    let write = ffe1.clone().find(|c| c.props & (PROP_WRITE_CMD | PROP_WRITE) != 0)?;
-    let notify = ffe1.find(|c| c.props & PROP_NOTIFY != 0)?;
-    Some((write.value, write.props & PROP_WRITE_CMD != 0, notify.value))
+/// The FFE1 characteristics: (write handle, write-without-response, notify handle), picked by
+/// `gatt::pick_ffe1` like on every transport. The module has either one FFE1 that does both
+/// (props 0x14, 0x1c) or one to write and one to notify (0x0c and 0x12).
+pub fn pick_ffe1(chars: &[CharDecl]) -> Result<(u16, bool, u16), PickError> {
+    let ffe1: Vec<&CharDecl> = chars.iter().filter(|c| c.uuid16 == Some(UUID_FFE1)).collect();
+    let props: Vec<gatt::Char> = ffe1.iter().map(|c| gatt::Char { props: c.props }).collect();
+    let (write, notify, kind) = gatt::pick_ffe1(&props)?;
+    Ok((ffe1[write].value, kind == WriteKind::WithoutResponse, ffe1[notify].value))
 }
 
 /// Write Command (0x52) or Write Request (0x12) to the write handle.
@@ -138,16 +136,13 @@ pub fn discover(mut ask: impl FnMut(&[u8]) -> io::Result<Vec<u8>>) -> io::Result
     let chars = walk(&mut ask, "characteristics", (first, last), by_type_req, |r| {
         parse_by_type(r).into_iter().map(|c| (c.decl, c)).collect()
     })?;
-    let Some((write, write_cmd, notify)) = pick_ffe1(&chars) else {
-        let ffe1 = || chars.iter().filter(|c| c.uuid16 == Some(UUID_FFE1));
-        return Err(missing(if ffe1().next().is_none() {
-            "service FFE0 has no characteristic FFE1"
-        } else if ffe1().all(|c| c.props & (PROP_WRITE_CMD | PROP_WRITE) == 0) {
-            "FFE1 has no write property"
-        } else {
-            "FFE1 has no notify property"
-        }));
-    };
+    let (write, write_cmd, notify) = pick_ffe1(&chars).map_err(|e| {
+        missing(match e {
+            PickError::NoFfe1 => "service FFE0 has no characteristic FFE1",
+            PickError::NoWrite => "FFE1 has no write property",
+            PickError::NoNotify => "FFE1 has no notify property",
+        })
+    })?;
     // The CCCD sits after the notify value, before the next declaration (or the service's end).
     let end = chars.iter().map(|c| c.decl).filter(|&d| d > notify).min().map_or(last, |d| d - 1);
     let cccd = if notify < end {
@@ -592,30 +587,33 @@ mod tests {
     fn pick_ffe1_one_characteristic_does_both() {
         let chars =
             [decl(9, 0x14, 10, 0xFFE1), decl(12, 0x18, 13, 0xFFE2), decl(15, 0x08, 16, 0xFFE3)];
-        assert_eq!(pick_ffe1(&chars), Some((10, true, 10)));
+        assert_eq!(pick_ffe1(&chars), Ok((10, true, 10)));
     }
 
     #[test]
     fn pick_ffe1_two_characteristics() {
         let chars = [decl(9, 0x04, 10, 0xFFE1), decl(11, 0x10, 12, 0xFFE1)];
-        assert_eq!(pick_ffe1(&chars), Some((10, true, 12)));
+        assert_eq!(pick_ffe1(&chars), Ok((10, true, 12)));
+        // The new module: FFE1 at 0x03 (0x0c) to write, FFE1 at 0x05 (0x12) to notify.
+        let chars = [decl(2, 0x0C, 3, 0xFFE1), decl(4, 0x12, 5, 0xFFE1)];
+        assert_eq!(pick_ffe1(&chars), Ok((3, true, 5)));
     }
 
     #[test]
     fn pick_ffe1_write_request_when_there_is_no_write_command() {
-        assert_eq!(pick_ffe1(&[decl(9, 0x1A, 10, 0xFFE1)]), Some((10, false, 10)));
+        assert_eq!(pick_ffe1(&[decl(9, 0x1A, 10, 0xFFE1)]), Ok((10, false, 10)));
     }
 
     #[test]
     fn pick_ffe1_needs_both_directions_on_ffe1() {
-        assert_eq!(pick_ffe1(&[]), None);
+        assert_eq!(pick_ffe1(&[]), Err(PickError::NoFfe1));
         // No notify.
-        assert_eq!(pick_ffe1(&[decl(9, 0x04, 10, 0xFFE1)]), None);
+        assert_eq!(pick_ffe1(&[decl(9, 0x04, 10, 0xFFE1)]), Err(PickError::NoNotify));
         // No write.
-        assert_eq!(pick_ffe1(&[decl(9, 0x10, 10, 0xFFE1)]), None);
+        assert_eq!(pick_ffe1(&[decl(9, 0x10, 10, 0xFFE1)]), Err(PickError::NoWrite));
         // Properties fit, uuid does not (FFE2 / 128-bit).
         let other = CharDecl { decl: 9, props: 0x14, value: 10, uuid16: None };
-        assert_eq!(pick_ffe1(&[decl(9, 0x14, 10, 0xFFE2), other]), None);
+        assert_eq!(pick_ffe1(&[decl(9, 0x14, 10, 0xFFE2), other]), Err(PickError::NoFfe1));
     }
 
     #[test]
@@ -679,6 +677,20 @@ mod tests {
         // The right opcode with nothing in it neither.
         let e = discover(server(&[("10 01 00 FF FF 00 28", "11 06")])).unwrap_err();
         assert!(e.to_string().contains("malformed") && !lasting(&e), "{e}");
+    }
+
+    #[test]
+    fn discover_the_module_with_two_ffe1() {
+        // FFE0 is 0x01..=0x06: FFE1 at 0x03 (0x0C) to write, FFE1 at 0x05 (0x12) to notify, its
+        // CCCD at 0x06.
+        let h = discover(server(&[
+            ("10 01 00 FF FF 00 28", "11 06  01 00 06 00 E0 FF"),
+            ("10 07 00 FF FF 00 28", "01 10 07 00 0A"),
+            ("08 01 00 06 00 03 28", "09 07  02 00 0C 03 00 E1 FF  04 00 12 05 00 E1 FF"),
+            ("08 05 00 06 00 03 28", "01 08 05 00 0A"),
+            ("04 06 00 06 00", "05 01  06 00 02 29"),
+        ]));
+        assert_eq!(h.unwrap(), Handles { write: 3, write_cmd: true, notify: 5, cccd: 6 });
     }
 
     #[test]

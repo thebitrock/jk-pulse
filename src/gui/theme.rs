@@ -339,20 +339,24 @@ pub fn columns(ui: &mut egui::Ui, ratio: f32, mut add: impl FnMut(&mut egui::Ui,
     ui.allocate_rect(Rect::from_min_max(r.min, pos2(r.max.x, bottom)), Sense::hover());
 }
 
-/// A reading: its name small and muted, `after` beside it (a field's «i»), the value below,
-/// bold.
+/// A reading: its name small and muted, cut with "…" to keep `reserve` px free right of it, the
+/// value below, bold; `after` gets the name's response (a field's «i» there, `help::beside`).
 pub fn big_value(
     ui: &mut egui::Ui,
     p: Pal,
     label: &str,
     value: impl Into<String>,
-    after: impl FnOnce(&mut egui::Ui),
+    reserve: f32,
+    after: impl FnOnce(&mut egui::Ui, &egui::Response),
 ) {
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(13.0).color(p.muted));
-            after(ui);
+        let room = (ui.available_width() - reserve).max(0.0);
+        let name = egui::Label::new(RichText::new(label).size(13.0).color(p.muted)).truncate();
+        let r = ui.scope(|ui| {
+            ui.set_max_width(room);
+            ui.add(name)
         });
+        after(ui, &r.inner);
         ui.label(RichText::new(value).size(19.0).family(bold()).color(p.text));
     });
 }

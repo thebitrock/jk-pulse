@@ -95,11 +95,12 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
             let tile = tile.corner_radius(theme::R_CARD);
             tile.inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
                 ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    note(ui, p, label, 13.0);
-                    help::button(ui, p, l, key);
+                // Not justified as the columns are: the name's rect is its text's, the «i» by it.
+                ui.vertical(|ui| {
+                    let r = ui.label(RichText::new(label).size(13.0).color(p.muted));
+                    help::beside(ui, p, l, key, &r);
+                    ui.label(RichText::new(v).size(18.0).family(bold()).color(p.text));
                 });
-                ui.label(RichText::new(v).size(18.0).family(bold()).color(p.text));
             });
         }
     });

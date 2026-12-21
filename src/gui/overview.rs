@@ -81,8 +81,10 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     ui.add_space(14.0);
     ui.columns(3, |c| {
         let v = format!("{:.2} {}", o.volts, l.unit("V"));
-        let i = |key| move |ui: &mut egui::Ui| help::button(ui, p, l, key);
-        big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v, i("pack_voltage"));
+        let i = |key| move |ui: &mut egui::Ui, r: &egui::Response| help::beside(ui, p, l, key, r);
+        // Room for the «i» right of each name: a long one ("Current, limit 100 A") is cut.
+        let room = help::SIZE + c[0].spacing().item_spacing.x;
+        big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v, room, i("pack_voltage"));
         let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));
         // While current flows, the protection it runs against: "Струм, межа 80 А".
         let current = match o.limit_a {
@@ -90,9 +92,9 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
                 l.unit("A")),
             None => l.t("Current", "Струм").into(),
         };
-        big_value(&mut c[1], p, &current, a, i("pack_current"));
+        big_value(&mut c[1], p, &current, a, room, i("pack_current"));
         let w = format!("{:.0} {}", o.watts, l.unit("W"));
-        big_value(&mut c[2], p, l.t("Power", "Потужність"), w, i("pack_power"));
+        big_value(&mut c[2], p, l.t("Power", "Потужність"), w, room, i("pack_power"));
     });
 }
 

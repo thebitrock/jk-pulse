@@ -125,6 +125,37 @@ static TABLE: &[(&str, Help)] = &[
          Позиції за межами кількості комірок показують 0. Захисти дивляться на окремі комірки: \
          будь-яка комірка вище OVP зупиняє заряд, будь-яка нижче UVP зупиняє розряд, тож одна \
          комірка, що відбилася від решти, вирішує за всю батарею.")),
+    ("cell_mask", h(V, "register-map 3 (0x1240)",
+        "Which cell slots hold a cell, as cell numbers counted from 1: bit n set means cell n + 1 \
+         is present. The Cells page shows only the cells listed here. Read only.",
+        "Які позиції комірок зайняті, номерами комірок від 1: встановлений біт n означає, що \
+         комірка n + 1 є. Сторінка «Комірки» показує лише перелічені тут комірки. Лише для \
+         читання.")),
+    ("cell_average", h(V, "register-map 3 (0x1244)",
+        "The average of the cell voltages, as the BMS computes it, in V. The Cells page draws \
+         each cell's bar as its difference from this average.",
+        "Середня напруга комірок, як її рахує BMS, у В. Сторінка «Комірки» малює смужку кожної \
+         комірки як її відхилення від цього середнього.")),
+    ("cell_delta", h(V, "register-map 2.1, 3 (0x1246); device-behaviour 6; article homeCells",
+        "The difference between the highest and the lowest cell, in V. The balancer starts when \
+         it exceeds the balance trigger delta while the cells are above the balance start \
+         voltage. A difference that grows near full charge is the first sign that the cells drift \
+         apart.",
+        "Різниця між найвищою і найнижчою коміркою, у В. Балансир вмикається, коли вона перевищує \
+         різницю для запуску, поки комірки вище за напругу початку балансування. Різниця, що \
+         росте біля повного заряду, — перша ознака, що комірки розходяться.")),
+    ("cell_max_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
+        "Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
+         run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.",
+        "Яка комірка зараз найвища, з відліком від 0, як її передає BMS (0 — це комірка 1); \
+         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
+         помаранчевим.")),
+    ("cell_min_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
+        "Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
+         run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.",
+        "Яка комірка зараз найнижча, з відліком від 0, як її передає BMS (0 — це комірка 1); \
+         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
+         синім.")),
     ("lead_resistance_", h(V, "register-map 3 (0x124A); device-behaviour 6",
         "The resistance of one cell's balance lead (the thin sense wire from the BMS to the \
          cell), as the BMS measures it, in mΩ. A high value points to a poor crimp or a loose \
@@ -134,8 +165,39 @@ static TABLE: &[(&str, Help)] = &[
          комірки), як його вимірює BMS, у мОм. Високе значення вказує на поганий обтиск або \
          ослаблений роз'єм. Дріт понад межу BMS вмикає свій біт у тривогах дротів і біт \
          тривоги 0; саму межу не опубліковано.")),
+    ("lead_resistance_alarms", h(V, "register-map 3 (0x128C); device-behaviour 6",
+        "Which balance leads the BMS reports as over its resistance limit, by cell number counted \
+         from 1: bit n is the lead of cell n + 1. A set bit also sets alarm bit 0, \"Balance-wire \
+         resistance abnormal\". The Cells page highlights those resistances; check the crimp and \
+         the connector of a flagged lead.",
+        "Які балансувальні дроти, за словами BMS, мають завеликий опір, за номером комірки від 1: \
+         біт n — дріт комірки n + 1. Встановлений біт вмикає й біт тривоги 0, «Опір \
+         балансувального дроту поза нормою». Сторінка «Комірки» виділяє такі опори; перевірте \
+         обтиск і роз'єм позначеного дроту.")),
+    ("balance_state", h(G,
+        "app inventory 1.5; register-map 3 (0x12A6); capabilities equStatus; Task 11 ruling",
+        "What the balancer is doing: 0 off; 1 and 2 at work, named as the JK app's own screen \
+         shows them (1: on the highest cell, discharging it; 2: on the lowest cell, charging it); \
+         3 on. The register map words 1 and 2 the other way round, so which is which is not \
+         confirmed on a device. The current it moves is the balance current.",
+        "Що робить балансир: 0 — вимкнено; 1 і 2 — працює, назви як на власному екрані застосунку \
+         JK (1 — на найвищій комірці, розряджає її; 2 — на найнижчій, заряджає її); 3 — \
+         увімкнено. Карта регістрів описує 1 і 2 навпаки, тож що є що, на пристрої не \
+         підтверджено. Струм, який він переносить, — «Струм балансування».")),
+    ("balance_current", h(V, "register-map 3 (0x12A4); device-behaviour 6",
+        "The current the balancer is moving between cells now, in A; 0 while it rests. It stays \
+         within the max balance current.",
+        "Струм, який балансир зараз переносить між комірками, в А; 0, поки він відпочиває. Він не \
+         виходить за «Найбільший струм балансування».")),
 
     // Status
+    ("pack_voltage", h(V, "register-map 3 (0x1290); charging-and-soc 2.1",
+        "The battery's voltage, in V: the sum of the cell voltages (within 1 mV on a test \
+         device). The charge stages compare it with RCV × cells and with the SOC 100 % voltage × \
+         cells. A voltage calibration rescales it.",
+        "Напруга батареї, у В: сума напруг комірок (на тестовому пристрої — з точністю до 1 мВ). \
+         Стадії заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
+         комірок. Калібрування напруги змінює її масштаб.")),
     ("pack_current", h(V, "register-map 3 (0x1298); charging-and-soc 1.4",
         "The current into or out of the battery, in A: plus while charging, minus while \
          discharging. The BMS counts charge with it (the state of charge between 1 and 99 % is \
@@ -143,6 +205,71 @@ static TABLE: &[(&str, Help)] = &[
         "Струм у батарею або з неї, в А: плюс під час заряду, мінус під час розряду. З нього BMS \
          рахує заряд (рівень заряду між 1 і 99 % — це саме цей підрахунок), тож хибне \
          калібрування струму видно і тут, і в рівні заряду.")),
+    ("pack_power", h(V, "register-map 3 (0x1294)",
+        "The power into or out of the battery, in W, without a sign: the current's sign says \
+         which way it flows.",
+        "Потужність у батарею або з неї, у Вт, без знака: напрям показує знак струму.")),
+    ("soc", h(V, "register-map 3 (0x12A6); charging-and-soc 1.4, 2.1; device-behaviour 2.1",
+        "The state of charge, in %: the remaining capacity against the full-charge capacity, \
+         rounded to a whole percent. Between 1 and 99 % the BMS counts it from the current; 100 % \
+         and 0 % are set by the cell voltages (the SOC 100 % and SOC 0 % voltages). It can wait \
+         at 99 % until the next full charge.",
+        "Рівень заряду, у %: залишок ємності відносно ємності повного заряду, округлений до \
+         цілого відсотка. Між 1 і 99 % BMS рахує його зі струму; 100 % і 0 % ставлять напруги \
+         комірок (напруги SOC 100 % і SOC 0 %). Він може чекати на 99 % до наступного повного \
+         заряду.")),
+    ("remaining_capacity", h(V, "register-map 3 (0x12A8); device-behaviour 2",
+        "The charge the BMS counts as left in the battery, in Ah. It is counted from the current, \
+         set to full by the SOC 100 % rule, and estimated afresh from the cell voltages when the \
+         nominal capacity is written or a preset is loaded.",
+        "Заряд, який BMS вважає залишком у батареї, в А·год. Він рахується зі струму, стає повним \
+         за правилом SOC 100 % і оцінюється заново з напруги комірок, коли записують номінальну \
+         ємність або завантажують набір.")),
+    ("full_charge_capacity", h(V, "register-map 3 (0x12AC); device-behaviour 2.2",
+        "The capacity the BMS counts as full, in Ah: the state of charge is the remaining \
+         capacity against it. After a write of the nominal capacity it equals that value (seen on \
+         a device).",
+        "Ємність, яку BMS вважає повною, в А·год: рівень заряду — це залишок відносно неї. Після \
+         запису номінальної ємності вона дорівнює їй (перевірено на пристрої).")),
+    ("cycle_count", h(V, "register-map 3 (0x12B0); device-behaviour 2.1; article stCycles",
+        "How many charge cycles the BMS has counted. A test battery of 100 Ah showed 2 cycles \
+         with 233 Ah charged in its life.",
+        "Скільки циклів заряду нарахувала BMS. Тестова батарея на 100 А·год показувала 2 цикли \
+         при 233 А·год, заряджених за все життя.")),
+    ("total_cycle_capacity", h(V, "register-map 3 (0x12B4); device-behaviour 2.1",
+        "All the charge the battery has taken in its life, in Ah, as the BMS has counted it.",
+        "Увесь заряд, який батарея прийняла за своє життя, в А·год, як його нарахувала BMS.")),
+    ("soh", h(V, "register-map 3 (0x12B8), 5 (0x1632)",
+        "The state of health, in %, as the BMS reports it. How the BMS works it out is not \
+         published; the test batteries read 100 %. Firmware V19.36 and later can set it with the \
+         SOH calibration command; V19.30 cannot.",
+        "Стан батареї (SOH), у %, як його повідомляє BMS. Як BMS його рахує, не опубліковано; \
+         тестові батареї показували 100 %. Прошивки з V19.36 можуть задавати його командою \
+         калібрування SOH; V19.30 — ні.")),
+    ("precharge_on", h(V, "register-map 3 (0x12B8)",
+        "On while the discharge pre-charge runs: the time set as \"Discharge pre-charge time\" \
+         before the discharge MOS turns fully on.",
+        "«Увімкнено», поки триває передзаряд перед розрядом: час, заданий як «Час передзаряду \
+         перед розрядом», перш ніж MOS розряду ввімкнеться повністю.")),
+    ("charge_mos_on", h(V, "register-map 3 (0x12C0); device-behaviour 1",
+        "Whether the charge MOS is on now. It is on only while the charge MOS enable switch is On \
+         and no protection holds it off, so Off with the switch On means a protection or a fault \
+         is active.",
+        "Чи ввімкнено зараз MOS заряду. Він увімкнений, лише поки «Дозвіл MOS заряду» увімкнено і \
+         жоден захист його не тримає, тож «Вимкнено» при ввімкненому дозволі означає, що діє \
+         захист або несправність.")),
+    ("discharge_mos_on", h(V, "register-map 3 (0x12C0); device-behaviour 1",
+        "Whether the discharge MOS is on now: Off means the load gets no power from this battery. \
+         It is on only while the discharge MOS enable switch is On and no protection holds it \
+         off.",
+        "Чи ввімкнено зараз MOS розряду: «Вимкнено» означає, що навантаження не отримує живлення \
+         від цієї батареї. Він увімкнений, лише поки «Дозвіл MOS розряду» увімкнено і жоден \
+         захист його не тримає.")),
+    ("mos_temperature", h(V, "register-map 3 (0x128A); article stMos",
+        "The temperature of the board's power MOSFETs, in °C. Above the MOS over-temperature both \
+         charging and discharging stop. The JK app calls it \"CMOS Temp.\".",
+        "Температура силових MOSFET плати, у °C. Вище за «Перегрів MOS» зупиняються і заряд, і \
+         розряд. Застосунок JK називає її «CMOS Temp.».")),
     ("temperature_", h(V, "register-map 3 (0x129C, 0x12F8); app inventory 1.5",
         "One of up to five battery temperature sensors (T1–T5), in °C. NA means the sensor is \
          not fitted or not reported. The battery temperature protections (too hot or too cold to \
@@ -150,90 +277,255 @@ static TABLE: &[(&str, Help)] = &[
         "Один із п'яти датчиків температури батареї (T1–T5), у °C. NA — датчик не встановлено \
          або він не передає даних. На ці показання спираються температурні захисти батареї \
          (занадто гаряче чи холодно для заряду або розряду) і підігрів; датчик MOS окремий.")),
-
-    // Basic
-    ("cell_count", h(E, "register-map 2.4; capabilities (firmware limits); article cellCount",
-        "How many cells are connected in series. The BMS uses it for the charge voltage it asks \
-         the inverter for (RCV × cells) and compares it with the cells it measures: a wrong \
-         number raises the cell-count alarm. The firmware accepts 2 up to the board's maximum \
-         (16 on a 16S board), although the JK app offers up to 32. The LiFePO4 preset sets 16.",
-        "Скільки комірок з'єднано послідовно. За цим числом BMS рахує напругу заряду, яку \
-         просить в інвертора (RCV × кількість комірок), і порівнює його з комірками, які \
-         вимірює: хибне число вмикає тривогу кількості комірок. Прошивка приймає від 2 до \
-         максимуму плати (16 на платі 16S), хоча застосунок JK пропонує до 32. Набір LiFePO4 \
-         ставить 16.")),
-
-    // Voltage
-    ("cell_ovp", h(V, "register-map 2.1; device-behaviour 1, 4; article cellOvp",
-        "Cell over-voltage protection. When any cell rises above it, the BMS turns the charge MOS \
-         off and charging stops; charging comes back when every cell has fallen below Cell OVP \
-         recovery. It is the top of the voltage chain and must stay above RCV. The LiFePO4 \
-         preset sets 3.650 V. Do not set it above the highest charge voltage in your cells' \
-         datasheet.",
-        "Захист комірки від перенапруги. Коли будь-яка комірка піднімається вище, BMS вимикає \
-         MOS заряду і заряд зупиняється; заряд повертається, коли кожна комірка опуститься \
-         нижче за відновлення після перенапруги. Це верх ланцюжка напруг: значення має \
-         лишатися вище за RCV. Набір LiFePO4 ставить 3.650 В. Не ставте вище за найбільшу \
-         напругу заряду з паспорта ваших комірок.")),
-
-    // Alarm and Emergency
-    ("emergency_duration", h(V, "register-map 4 (0x1506); device-behaviour 3; article emergTime",
-        "How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS \
-         stays on even while a protection holds it off. Writing this value starts the emergency \
-         start at once with the new duration, even when only the number changes (seen on a \
-         device). Stop it on the Service page with «Emergency start off».",
-        "Скільки триває аварійний пуск, від 1 до 30 хвилин: стільки часу MOS розряду лишається \
-         увімкненим, навіть коли його тримає вимкненим захист. Запис цього значення одразу \
-         запускає аварійний пуск з новою тривалістю, навіть якщо змінилося лише число \
-         (перевірено на пристрої). Зупинити його — на сторінці «Сервіс», кнопкою «Вимкнути \
-         аварійний пуск».")),
-
-    // Data and Communication
-    ("uart1_protocol", h(V, "serial-ports-and-can 1, 2; register-map 4 (0x14B2); article uart1",
-        "The protocol of the first serial port, chosen from the list this BMS allows for it (a \
-         bitmap in its device info). The number sets the baud rate and the frame format: 1 is \
-         JK's own RS485 Modbus at 115200 baud, the one monitoring devices use. Which connector \
-         on the board is this port differs between board revisions. A device on the port stops \
-         hearing the BMS once the protocol changes; it can be switched back from the display or \
-         over Bluetooth.",
-        "Протокол першого послідовного порту, з переліку, який ця BMS для нього дозволяє \
-         (бітова маска в даних про пристрій). Номер задає швидкість і формат кадрів: 1 — \
-         власний RS485 Modbus від JK на 115200 бод, яким користуються пристрої моніторингу. \
-         Який роз'єм на платі відповідає цьому порту, залежить від ревізії плати. Пристрій на \
-         порту перестає чути BMS, щойно протокол зміниться; повернути його можна з дисплея або \
-         через Bluetooth.")),
-    ("wire_resistance_", h(E, "register-map 2.5; article wireRes",
-        "The resistance of the busbar or cable between this cell and the next, in mΩ. Under \
-         current the BMS subtracts current × this resistance from the cell's reading. 0 means \
-         no correction and is the factory value; enter only a value you measured, as a guess \
-         distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the \
-         cells there are: a write past the cell count once coincided with both MOS switching \
-         off for a second.",
-        "Опір шини або кабелю між цією коміркою і наступною, у мОм. Під струмом BMS віднімає \
-         від показу комірки струм × цей опір. 0 — без поправки, заводське значення; вписуйте \
-         лише виміряне, бо вгадане спотворить напруги комірок під навантаженням. Межа \
-         0–2000 мОм. Записуйте лише слоти наявних комірок: запис за межами кількості комірок \
-         одного разу збігся з вимкненням обох MOS на секунду.")),
-
-    // Factory
-    ("kers", h(G, "app inventory 2.2 (0x3C); bluetooth-jk02 6.7",
-        "A factory switch the JK app labels «KERS» (bit 0 of settings byte 0x1121). Its meaning \
-         is not confirmed: no source describes it. V19.30 does not list its code, so a write may \
-         be answered «not supported».",
-        "Заводський перемикач, який застосунок JK називає «KERS» (біт 0 байта налаштувань \
-         0x1121). Що він робить, не підтверджено: жодне джерело цього не описує. V19.30 не має \
-         його коду в списку, тож на запис може відповісти «не підтримується».")),
-
-    // Commands
-    ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
-        "Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restarted \
-         within about a second, kept its settings and state of charge, and counted one more \
-         power-on. Over Bluetooth the code is not in V19.30's command list and has not been \
-         tried.",
-        "Перезапускає контролер BMS. Через Modbus це бачили: BMS відповіла, перезапустилася \
-         приблизно за секунду, зберегла налаштування й рівень заряду і додала одне ввімкнення \
-         до лічильника. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
-         випробовували.")),
+    ("temperature_sensors", h(V, "register-map 3 (0x12D0); capabilities tempSensorAbsent",
+        "Which temperature sensors the BMS reports as present: bit 0 the MOS sensor, bits 1–5 the \
+         battery sensors T1–T5. Bits 6 and 7 have no published meaning.",
+        "Які датчики температури BMS вважає наявними: біт 0 — датчик MOS, біти 1–5 — датчики \
+         батареї T1–T5. Біти 6 і 7 не мають опублікованого значення.")),
+    ("heating_on", h(V, "register-map 2.6 (the heating test), 3 (0x12D0)",
+        "On while the heater is working. On a device it came on only while a charger supplied \
+         current, with heating enabled and the cells below the start temperature.",
+        "«Увімкнено», поки працює підігрів. На пристрої він вмикався лише тоді, коли зарядний \
+         пристрій давав струм, підігрів був дозволений, а комірки були холодніші за температуру \
+         ввімкнення.")),
+    ("heater_current", h(V, "register-map 2.6, 3 (0x12E6); device-behaviour 7",
+        "The heater's current, in A; 0 while it is off. On the test device it stayed at 0, \
+         probably because no heater is fitted there.",
+        "Струм нагрівача, в А; 0, поки він вимкнений. На тестовому пристрої він лишався 0, \
+         імовірно, бо нагрівача там немає.")),
+    ("alarms", h(E, "register-map 3 (0x12A0 bits); capabilities sysAlarm; app inventory 1.5",
+        "The BMS's alarm word: every set bit by name, protections and faults, and states that are \
+         not faults, such as bit 4 \"Fully charged\". The names are the vendor's; the bit \
+         positions have not been checked on a device with an alarm active. The Status page lists \
+         them on top, with the time left until each protection releases.",
+        "Слово тривог BMS: кожен встановлений біт за назвою — захисти, несправності і стани, що \
+         не є несправністю, як-от біт 4 «Повністю заряджено». Назви — виробника; положення бітів \
+         на пристрої з активною тривогою не перевіряли. Сторінка «Стан» показує їх угорі разом із \
+         часом до зняття кожного захисту.")),
+    ("user_alarms_1", h(G, "register-map 3 (0x12BA)",
+        "A second alarm word, shown as a number. Its bits are not published and the vendor's own \
+         app does not decode them, so their meaning is not confirmed. 0 means no bit is set.",
+        "Друге слово тривог, показане числом. Його біти не опубліковано, і власний застосунок \
+         виробника їх не розбирає, тож їхній зміст не підтверджено. 0 — жоден біт не \
+         встановлено.")),
+    ("user_alarms_2", h(E, "register-map 3 (0x12C2 bits); capabilities userAlarm2",
+        "A third alarm word, by name: temperature too high, too low or too uneven, cell voltage \
+         too high or too low, over-current, and sensor, charger and heater failures. The names \
+         are from the vendor's app model; none has been seen set on a device.",
+        "Третє слово тривог, за назвами: зависока, занизька чи надто нерівна температура, \
+         зависока чи занизька напруга комірки, перевищення струму, несправності датчика, \
+         зарядного пристрою і нагрівача. Назви взято з моделі даних застосунку виробника; \
+         встановленими на пристрої їх не бачили.")),
+    ("discharge_ocp_release", h(E,
+        "register-map 3 (0x12C4); device-behaviour 1; app inventory 1.5",
+        "While the discharge over-current protection holds the load off, the seconds until it \
+         releases by itself; 0 otherwise. The wait is the discharge over-current recovery time.",
+        "Поки захист від струму розряду тримає навантаження вимкненим — секунди до того, як він \
+         зніметься сам; інакше 0. Очікування задає «Час відновлення після струму розряду».")),
+    ("discharge_scp_release", h(E,
+        "register-map 3 (0x12C6); device-behaviour 1; app inventory 1.5",
+        "While the discharge short-circuit protection holds the MOS off, the seconds until the \
+         board tries again; 0 otherwise. The wait is the short-circuit recovery time.",
+        "Поки захист від короткого замикання розряду тримає MOS вимкненими — секунди до нової \
+         спроби плати; інакше 0. Очікування задає «Час відновлення після КЗ».")),
+    ("charge_ocp_release", h(E, "register-map 3 (0x12C8); device-behaviour 1; app inventory 1.5",
+        "While the charge over-current protection holds charging off, the seconds until it \
+         releases by itself; 0 otherwise. The wait is the charge over-current recovery time.",
+        "Поки захист від струму заряду тримає заряд вимкненим — секунди до того, як він зніметься \
+         сам; інакше 0. Очікування задає «Час відновлення після струму заряду».")),
+    ("charge_scp_release", h(E, "register-map 3 (0x12CA); device-behaviour 1; app inventory 1.5",
+        "While the charge short-circuit protection holds the MOS off, the seconds until the board \
+         tries again; 0 otherwise. The wait is the short-circuit recovery time.",
+        "Поки захист від короткого замикання заряду тримає MOS вимкненими — секунди до нової \
+         спроби плати; інакше 0. Очікування задає «Час відновлення після КЗ».")),
+    ("uvp_release", h(G, "register-map 3 (0x12CC); capabilities timeUVPR; device-behaviour 1",
+        "The vendor names it the time until the cell under-voltage protection releases, in \
+         seconds; 0 when it is not active. The protection itself ends by voltage (every cell \
+         above Cell UVP recovery), so what this countdown adds is not confirmed.",
+        "Виробник називає це часом до зняття захисту від недонапруги комірки, у секундах; 0, коли \
+         захист не діє. Сам захист знімається за напругою (кожна комірка вище за відновлення \
+         після недонапруги), тож що додає цей відлік, не підтверджено.")),
+    ("ovp_release", h(G, "register-map 3 (0x12CE); capabilities timeOVPR; device-behaviour 1",
+        "The vendor names it the time until the cell over-voltage protection releases, in \
+         seconds; 0 when it is not active. The protection itself ends by voltage (every cell \
+         below Cell OVP recovery), so what this countdown adds is not confirmed. The JK app also \
+         shows it beside the \"Fully charged\" state.",
+        "Виробник називає це часом до зняття захисту від перенапруги комірки, у секундах; 0, коли \
+         захист не діє. Сам захист знімається за напругою (кожна комірка нижче за відновлення \
+         після перенапруги), тож що додає цей відлік, не підтверджено. Застосунок JK показує його \
+         також біля стану «Повністю заряджено».")),
+    ("emergency_time_left", h(V, "register-map 3 (0x12D4), 5 (0x1610); device-behaviour 8",
+        "The seconds left of an emergency start; 0 when none runs. On a device it started at the \
+         emergency duration and went to 0 when a second emergency command cancelled it. The \
+         Service page's emergency buttons go by it.",
+        "Скільки секунд лишилося аварійному пуску; 0, коли він не діє. На пристрої відлік \
+         починався з тривалості аварійного пуску і падав до 0, коли друга команда його \
+         скасовувала. Кнопки аварійного пуску на сторінці «Сервіс» орієнтуються на це значення.")),
+    ("charge_stage", h(V, "register-map 3 (0x1312); charging-and-soc 2.1, 2.3",
+        "The charge stage: 0 Bulk, 1 Absorption, 2 Float; all three were seen on a device. The \
+         stages move only with float mode on; with it off the value stays 0 (from the firmware).",
+        "Стадія заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
+         (підтримка); усі три бачили на пристрої. Стадії змінюються лише з увімкненим режимом \
+         підтримки; коли він вимкнений, значення лишається 0 (з прошивки).")),
+    ("charge_stage_time", h(V, "register-map 3 (0x1310); charging-and-soc 2.1",
+        "The seconds spent in the current charge stage: 0 in Bulk, and the count starts again at \
+         each change of stage. In Absorption it runs up to the RCV time.",
+        "Скільки секунд триває поточна стадія заряду: у Bulk — 0, і відлік починається заново з \
+         кожною зміною стадії. В Absorption він доходить до «Часу на напрузі RCV».")),
+    ("run_time", h(V, "register-map 3 (0x12BC)",
+        "The seconds since the BMS last powered up. The total since it was made is the Device \
+         page's \"Total run time\".",
+        "Секунди від останнього ввімкнення BMS. Загальний час від виготовлення — «Загальний час \
+         роботи» на сторінці «Пристрій».")),
+    ("sleep_time_left", h(V, "register-map 2.6, 3 (0x1308); device-behaviour 9",
+        "The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per \
+         second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A \
+         write of the delay restarts it.",
+        "Відлік розумного сну, у секундах. Коли розумний сон увімкнено, він зменшується на 1 \
+         щосекунди; коли вимкнено — стоїть на «Затримці розумного сну» × 3600 (86400 для 24 год). \
+         Запис затримки перезапускає його.")),
+    ("rtc", h(V,
+        "register-map 3 (0x1300); app inventory 2.2 (0x6C); bench 2026-12-21 (UTC+8 base)",
+        "The BMS's clock, in seconds since 2020-01-01 00:00 China time (UTC+8): a V19.30 unit \
+         read so on the bench, and the JK app sets it that way when it connects. The Device page \
+         shows it in UTC and can set it to this PC's time. It stamps the event log.",
+        "Годинник BMS, у секундах від 2020-01-01 00:00 за часом Китаю (UTC+8): так його показав \
+         пристрій V19.30 на стенді, і так його ставить застосунок JK, коли підключається. \
+         Сторінка «Пристрій» показує його в UTC і може виставити за часом цього ПК. Він ставить \
+         час на записах журналу подій.")),
+    ("system_ticks", h(V, "register-map 3 (0x12F0)",
+        "A tick counter of the BMS's controller, in seconds (it counts tenths of a second). A \
+         service value.",
+        "Лічильник тактів контролера BMS, у секундах (рахує десяті частки секунди). Службове \
+         значення.")),
+    ("detailed_log_count", h(E, "app inventory 1.5; register-map 3 (0x1304)",
+        "How many records the BMS's detailed event log holds, as the JK app reads it (the app \
+         takes it as the log's size). The register map lists it as not documented.",
+        "Скільки записів у детальному журналі подій BMS, як його читає застосунок JK (застосунок \
+         бере це число за розмір журналу). Карта регістрів вважає його неописаним.")),
+    ("pack_voltage_2", h(V, "register-map 3 (0x12E4)",
+        "The pack voltage again at a lower resolution, in steps of 0.01 V. It should agree with \
+         the pack voltage.",
+        "Та сама напруга батареї з меншою роздільністю, кроком 0.01 В. Вона має збігатися з \
+         напругою батареї.")),
+    ("voltage_calibration_factor", h(V, "register-map 3 (0x12DC), 5 (0x1600); device-behaviour 11",
+        "The factor the BMS scales its pack voltage reading by. The voltage calibration command \
+         computes a new one (new = old × true ÷ measured) and refuses any result outside \
+         2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to \
+         +1.8 % from 2.995.",
+        "Коефіцієнт, на який BMS масштабує вимірювану напругу батареї. Команда калібрування \
+         напруги рахує новий (новий = старий × справжня ÷ виміряна) і відхиляє будь-який \
+         результат поза 2.95–3.05 (перевірено на пристрої), тож можлива лише мала поправка: \
+         приблизно від −1.5 % до +1.8 % від 2.995.")),
+    ("discharge_current_correction", h(E,
+        "register-map 3 (0x12D6); capabilities dischrgCurCorrect",
+        "A correction factor of the discharge current reading, by the vendor's name; the test \
+         device read 1. How it is applied is not published.",
+        "Коефіцієнт поправки показу струму розряду, за назвою виробника; тестовий пристрій \
+         показував 1. Як він застосовується, не опубліковано.")),
+    ("charge_sensor_voltage", h(V, "register-map 3 (0x12D8); capabilities volChargCur",
+        "The zero offset of the charge current sensor, in mV (the vendor's \"Volt. Charg. \
+         Curr.\"). A service value.",
+        "Зміщення нуля датчика струму заряду, у мВ («Volt. Charg. Curr.» у виробника). Службове \
+         значення.")),
+    ("discharge_sensor_voltage", h(V, "register-map 3 (0x12DA); capabilities volDischargCur",
+        "The zero offset of the discharge current sensor, in mV (the vendor's \"Volt. Discharg. \
+         Curr.\"). A service value.",
+        "Зміщення нуля датчика струму розряду, у мВ («Volt. Discharg. Curr.» у виробника). \
+         Службове значення.")),
+    ("charge_pwm", h(G, "app inventory 1.5 (0x12E0); capabilities chargPWMDutyCyle",
+        "The JK app's \"Charg. PWM\", given in % by the vendor's model: by its name a PWM duty of \
+         the charge path. Its meaning is not confirmed; the number is shown as read.",
+        "«Charg. PWM» застосунку JK, у моделі виробника — у %: за назвою коефіцієнт заповнення \
+         ШІМ кола заряду. Зміст не підтверджено; число показано як прочитано.")),
+    ("discharge_pwm", h(G, "app inventory 1.5 (0x12E2); capabilities dischargPWMDutyCyle",
+        "The JK app's \"Discharg. PWM\", given in % by the vendor's model: by its name a PWM duty \
+         of the discharge path. Its meaning is not confirmed; the number is shown as read.",
+        "«Discharg. PWM» застосунку JK, у моделі виробника — у %: за назвою коефіцієнт заповнення \
+         ШІМ кола розряду. Зміст не підтверджено; число показано як прочитано.")),
+    ("relay", h(G, "app inventory 1.5 (0x12E8); capabilities relay",
+        "A relay's state as the JK app's status tab shows it (\"Relay\", On or Off). Which relay \
+         it is is not published, so its meaning is not confirmed.",
+        "Стан реле, як його показує вкладка стану застосунку JK («Relay», увімкнено чи ні). Яке \
+         саме це реле, не опубліковано, тож зміст не підтверджено.")),
+    ("acc", h(G, "app inventory 1.5 (0x12E9); capabilities aCCStatus",
+        "The \"ACC Status\" of the JK app's status tab, On or Off: by its name an ACC input. Its \
+         meaning is not confirmed.",
+        "«ACC Status» із вкладки стану застосунку JK, увімкнено чи ні: за назвою — вхід ACC. \
+         Зміст не підтверджено.")),
+    ("special_charger_on", h(G, "app inventory 1.5 (0x12EA); capabilities specialChargerSta",
+        "Whether a special charger is plugged in, in the vendor's words (\"Plugged\", \"Not \
+         plugged\"). What counts as a special charger is not confirmed.",
+        "Чи під'єднано спеціальний зарядний пристрій, словами виробника («Plugged», «Not \
+         plugged»). Що вважається спеціальним зарядним, не підтверджено.")),
+    ("startup_flag", h(G, "app inventory 1.5 (0x12EB); capabilities startupFlag",
+        "The JK app's \"Startup Flag\", a number. Its meaning is not confirmed.",
+        "«Startup Flag» застосунку JK, число. Зміст не підтверджено.")),
+    ("c_minus_voltage", h(G, "app inventory 1.5 (0x12EC); capabilities volC",
+        "The JK app's \"Vol C-\", read as a signed byte: by its name a voltage at the C- \
+         terminal. Its unit and meaning are not confirmed, so the raw number is shown.",
+        "«Vol C-» застосунку JK, прочитане як байт зі знаком: за назвою — напруга на виводі C-. \
+         Його одиниця і зміст не підтверджені, тож показано сире число.")),
+    ("mcu_id", h(G, "app inventory 1.5 (0x12ED); capabilities mCUID",
+        "The JK app's \"MCUID\", a number: by its name an identifier of the BMS's \
+         microcontroller. Its meaning is not confirmed.",
+        "«MCUID» застосунку JK, число: за назвою — ідентифікатор мікроконтролера BMS. Зміст не \
+         підтверджено.")),
+    ("charger_plugged", h(E, "app inventory 1.5 (0x12EF); capabilities chargePlugged",
+        "Whether the BMS sees a charger plugged in (\"Plugged\" or \"Not plugged\", the vendor's \
+         words). How it detects one is not published.",
+        "Чи бачить BMS під'єднаний зарядний пристрій («Plugged» чи «Not plugged», словами \
+         виробника). Як вона його виявляє, не опубліковано.")),
+    ("pvd_trigger_time", h(G, "app inventory 1.5 (0x12F4); capabilities pVDTrigTimestamps",
+        "The JK app's \"PVD Trig. Time\", in seconds (it counts tenths): by its name the time of \
+         a PVD trigger. Its meaning is not confirmed.",
+        "«PVD Trig. Time» застосунку JK, у секундах (рахує десяті частки): за назвою — час \
+         спрацювання PVD. Зміст не підтверджено.")),
+    ("charge_current_correction", h(G, "app inventory 1.5 (0x12FE); capabilities chrgCurCorrect",
+        "A correction factor of the charge current reading, by the vendor's name (\"Charg. Curr. \
+         Correct\"). How it is applied is not confirmed.",
+        "Коефіцієнт поправки показу струму заряду, за назвою виробника («Charg. Curr. Correct»). \
+         Як він застосовується, не підтверджено.")),
+    ("current_limiter", h(E,
+        "app inventory 1.5 (0x130C); capabilities parLimiter; article stLimiter",
+        "Whether the limiter of the current between parallel packs is acting now (the vendor's \
+         \"Par-Limiter\"). The setting \"Parallel current limiter disabled\" switches it off.",
+        "Чи діє зараз обмежувач струму між паралельними батареями («Par-Limiter» у виробника). \
+         Налаштування «Паралельний обмежувач струму вимкнено» вимикає його.")),
+    ("lcd_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
+        "Whether the display's buzzer alarm is triggered now, by its source and trigger value \
+         (the Alarm and Emergency settings).",
+        "Чи спрацювала зараз тривога зумера дисплея — за її джерелом і порогом увімкнення \
+         (налаштування «Тривоги, аварійний пуск»).")),
+    ("dry1_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
+        "Whether dry contact 1 is triggered now, by its source and trigger value (the Alarm and \
+         Emergency settings).",
+        "Чи спрацював зараз сухий контакт 1 — за його джерелом і порогом увімкнення (налаштування \
+         «Тривоги, аварійний пуск»).")),
+    ("dry2_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
+        "Whether dry contact 2 is triggered now, by its source and trigger value (the Alarm and \
+         Emergency settings).",
+        "Чи спрацював зараз сухий контакт 2 — за його джерелом і порогом увімкнення (налаштування \
+         «Тривоги, аварійний пуск»).")),
+    ("pack_balance_bit3", h(G, "app inventory 1.5 (0x1313 bits 3-4)",
+        "One of the two bits the JK app shows side by side as \"PACK Balance\" (bit 3 first): by \
+         its name the state of balancing between packs in parallel. What each value means is not \
+         confirmed, so the bit is shown as a number.",
+        "Один із двох бітів, які застосунок JK показує поруч як «PACK Balance» (біт 3 першим): за \
+         назвою — стан балансування між паралельними батареями. Що означає кожне значення, не \
+         підтверджено, тож біт показано числом.")),
+    ("pack_balance_bit4", h(G, "app inventory 1.5 (0x1313 bits 3-4)",
+        "The second of the two bits the JK app shows side by side as \"PACK Balance\" (after bit \
+         3): by its name the state of balancing between packs in parallel. What each value means \
+         is not confirmed, so the bit is shown as a number.",
+        "Другий із двох бітів, які застосунок JK показує поруч як «PACK Balance» (після біта 3): \
+         за назвою — стан балансування між паралельними батареями. Що означає кожне значення, не \
+         підтверджено, тож біт показано числом.")),
+    ("pack_balance_current", h(G, "app inventory 1.5 (0x1314)",
+        "By the JK app's label, the current of balancing between packs in parallel, in A (a \
+         signed byte in steps of 0.1 A). Its meaning is not confirmed on a device.",
+        "За підписом застосунку JK — струм балансування між паралельними батареями, в А (байт зі \
+         знаком, крок 0.1 А). На пристрої зміст не підтверджено.")),
 
     // Basic
     ("charge_mos_enable", h(V, "register-map 2.4; device-behaviour 1, 3; article chargeSwitch",
@@ -312,6 +604,16 @@ static TABLE: &[(&str, Help)] = &[
          контролера на цьому порту. Набори лишають CAN. Карта регістрів вважає цей біт \
          незаписуваним, а V19.30 не має коду 0x2A у списку: на запис може відповісти «не \
          підтримується».")),
+    ("cell_count", h(E, "register-map 2.4; capabilities (firmware limits); article cellCount",
+        "How many cells are connected in series. The BMS uses it for the charge voltage it asks \
+         the inverter for (RCV × cells) and compares it with the cells it measures: a wrong \
+         number raises the cell-count alarm. The firmware accepts 2 up to the board's maximum \
+         (16 on a 16S board), although the JK app offers up to 32. The LiFePO4 preset sets 16.",
+        "Скільки комірок з'єднано послідовно. За цим числом BMS рахує напругу заряду, яку \
+         просить в інвертора (RCV × кількість комірок), і порівнює його з комірками, які \
+         вимірює: хибне число вмикає тривогу кількості комірок. Прошивка приймає від 2 до \
+         максимуму плати (16 на платі 16S), хоча застосунок JK пропонує до 32. Набір LiFePO4 \
+         ставить 16.")),
     ("nominal_capacity", h(V, "register-map 2.4; device-behaviour 2.2, 4; article capacity",
         "The capacity the BMS counts as 100 %, in Ah: the remaining capacity and the state of \
          charge are counted against it. Careful: every write, even of the same number, throws the \
@@ -367,6 +669,17 @@ static TABLE: &[(&str, Help)] = &[
          ставлять 2.0 А, максимум плати.")),
 
     // Voltage
+    ("cell_ovp", h(V, "register-map 2.1; device-behaviour 1, 4; article cellOvp",
+        "Cell over-voltage protection. When any cell rises above it, the BMS turns the charge MOS \
+         off and charging stops; charging comes back when every cell has fallen below Cell OVP \
+         recovery. It is the top of the voltage chain and must stay above RCV. The LiFePO4 \
+         preset sets 3.650 V. Do not set it above the highest charge voltage in your cells' \
+         datasheet.",
+        "Захист комірки від перенапруги. Коли будь-яка комірка піднімається вище, BMS вимикає \
+         MOS заряду і заряд зупиняється; заряд повертається, коли кожна комірка опуститься \
+         нижче за відновлення після перенапруги. Це верх ланцюжка напруг: значення має \
+         лишатися вище за RCV. Набір LiFePO4 ставить 3.650 В. Не ставте вище за найбільшу \
+         напругу заряду з паспорта ваших комірок.")),
     ("cell_rcv", h(E,
         "register-map 2.1; charging-and-soc 1.1, 1.3; device-behaviour 5; article cellRcv",
         "The charge voltage per cell the BMS asks the inverter for in Bulk and Absorption: RCV × \
@@ -720,11 +1033,11 @@ static TABLE: &[(&str, Help)] = &[
          вимикається на порозі вимкнення. Це лише сигнал дисплея: нічого не вимикається.")),
     ("buzzer_trigger", h(E, "register-map 4 (0x14E8, the source table); article buzzerVals",
         "The level at which the display's buzzer switches on, in the unit of its source: whole °C \
-         for a temperature (seen on a device), % for SOC, and, not yet checked, mV for a voltage \
+         for a temperature (seen on a device) and, not yet checked, % for SOC, mV for a voltage \
          and mA for a current. The firmware does no range check. The release value is where it \
          switches off again.",
         "Рівень, на якому вмикається зумер дисплея, в одиницях його джерела: цілі °C для \
-         температури (перевірено на пристрої), % для SOC, а також, ще не перевірено, мВ для \
+         температури (перевірено на пристрої), а також, ще не перевірено, % для SOC, мВ для \
          напруги і мА для струму. Межі прошивка не перевіряє. Поріг вимкнення — де зумер \
          вимкнеться знову.")),
     ("buzzer_release", h(E, "register-map 4 (0x14EC, the source table); article buzzerVals",
@@ -746,11 +1059,11 @@ static TABLE: &[(&str, Help)] = &[
          Якщо до контакту нічого не під'єднано, це нічого не робить.")),
     ("dry1_trigger", h(E, "register-map 4 (0x14F0, the source table); article dry1Vals",
         "The level at which dry contact 1 closes, in the unit of its source (whole °C for a \
-         temperature, % for SOC; mV and mA not yet checked). The firmware does no range check. \
-         Choose it for the device wired to the contact.",
+         temperature; %, mV and mA not yet checked). The firmware does no range check. Choose it \
+         for the device wired to the contact.",
         "Рівень, на якому замикається сухий контакт 1, в одиницях його джерела (цілі °C для \
-         температури, % для SOC; мВ і мА ще не перевірено). Межі прошивка не перевіряє. Обирайте \
-         його під пристрій, під'єднаний до контакту.")),
+         температури; %, мВ і мА ще не перевірено). Межі прошивка не перевіряє. Обирайте його під \
+         пристрій, під'єднаний до контакту.")),
     ("dry1_release", h(E, "register-map 4 (0x14F4); article dry1Vals",
         "The level at which dry contact 1 opens again, in the same unit as its trigger value. The \
          firmware does no range check. It matters only with something wired to the contact.",
@@ -768,9 +1081,9 @@ static TABLE: &[(&str, Help)] = &[
          робить.")),
     ("dry2_trigger", h(E, "register-map 4 (0x14F8, the source table); article dry2",
         "The level at which dry contact 2 closes, in the unit of its source (whole °C for a \
-         temperature, % for SOC; mV and mA not yet checked). The firmware does no range check.",
+         temperature; %, mV and mA not yet checked). The firmware does no range check.",
         "Рівень, на якому замикається сухий контакт 2, в одиницях його джерела (цілі °C для \
-         температури, % для SOC; мВ і мА ще не перевірено). Межі прошивка не перевіряє.")),
+         температури; %, мВ і мА ще не перевірено). Межі прошивка не перевіряє.")),
     ("dry2_release", h(E, "register-map 4 (0x14FC); article dry2",
         "The level at which dry contact 2 opens again, in the same unit as its trigger value. The \
          firmware does no range check. It matters only with something wired to the contact.",
@@ -785,6 +1098,16 @@ static TABLE: &[(&str, Help)] = &[
         "За підписом — дозволяє запускати аварійний пуск кнопкою BMS; що саме він робить, не \
          підтверджено. Набори лишають «Вимкнено». V19.30 на його код відповіла «не \
          підтримується», а карта регістрів вважає цей біт незаписуваним.")),
+    ("emergency_duration", h(V, "register-map 4 (0x1506); device-behaviour 3; article emergTime",
+        "How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS \
+         stays on even while a protection holds it off. Writing this value starts the emergency \
+         start at once with the new duration, even when only the number changes (seen on a \
+         device). Stop it on the Service page with \"Emergency start off\".",
+        "Скільки триває аварійний пуск, від 1 до 30 хвилин: стільки часу MOS розряду лишається \
+         увімкненим, навіть коли його тримає вимкненим захист. Запис цього значення одразу \
+         запускає аварійний пуск з новою тривалістю, навіть якщо змінилося лише число \
+         (перевірено на пристрої). Зупинити його — на сторінці «Сервіс», кнопкою «Вимкнути \
+         аварійний пуск».")),
 
     // Smart Sleep
     ("smart_sleep", h(E, "register-map 2.6 (0x1114 bit 6); device-behaviour 9; article smartSleep",
@@ -865,6 +1188,19 @@ static TABLE: &[(&str, Help)] = &[
          протоколи батарей від виробників інверторів. Оберіть номер, який інструкція вашого \
          інвертора називає для протоколу батареї, а потім той самий протокол на інверторі. Зміна \
          обриває зв'язок того, що на шині CAN, доки обидві сторони не збіжуться.")),
+    ("uart1_protocol", h(V, "serial-ports-and-can 1, 2; register-map 4 (0x14B2); article uart1",
+        "The protocol of the first serial port, chosen from the list this BMS allows for it (a \
+         bitmap in its device info). The number sets the baud rate and the frame format: 1 is \
+         JK's own RS485 Modbus at 115200 baud, the one monitoring devices use. Which connector \
+         on the board is this port differs between board revisions. A device on the port stops \
+         hearing the BMS once the protocol changes; it can be switched back from the display or \
+         over Bluetooth.",
+        "Протокол першого послідовного порту, з переліку, який ця BMS для нього дозволяє \
+         (бітова маска в даних про пристрій). Номер задає швидкість і формат кадрів: 1 — \
+         власний RS485 Modbus від JK на 115200 бод, яким користуються пристрої моніторингу. \
+         Який роз'єм на платі відповідає цьому порту, залежить від ревізії плати. Пристрій на \
+         порту перестає чути BMS, щойно протокол зміниться; повернути його можна з дисплея або \
+         через Bluetooth.")),
     ("uart2_protocol", h(E,
         "serial-ports 1, 2, 4; register-map 4 (0x14D4); bluetooth-jk02 6.7; article uart23",
         "The protocol of the second serial port. On a pack with address 0 the BMS sets 21 here \
@@ -991,6 +1327,13 @@ static TABLE: &[(&str, Help)] = &[
          значення дає Float пережити невеликі навантаження.")),
 
     // Factory
+    ("kers", h(G, "app inventory 2.2 (0x3C); bluetooth-jk02 6.7",
+        "A factory switch the JK app labels \"KERS\" (bit 0 of settings byte 0x1121). Its meaning \
+         is not confirmed: no source describes it. V19.30 does not list its code, so a write may \
+         be answered \"not supported\".",
+        "Заводський перемикач, який застосунок JK називає «KERS» (біт 0 байта налаштувань \
+         0x1121). Що він робить, не підтверджено: жодне джерело цього не описує. V19.30 не має \
+         його коду в списку, тож на запис може відповісти «не підтримується».")),
     ("cell_voltage_filter", h(G, "app inventory 2.2 (0x3D, 0x1121 bit 1); bluetooth-jk02 6.7",
         "A factory switch the JK app labels \"Cell Vtg Filter\" (bit 1 of settings byte 0x1121). \
          By its name it filters the cell voltage readings; what it does is not confirmed. V19.30 \
@@ -1025,385 +1368,19 @@ static TABLE: &[(&str, Help)] = &[
          не підтверджено. Хибне значення дало б хибні струм і рівень заряду. V19.30 на цей запис \
          відповіла «не підтримується».")),
 
-    // Cells (telemetry)
-    ("cell_mask", h(V, "register-map 3 (0x1240)",
-        "Which cell slots hold a cell, as cell numbers counted from 1: bit n set means cell n + 1 \
-         is present. The Cells page shows only the cells listed here. Read only.",
-        "Які позиції комірок зайняті, номерами комірок від 1: встановлений біт n означає, що \
-         комірка n + 1 є. Сторінка «Комірки» показує лише перелічені тут комірки. Лише для \
-         читання.")),
-    ("cell_average", h(V, "register-map 3 (0x1244)",
-        "The average of the cell voltages, as the BMS computes it, in V. The Cells page draws \
-         each cell's bar as its difference from this average.",
-        "Середня напруга комірок, як її рахує BMS, у В. Сторінка «Комірки» малює смужку кожної \
-         комірки як її відхилення від цього середнього.")),
-    ("cell_delta", h(V, "register-map 2.1, 3 (0x1246); device-behaviour 6; article homeCells",
-        "The difference between the highest and the lowest cell, in V. The balancer starts when \
-         it exceeds the balance trigger delta while the cells are above the balance start \
-         voltage. A difference that grows near full charge is the first sign that the cells drift \
-         apart.",
-        "Різниця між найвищою і найнижчою коміркою, у В. Балансир вмикається, коли вона перевищує \
-         різницю для запуску, поки комірки вище за напругу початку балансування. Різниця, що \
-         росте біля повного заряду, — перша ознака, що комірки розходяться.")),
-    ("cell_max_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
-        "Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.",
-        "Яка комірка зараз найвища, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         помаранчевим.")),
-    ("cell_min_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
-        "Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.",
-        "Яка комірка зараз найнижча, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         синім.")),
-    ("lead_resistance_alarms", h(V, "register-map 3 (0x128C); device-behaviour 6",
-        "Which balance leads the BMS reports as over its resistance limit, by cell number counted \
-         from 1: bit n is the lead of cell n + 1. A set bit also sets alarm bit 0, \"Balance-wire \
-         resistance abnormal\". The Cells page highlights those resistances; check the crimp and \
-         the connector of a flagged lead.",
-        "Які балансувальні дроти, за словами BMS, мають завеликий опір, за номером комірки від 1: \
-         біт n — дріт комірки n + 1. Встановлений біт вмикає й біт тривоги 0, «Опір \
-         балансувального дроту поза нормою». Сторінка «Комірки» виділяє такі опори; перевірте \
-         обтиск і роз'єм позначеного дроту.")),
-    ("balance_state", h(G,
-        "app inventory 1.5; register-map 3 (0x12A6); capabilities equStatus; Task 11 ruling",
-        "What the balancer is doing: 0 off; 1 and 2 at work, named as the JK app's own screen \
-         shows them (1: on the highest cell, discharging it; 2: on the lowest cell, charging it); \
-         3 on. The register map words 1 and 2 the other way round, so which is which is not \
-         confirmed on a device. The current it moves is the balance current.",
-        "Що робить балансир: 0 — вимкнено; 1 і 2 — працює, назви як на власному екрані застосунку \
-         JK (1 — на найвищій комірці, розряджає її; 2 — на найнижчій, заряджає її); 3 — \
-         увімкнено. Карта регістрів описує 1 і 2 навпаки, тож що є що, на пристрої не \
-         підтверджено. Струм, який він переносить, — «Струм балансування».")),
-    ("balance_current", h(V, "register-map 3 (0x12A4); device-behaviour 6",
-        "The current the balancer is moving between cells now, in A; 0 while it rests. It stays \
-         within the max balance current.",
-        "Струм, який балансир зараз переносить між комірками, в А; 0, поки він відпочиває. Він не \
-         виходить за «Найбільший струм балансування».")),
-
-    // Status
-    ("pack_voltage", h(V, "register-map 3 (0x1290); charging-and-soc 2.1",
-        "The battery's voltage, in V: the sum of the cell voltages (within 1 mV on a test \
-         device). The charge stages compare it with RCV × cells and with the SOC 100 % voltage × \
-         cells. A voltage calibration rescales it.",
-        "Напруга батареї, у В: сума напруг комірок (на тестовому пристрої — з точністю до 1 мВ). \
-         Стадії заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
-         комірок. Калібрування напруги змінює її масштаб.")),
-    ("pack_power", h(V, "register-map 3 (0x1294)",
-        "The power into or out of the battery, in W, without a sign: the current's sign says \
-         which way it flows.",
-        "Потужність у батарею або з неї, у Вт, без знака: напрям показує знак струму.")),
-    ("soc", h(V, "register-map 3 (0x12A6); charging-and-soc 1.4, 2.1; device-behaviour 2.1",
-        "The state of charge, in %: the remaining capacity against the full-charge capacity, \
-         rounded to a whole percent. Between 1 and 99 % the BMS counts it from the current; 100 % \
-         and 0 % are set by the cell voltages (the SOC 100 % and SOC 0 % voltages). It can wait \
-         at 99 % until the next full charge.",
-        "Рівень заряду, у %: залишок ємності відносно ємності повного заряду, округлений до \
-         цілого відсотка. Між 1 і 99 % BMS рахує його зі струму; 100 % і 0 % ставлять напруги \
-         комірок (напруги SOC 100 % і SOC 0 %). Він може чекати на 99 % до наступного повного \
-         заряду.")),
-    ("remaining_capacity", h(V, "register-map 3 (0x12A8); device-behaviour 2",
-        "The charge the BMS counts as left in the battery, in Ah. It is counted from the current, \
-         set to full by the SOC 100 % rule, and estimated afresh from the cell voltages when the \
-         nominal capacity is written or a preset is loaded.",
-        "Заряд, який BMS вважає залишком у батареї, в А·год. Він рахується зі струму, стає повним \
-         за правилом SOC 100 % і оцінюється заново з напруги комірок, коли записують номінальну \
-         ємність або завантажують набір.")),
-    ("full_charge_capacity", h(V, "register-map 3 (0x12AC); device-behaviour 2.2",
-        "The capacity the BMS counts as full, in Ah: the state of charge is the remaining \
-         capacity against it. After a write of the nominal capacity it equals that value (seen on \
-         a device).",
-        "Ємність, яку BMS вважає повною, в А·год: рівень заряду — це залишок відносно неї. Після \
-         запису номінальної ємності вона дорівнює їй (перевірено на пристрої).")),
-    ("cycle_count", h(V, "register-map 3 (0x12B0); device-behaviour 2.1; article stCycles",
-        "How many charge cycles the BMS has counted. A test battery of 100 Ah showed 2 cycles \
-         with 233 Ah charged in its life.",
-        "Скільки циклів заряду нарахувала BMS. Тестова батарея на 100 А·год показувала 2 цикли \
-         при 233 А·год, заряджених за все життя.")),
-    ("total_cycle_capacity", h(V, "register-map 3 (0x12B4); device-behaviour 2.1",
-        "All the charge the battery has taken in its life, in Ah, as the BMS has counted it.",
-        "Увесь заряд, який батарея прийняла за своє життя, в А·год, як його нарахувала BMS.")),
-    ("soh", h(V, "register-map 3 (0x12B8), 5 (0x1632)",
-        "The state of health, in %, as the BMS reports it. How the BMS works it out is not \
-         published; the test batteries read 100 %. Firmware V19.36 and later can set it with the \
-         SOH calibration command; V19.30 cannot.",
-        "Стан батареї (SOH), у %, як його повідомляє BMS. Як BMS його рахує, не опубліковано; \
-         тестові батареї показували 100 %. Прошивки з V19.36 можуть задавати його командою \
-         калібрування SOH; V19.30 — ні.")),
-    ("precharge_on", h(V, "register-map 3 (0x12B8)",
-        "On while the discharge pre-charge runs: the time set as \"Discharge pre-charge time\" \
-         before the discharge MOS turns fully on.",
-        "«Увімкнено», поки триває передзаряд перед розрядом: час, заданий як «Час передзаряду \
-         перед розрядом», перш ніж MOS розряду ввімкнеться повністю.")),
-    ("charge_mos_on", h(V, "register-map 3 (0x12C0); device-behaviour 1",
-        "Whether the charge MOS is on now. It is on only while the charge MOS enable switch is On \
-         and no protection holds it off, so Off with the switch On means a protection or a fault \
-         is active.",
-        "Чи ввімкнено зараз MOS заряду. Він увімкнений, лише поки «Дозвіл MOS заряду» увімкнено і \
-         жоден захист його не тримає, тож «Вимкнено» при ввімкненому дозволі означає, що діє \
-         захист або несправність.")),
-    ("discharge_mos_on", h(V, "register-map 3 (0x12C0); device-behaviour 1",
-        "Whether the discharge MOS is on now: Off means the load gets no power from this battery. \
-         It is on only while the discharge MOS enable switch is On and no protection holds it \
-         off.",
-        "Чи ввімкнено зараз MOS розряду: «Вимкнено» означає, що навантаження не отримує живлення \
-         від цієї батареї. Він увімкнений, лише поки «Дозвіл MOS розряду» увімкнено і жоден \
-         захист його не тримає.")),
-    ("mos_temperature", h(V, "register-map 3 (0x128A); article stMos",
-        "The temperature of the board's power MOSFETs, in °C. Above the MOS over-temperature both \
-         charging and discharging stop. The JK app calls it \"CMOS Temp.\".",
-        "Температура силових MOSFET плати, у °C. Вище за «Перегрів MOS» зупиняються і заряд, і \
-         розряд. Застосунок JK називає її «CMOS Temp.».")),
-    ("temperature_sensors", h(V, "register-map 3 (0x12D0); capabilities tempSensorAbsent",
-        "Which temperature sensors the BMS reports as present: bit 0 the MOS sensor, bits 1–5 the \
-         battery sensors T1–T5. Bits 6 and 7 have no published meaning.",
-        "Які датчики температури BMS вважає наявними: біт 0 — датчик MOS, біти 1–5 — датчики \
-         батареї T1–T5. Біти 6 і 7 не мають опублікованого значення.")),
-    ("heating_on", h(V, "register-map 2.6 (the heating test), 3 (0x12D0)",
-        "On while the heater is working. On a device it came on only while a charger supplied \
-         current, with heating enabled and the cells below the start temperature.",
-        "«Увімкнено», поки працює підігрів. На пристрої він вмикався лише тоді, коли зарядний \
-         пристрій давав струм, підігрів був дозволений, а комірки були холодніші за температуру \
-         ввімкнення.")),
-    ("heater_current", h(V, "register-map 2.6, 3 (0x12E6); device-behaviour 7",
-        "The heater's current, in A; 0 while it is off. On the test device it stayed at 0, \
-         probably because no heater is fitted there.",
-        "Струм нагрівача, в А; 0, поки він вимкнений. На тестовому пристрої він лишався 0, \
-         імовірно, бо нагрівача там немає.")),
-    ("alarms", h(E, "register-map 3 (0x12A0 bits); capabilities sysAlarm; app inventory 1.5",
-        "The BMS's alarm word: every set bit by name, protections and faults, and states that are \
-         not faults, such as bit 4 \"Fully charged\". The names are the vendor's; the bit \
-         positions have not been checked on a device with an alarm active. The Status page lists \
-         them on top, with the time left until each protection releases.",
-        "Слово тривог BMS: кожен встановлений біт за назвою — захисти, несправності і стани, що \
-         не є несправністю, як-от біт 4 «Повністю заряджено». Назви — виробника; положення бітів \
-         на пристрої з активною тривогою не перевіряли. Сторінка «Стан» показує їх угорі разом із \
-         часом до зняття кожного захисту.")),
-    ("user_alarms_1", h(G, "register-map 3 (0x12BA)",
-        "A second alarm word, shown as a number. Its bits are not published and the vendor's own \
-         app does not decode them, so their meaning is not confirmed. 0 means no bit is set.",
-        "Друге слово тривог, показане числом. Його біти не опубліковано, і власний застосунок \
-         виробника їх не розбирає, тож їхній зміст не підтверджено. 0 — жоден біт не \
-         встановлено.")),
-    ("user_alarms_2", h(E, "register-map 3 (0x12C2 bits); capabilities userAlarm2",
-        "A third alarm word, by name: temperature too high, too low or too uneven, cell voltage \
-         too high or too low, over-current, and sensor, charger and heater failures. The names \
-         are from the vendor's app model; none has been seen set on a device.",
-        "Третє слово тривог, за назвами: зависока, занизька чи надто нерівна температура, \
-         зависока чи занизька напруга комірки, перевищення струму, несправності датчика, \
-         зарядного пристрою і нагрівача. Назви взято з моделі даних застосунку виробника; \
-         встановленими на пристрої їх не бачили.")),
-    ("discharge_ocp_release", h(E,
-        "register-map 3 (0x12C4); device-behaviour 1; app inventory 1.5",
-        "While the discharge over-current protection holds the load off, the seconds until it \
-         releases by itself; 0 otherwise. The wait is the discharge over-current recovery time.",
-        "Поки захист від струму розряду тримає навантаження вимкненим — секунди до того, як він \
-         зніметься сам; інакше 0. Очікування задає «Час відновлення після струму розряду».")),
-    ("discharge_scp_release", h(E,
-        "register-map 3 (0x12C6); device-behaviour 1; app inventory 1.5",
-        "While the discharge short-circuit protection holds the MOS off, the seconds until the \
-         board tries again; 0 otherwise. The wait is the short-circuit recovery time.",
-        "Поки захист від короткого замикання розряду тримає MOS вимкненими — секунди до нової \
-         спроби плати; інакше 0. Очікування задає «Час відновлення після КЗ».")),
-    ("charge_ocp_release", h(E, "register-map 3 (0x12C8); device-behaviour 1; app inventory 1.5",
-        "While the charge over-current protection holds charging off, the seconds until it \
-         releases by itself; 0 otherwise. The wait is the charge over-current recovery time.",
-        "Поки захист від струму заряду тримає заряд вимкненим — секунди до того, як він зніметься \
-         сам; інакше 0. Очікування задає «Час відновлення після струму заряду».")),
-    ("charge_scp_release", h(E, "register-map 3 (0x12CA); device-behaviour 1; app inventory 1.5",
-        "While the charge short-circuit protection holds the MOS off, the seconds until the board \
-         tries again; 0 otherwise. The wait is the short-circuit recovery time.",
-        "Поки захист від короткого замикання заряду тримає MOS вимкненими — секунди до нової \
-         спроби плати; інакше 0. Очікування задає «Час відновлення після КЗ».")),
-    ("uvp_release", h(G, "register-map 3 (0x12CC); capabilities timeUVPR; device-behaviour 1",
-        "The vendor names it the time until the cell under-voltage protection releases, in \
-         seconds; 0 when it is not active. The protection itself ends by voltage (every cell \
-         above Cell UVP recovery), so what this countdown adds is not confirmed.",
-        "Виробник називає це часом до зняття захисту від недонапруги комірки, у секундах; 0, коли \
-         захист не діє. Сам захист знімається за напругою (кожна комірка вище за відновлення \
-         після недонапруги), тож що додає цей відлік, не підтверджено.")),
-    ("ovp_release", h(G, "register-map 3 (0x12CE); capabilities timeOVPR; device-behaviour 1",
-        "The vendor names it the time until the cell over-voltage protection releases, in \
-         seconds; 0 when it is not active. The protection itself ends by voltage (every cell \
-         below Cell OVP recovery), so what this countdown adds is not confirmed. The JK app also \
-         shows it beside the \"Fully charged\" state.",
-        "Виробник називає це часом до зняття захисту від перенапруги комірки, у секундах; 0, коли \
-         захист не діє. Сам захист знімається за напругою (кожна комірка нижче за відновлення \
-         після перенапруги), тож що додає цей відлік, не підтверджено. Застосунок JK показує його \
-         також біля стану «Повністю заряджено».")),
-    ("emergency_time_left", h(V, "register-map 3 (0x12D4), 5 (0x1610); device-behaviour 8",
-        "The seconds left of an emergency start; 0 when none runs. On a device it started at the \
-         emergency duration and went to 0 when a second emergency command cancelled it. The \
-         Service page's emergency buttons go by it.",
-        "Скільки секунд лишилося аварійному пуску; 0, коли він не діє. На пристрої відлік \
-         починався з тривалості аварійного пуску і падав до 0, коли друга команда його \
-         скасовувала. Кнопки аварійного пуску на сторінці «Сервіс» орієнтуються на це значення.")),
-    ("charge_stage", h(V, "register-map 3 (0x1312); charging-and-soc 2.1, 2.3",
-        "The charge stage: 0 Bulk, 1 Absorption, 2 Float; all three were seen on a device. The \
-         stages move only with float mode on; with it off the value stays 0 (from the firmware).",
-        "Стадія заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
-         (підтримка); усі три бачили на пристрої. Стадії змінюються лише з увімкненим режимом \
-         підтримки; коли він вимкнений, значення лишається 0 (з прошивки).")),
-    ("charge_stage_time", h(V, "register-map 3 (0x1310); charging-and-soc 2.1",
-        "The seconds spent in the current charge stage: 0 in Bulk, and the count starts again at \
-         each change of stage. In Absorption it runs up to the RCV time.",
-        "Скільки секунд триває поточна стадія заряду: у Bulk — 0, і відлік починається заново з \
-         кожною зміною стадії. В Absorption він доходить до «Часу на напрузі RCV».")),
-    ("run_time", h(V, "register-map 3 (0x12BC)",
-        "The seconds since the BMS last powered up. The total since it was made is the Device \
-         page's \"Total run time\".",
-        "Секунди від останнього ввімкнення BMS. Загальний час від виготовлення — «Загальний час \
-         роботи» на сторінці «Пристрій».")),
-    ("sleep_time_left", h(V, "register-map 2.6, 3 (0x1308); device-behaviour 9",
-        "The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per \
-         second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A \
-         write of the delay restarts it.",
-        "Відлік розумного сну, у секундах. Коли розумний сон увімкнено, він зменшується на 1 \
-         щосекунди; коли вимкнено — стоїть на «Затримці розумного сну» × 3600 (86400 для 24 год). \
-         Запис затримки перезапускає його.")),
-    ("rtc", h(V,
-        "register-map 3 (0x1300); app inventory 2.2 (0x6C); bench 2026-12-21 (UTC+8 base)",
-        "The BMS's clock, in seconds since 2020-01-01 00:00 China time (UTC+8): a V19.30 unit \
-         read so on the bench, and the JK app sets it that way when it connects. The Device page \
-         shows it in UTC and can set it to this PC's time. It stamps the event log.",
-        "Годинник BMS, у секундах від 2020-01-01 00:00 за часом Китаю (UTC+8): так його показав \
-         пристрій V19.30 на стенді, і так його ставить застосунок JK, коли підключається. \
-         Сторінка «Пристрій» показує його в UTC і може виставити за часом цього ПК. Він ставить \
-         час на записах журналу подій.")),
-    ("system_ticks", h(V, "register-map 3 (0x12F0)",
-        "A tick counter of the BMS's controller, in seconds (it counts tenths of a second). A \
-         service value.",
-        "Лічильник тактів контролера BMS, у секундах (рахує десяті частки секунди). Службове \
-         значення.")),
-    ("detailed_log_count", h(E, "app inventory 1.5; register-map 3 (0x1304)",
-        "How many records the BMS's detailed event log holds, as the JK app reads it (the app \
-         takes it as the log's size). The register map lists it as not documented.",
-        "Скільки записів у детальному журналі подій BMS, як його читає застосунок JK (застосунок \
-         бере це число за розмір журналу). Карта регістрів вважає його неописаним.")),
-    ("pack_voltage_2", h(V, "register-map 3 (0x12E4)",
-        "The pack voltage again at a lower resolution, in steps of 0.01 V. It should agree with \
-         the pack voltage.",
-        "Та сама напруга батареї з меншою роздільністю, кроком 0.01 В. Вона має збігатися з \
-         напругою батареї.")),
-    ("voltage_calibration_factor", h(V, "register-map 3 (0x12DC), 5 (0x1600); device-behaviour 11",
-        "The factor the BMS scales its pack voltage reading by. The voltage calibration command \
-         computes a new one (new = old × true ÷ measured) and refuses any result outside \
-         2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to \
-         +1.8 % from 2.995.",
-        "Коефіцієнт, на який BMS масштабує вимірювану напругу батареї. Команда калібрування \
-         напруги рахує новий (новий = старий × справжня ÷ виміряна) і відхиляє будь-який \
-         результат поза 2.95–3.05 (перевірено на пристрої), тож можлива лише мала поправка: \
-         приблизно від −1.5 % до +1.8 % від 2.995.")),
-    ("discharge_current_correction", h(E,
-        "register-map 3 (0x12D6); capabilities dischrgCurCorrect",
-        "A correction factor of the discharge current reading, by the vendor's name; the test \
-         device read 1. How it is applied is not published.",
-        "Коефіцієнт поправки показу струму розряду, за назвою виробника; тестовий пристрій \
-         показував 1. Як він застосовується, не опубліковано.")),
-    ("charge_sensor_voltage", h(V, "register-map 3 (0x12D8); capabilities volChargCur",
-        "The zero offset of the charge current sensor, in mV (the vendor's \"Volt. Charg. \
-         Curr.\"). A service value.",
-        "Зміщення нуля датчика струму заряду, у мВ («Volt. Charg. Curr.» у виробника). Службове \
-         значення.")),
-    ("discharge_sensor_voltage", h(V, "register-map 3 (0x12DA); capabilities volDischargCur",
-        "The zero offset of the discharge current sensor, in mV (the vendor's \"Volt. Discharg. \
-         Curr.\"). A service value.",
-        "Зміщення нуля датчика струму розряду, у мВ («Volt. Discharg. Curr.» у виробника). \
-         Службове значення.")),
-    ("charge_pwm", h(G, "app inventory 1.5 (0x12E0); capabilities chargPWMDutyCyle",
-        "The JK app's \"Charg. PWM\", given in % by the vendor's model: by its name a PWM duty of \
-         the charge path. Its meaning is not confirmed; the number is shown as read.",
-        "«Charg. PWM» застосунку JK, у моделі виробника — у %: за назвою коефіцієнт заповнення \
-         ШІМ кола заряду. Зміст не підтверджено; число показано як прочитано.")),
-    ("discharge_pwm", h(G, "app inventory 1.5 (0x12E2); capabilities dischargPWMDutyCyle",
-        "The JK app's \"Discharg. PWM\", given in % by the vendor's model: by its name a PWM duty \
-         of the discharge path. Its meaning is not confirmed; the number is shown as read.",
-        "«Discharg. PWM» застосунку JK, у моделі виробника — у %: за назвою коефіцієнт заповнення \
-         ШІМ кола розряду. Зміст не підтверджено; число показано як прочитано.")),
-    ("relay", h(G, "app inventory 1.5 (0x12E8); capabilities relay",
-        "A relay's state as the JK app's status tab shows it (\"Relay\", On or Off). Which relay \
-         it is is not published, so its meaning is not confirmed.",
-        "Стан реле, як його показує вкладка стану застосунку JK («Relay», увімкнено чи ні). Яке \
-         саме це реле, не опубліковано, тож зміст не підтверджено.")),
-    ("acc", h(G, "app inventory 1.5 (0x12E9); capabilities aCCStatus",
-        "The \"ACC Status\" of the JK app's status tab, On or Off: by its name an ACC input. Its \
-         meaning is not confirmed.",
-        "«ACC Status» із вкладки стану застосунку JK, увімкнено чи ні: за назвою — вхід ACC. \
-         Зміст не підтверджено.")),
-    ("special_charger_on", h(G, "app inventory 1.5 (0x12EA); capabilities specialChargerSta",
-        "Whether a special charger is plugged in, in the vendor's words (\"Plugged\", \"Not \
-         plugged\"). What counts as a special charger is not confirmed.",
-        "Чи під'єднано спеціальний зарядний пристрій, словами виробника («Plugged», «Not \
-         plugged»). Що вважається спеціальним зарядним, не підтверджено.")),
-    ("startup_flag", h(G, "app inventory 1.5 (0x12EB); capabilities startupFlag",
-        "The JK app's \"Startup Flag\", a number. Its meaning is not confirmed.",
-        "«Startup Flag» застосунку JK, число. Зміст не підтверджено.")),
-    ("c_minus_voltage", h(G, "app inventory 1.5 (0x12EC); capabilities volC",
-        "The JK app's \"Vol C-\", read as a signed byte: by its name a voltage at the C- \
-         terminal. Its unit and meaning are not confirmed, so the raw number is shown.",
-        "«Vol C-» застосунку JK, прочитане як байт зі знаком: за назвою — напруга на виводі C-. \
-         Його одиниця і зміст не підтверджені, тож показано сире число.")),
-    ("mcu_id", h(G, "app inventory 1.5 (0x12ED); capabilities mCUID",
-        "The JK app's \"MCUID\", a number: by its name an identifier of the BMS's \
-         microcontroller. Its meaning is not confirmed.",
-        "«MCUID» застосунку JK, число: за назвою — ідентифікатор мікроконтролера BMS. Зміст не \
-         підтверджено.")),
-    ("charger_plugged", h(E, "app inventory 1.5 (0x12EF); capabilities chargePlugged",
-        "Whether the BMS sees a charger plugged in (\"Plugged\" or \"Not plugged\", the vendor's \
-         words). How it detects one is not published.",
-        "Чи бачить BMS під'єднаний зарядний пристрій («Plugged» чи «Not plugged», словами \
-         виробника). Як вона його виявляє, не опубліковано.")),
-    ("pvd_trigger_time", h(G, "app inventory 1.5 (0x12F4); capabilities pVDTrigTimestamps",
-        "The JK app's \"PVD Trig. Time\", in seconds (it counts tenths): by its name the time of \
-         a PVD trigger. Its meaning is not confirmed.",
-        "«PVD Trig. Time» застосунку JK, у секундах (рахує десяті частки): за назвою — час \
-         спрацювання PVD. Зміст не підтверджено.")),
-    ("charge_current_correction", h(G, "app inventory 1.5 (0x12FE); capabilities chrgCurCorrect",
-        "A correction factor of the charge current reading, by the vendor's name (\"Charg. Curr. \
-         Correct\"). How it is applied is not confirmed.",
-        "Коефіцієнт поправки показу струму заряду, за назвою виробника («Charg. Curr. Correct»). \
-         Як він застосовується, не підтверджено.")),
-    ("current_limiter", h(E,
-        "app inventory 1.5 (0x130C); capabilities parLimiter; article stLimiter",
-        "Whether the limiter of the current between parallel packs is acting now (the vendor's \
-         \"Par-Limiter\"). The setting \"Parallel current limiter disabled\" switches it off.",
-        "Чи діє зараз обмежувач струму між паралельними батареями («Par-Limiter» у виробника). \
-         Налаштування «Паралельний обмежувач струму вимкнено» вимикає його.")),
-    ("lcd_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
-        "Whether the display's buzzer alarm is triggered now, by its source and trigger value \
-         (the Alarm and Emergency settings).",
-        "Чи спрацювала зараз тривога зумера дисплея — за її джерелом і порогом увімкнення \
-         (налаштування «Тривоги, аварійний пуск»).")),
-    ("dry1_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
-        "Whether dry contact 1 is triggered now, by its source and trigger value (the Alarm and \
-         Emergency settings).",
-        "Чи спрацював зараз сухий контакт 1 — за його джерелом і порогом увімкнення (налаштування \
-         «Тривоги, аварійний пуск»).")),
-    ("dry2_alarm", h(E, "app inventory 1.5 (0x1313); capabilities switchStatus; article stAlarms",
-        "Whether dry contact 2 is triggered now, by its source and trigger value (the Alarm and \
-         Emergency settings).",
-        "Чи спрацював зараз сухий контакт 2 — за його джерелом і порогом увімкнення (налаштування \
-         «Тривоги, аварійний пуск»).")),
-    ("pack_balance_bit3", h(G, "app inventory 1.5 (0x1313 bits 3-4)",
-        "One of the two bits the JK app shows side by side as \"PACK Balance\" (bit 3 first): by \
-         its name the state of balancing between packs in parallel. What each value means is not \
-         confirmed, so the bit is shown as a number.",
-        "Один із двох бітів, які застосунок JK показує поруч як «PACK Balance» (біт 3 першим): за \
-         назвою — стан балансування між паралельними батареями. Що означає кожне значення, не \
-         підтверджено, тож біт показано числом.")),
-    ("pack_balance_bit4", h(G, "app inventory 1.5 (0x1313 bits 3-4)",
-        "The second of the two bits the JK app shows side by side as \"PACK Balance\" (after bit \
-         3): by its name the state of balancing between packs in parallel. What each value means \
-         is not confirmed, so the bit is shown as a number.",
-        "Другий із двох бітів, які застосунок JK показує поруч як «PACK Balance» (після біта 3): \
-         за назвою — стан балансування між паралельними батареями. Що означає кожне значення, не \
-         підтверджено, тож біт показано числом.")),
-    ("pack_balance_current", h(G, "app inventory 1.5 (0x1314)",
-        "By the JK app's label, the current of balancing between packs in parallel, in A (a \
-         signed byte in steps of 0.1 A). Its meaning is not confirmed on a device.",
-        "За підписом застосунку JK — струм балансування між паралельними батареями, в А (байт зі \
-         знаком, крок 0.1 А). На пристрої зміст не підтверджено.")),
+    // Wire Resistance
+    ("wire_resistance_", h(E, "register-map 2.5; article wireRes",
+        "The resistance of the busbar or cable between this cell and the next, in mΩ. Under \
+         current the BMS subtracts current × this resistance from the cell's reading. 0 means \
+         no correction and is the factory value; enter only a value you measured, as a guess \
+         distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the \
+         cells there are: a write past the cell count once coincided with both MOS switching \
+         off for a second.",
+        "Опір шини або кабелю між цією коміркою і наступною, у мОм. Під струмом BMS віднімає \
+         від показу комірки струм × цей опір. 0 — без поправки, заводське значення; вписуйте \
+         лише виміряне, бо вгадане спотворить напруги комірок під навантаженням. Межа \
+         0–2000 мОм. Записуйте лише слоти наявних комірок: запис за межами кількості комірок \
+         одного разу збігся з вимкненням обох MOS на секунду.")),
 
     // Device
     ("model", h(V, "register-map 4 (0x1400); app inventory 1.7",
@@ -1507,6 +1484,149 @@ static TABLE: &[(&str, Help)] = &[
          заводський») лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі \
          JK). Вікно показує його лише після «Показати»; щонайбільше 12 символів. Запишіть \
          новий.")),
+
+    // Commands
+    ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
+        "Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restarted \
+         within about a second, kept its settings and state of charge, and counted one more \
+         power-on. Over Bluetooth the code is not in V19.30's command list and has not been \
+         tried.",
+        "Перезапускає контролер BMS. Через Modbus це бачили: BMS відповіла, перезапустилася \
+         приблизно за секунду, зберегла налаштування й рівень заряду і додала одне ввімкнення \
+         до лічильника. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
+         випробовували.")),
+    ("shutdown", h(E, "register-map 5 (0x1604); bluetooth-jk02 6.6, 6.7",
+        "Turns the BMS off about a second after the command (from the firmware): the load loses \
+         power. Over Bluetooth the code is not in V19.30's command list and has not been tried.",
+        "Вимикає BMS приблизно за секунду після команди (з прошивки): навантаження лишається без \
+         живлення. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
+         випробовували.")),
+    ("factory_reset", h(E, "register-map 5 (0x1618); bluetooth-jk02 6.6, 6.7",
+        "Returns every setting to the factory defaults while keeping the voltage and current \
+         calibration (from the firmware, not tried). Every value you set has to be entered again. \
+         The full reset that also erases the calibration is never sent by this window. Over \
+         Bluetooth the code is not in V19.30's command list.",
+        "Повертає всі налаштування до заводських, зберігаючи калібрування напруги і струму (з \
+         прошивки, не випробувано). Усе, що ви налаштували, доведеться вводити знову. Повного \
+         скидання, що стирає й калібрування, це вікно ніколи не надсилає. Через Bluetooth цього \
+         коду немає в списку команд V19.30.")),
+    ("preset_ncm", h(E, "register-map 5 (0x160A); device-behaviour 2.2, 4",
+        "Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten with \
+         the preset's values (for example Cell OVP 4.200 V, Cell UVP 2.820 V, RCV 4.190 V), and \
+         the state of charge is estimated afresh from the cell voltages. Never load it on a \
+         LiFePO4 battery. Undoing it means writing every field back by hand. From the firmware; \
+         not tried.",
+        "Завантажує набір Li-ion (NCM): усі налаштування, крім адреси батареї, переписуються \
+         значеннями набору (наприклад OVP 4.200 В, UVP 2.820 В, RCV 4.190 В), а рівень заряду \
+         оцінюється заново з напруги комірок. Ніколи не завантажуйте його на батарею LiFePO4. \
+         Скасувати — лише записавши кожне поле назад вручну. З прошивки; не випробувано.")),
+    ("preset_lfp", h(V, "register-map 5 (0x160C); device-behaviour 2.2, 4; article chemPreset",
+        "Loads the LiFePO4 preset: every setting but the pack address is overwritten with the \
+         preset's values (Cell OVP 3.650 V, Cell UVP 2.500 V, RCV 3.450 V, capacity 200 Ah, \
+         charging allowed down to −10 °C, float mode off), and the state of charge is estimated \
+         afresh from the cell voltages (seen on a device over Modbus). Check the capacity and the \
+         low-temperature limits afterwards. Undoing it means writing every field back by hand.",
+        "Завантажує набір LiFePO4: усі налаштування, крім адреси батареї, переписуються \
+         значеннями набору (OVP 3.650 В, UVP 2.500 В, RCV 3.450 В, ємність 200 А·год, заряд \
+         дозволено до −10 °C, режим підтримки вимкнено), а рівень заряду оцінюється заново з \
+         напруги комірок (перевірено на пристрої через Modbus). Потім перевірте ємність і \
+         температурні межі. Скасувати — лише записавши кожне поле назад вручну.")),
+    ("preset_lto", h(E, "register-map 5 (0x160E); device-behaviour 2.2, 4",
+        "Loads the LTO (lithium titanate) preset: every setting but the pack address is \
+         overwritten (for example Cell OVP 2.700 V, Cell UVP 1.800 V, RCV 2.680 V), and the state \
+         of charge is estimated afresh. Only for LTO cells. Undoing it means writing every field \
+         back by hand. From the firmware; not tried.",
+        "Завантажує набір LTO (літій-титанат): усі налаштування, крім адреси батареї, \
+         переписуються (наприклад OVP 2.700 В, UVP 1.800 В, RCV 2.680 В), а рівень заряду \
+         оцінюється заново. Лише для комірок LTO. Скасувати — лише записавши кожне поле назад \
+         вручну. З прошивки; не випробувано.")),
+    ("emergency_on", h(E,
+        "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B); article emergency",
+        "Starts the emergency start: the discharge MOS turns on for the emergency duration even \
+         while a protection holds it off, so that an inverter can start from a battery that cut \
+         out on low voltage. The same code toggles, and a second one cancels it, so this window \
+         offers it only while \"Time left\" reads not running. The cells are already low: start \
+         charging at once. Seen over Modbus: the countdown started and a second command stopped \
+         it; the bypass of a protection and the Bluetooth command were not tried.",
+        "Вмикає аварійний пуск: MOS розряду вмикається на «Тривалість аварійного пуску», навіть \
+         коли захист тримає його вимкненим, щоб інвертор міг запуститися від батареї, яка \
+         відключилася через низьку напругу. Той самий код перемикає, і друга команда скасовує \
+         пуск, тож це вікно пропонує її, лише поки «Залишилось» показує «не діє». Комірки вже \
+         майже порожні: одразу починайте заряд. Через Modbus бачили, що відлік запускається, а \
+         друга команда його зупиняє; обхід захисту і команду через Bluetooth не випробовували.")),
+    ("emergency_off", h(V, "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B)",
+        "Cancels a running emergency start: it is the same code a second time (seen over Modbus: \
+         the time left went to 0). This window offers it only while the time left is above 0, \
+         since on a stopped one it could start it. Over Bluetooth not tried.",
+        "Скасовує аварійний пуск, що діє: це той самий код удруге (через Modbus перевірено: \
+         залишок упав до 0). Вікно пропонує його, лише поки залишок більший за 0, бо на \
+         зупиненому він міг би запустити пуск. Через Bluetooth не випробовували.")),
+    ("voltage_calibration", h(V, "register-map 5 (0x1600); device-behaviour 11; article voltCal",
+        "Tells the BMS the true pack voltage, in mV, measured with a good meter on the battery's \
+         own terminals with no current flowing; the BMS rescales its voltage readings (new factor \
+         = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so \
+         only a small correction is possible, about −1.5 % to +1.8 %. A wrong value gives wrong \
+         voltages to every protection. Over Bluetooth not tried.",
+        "Повідомляє BMS справжню напругу батареї, у мВ, виміряну добрим мультиметром на клемах \
+         самої батареї без струму; BMS змінює масштаб своїх вимірів напруги (новий коефіцієнт = \
+         старий × справжня ÷ виміряна). Результат поза 2.95–3.05 вона відхиляє (перевірено на \
+         пристрої), тож можлива лише мала поправка, приблизно від −1.5 % до +1.8 %. Хибне \
+         значення дає хибні напруги всім захистам. Через Bluetooth не випробовували.")),
+    ("current_calibration", h(E, "register-map 5 (0x1606); device-behaviour 11; article currCal",
+        "Calibrates the current reading, in mA. With no current flowing, send 0 (or anything \
+         below 51) to set the zero point; under a known load, send the true current to set the \
+         gain, which must stay within ±20 % (from the firmware, not tried). The state of charge \
+         is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.",
+        "Калібрує показ струму, у мА. Без струму надішліть 0 (або будь-що менше за 51), щоб \
+         задати нуль; під відомим навантаженням — справжній струм, щоб задати коефіцієнт, який \
+         має лишатися в межах ±20 % (з прошивки, не випробувано). Рівень заряду рахується саме з \
+         цього показу: калібруйте лише за надійними струмовими кліщами або шунтом.")),
+    ("soc_calibration", h(E,
+        "register-map 5 (0x1630); device-behaviour 2.2; bluetooth-jk02 6.6; bench 2026-12-21",
+        "Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's release \
+         notes). V19.30 answered \"not supported\" (seen on the bench), so on this firmware the \
+         state of charge cannot be set from outside: it corrects itself at the next full charge.",
+        "Задає рівень заряду, 1–99 %, на прошивках з V19.36 (за нотатками виробника до випуску). \
+         V19.30 відповіла «не підтримується» (перевірено на стенді), тож на цій прошивці задати \
+         рівень заряду ззовні не можна: він виправляється на наступному повному заряді.")),
+    ("soh_calibration", h(E, "register-map 5 (0x1632); bluetooth-jk02 6.6; bench 2026-12-21",
+        "Sets the state of health, 50–100 %, on firmware V19.36 and later (the vendor's release \
+         notes call it battery capacity calibration). V19.30 answered \"not supported\" (seen on \
+         the bench).",
+        "Задає стан батареї (SOH), 50–100 %, на прошивках з V19.36 (нотатки виробника до випуску \
+         називають це калібруванням ємності батареї). V19.30 відповіла «не підтримується» \
+         (перевірено на стенді).")),
+    ("cycle_capacity_calibration", h(G,
+        "register-map 5 (0x1634, marked ?); app inventory 2.2 (0x70); bench 2026-12-21",
+        "By the JK app's label (\"CycleCapacity Cal.\"), it writes the total charged capacity \
+         counter, in mAh; the vendor's release notes for V19.36 mention \"cycle capacity \
+         writing\". Which counter it sets is not confirmed. V19.30 answered \"not supported\", \
+         and the counters stayed as they were (seen on the bench).",
+        "За підписом застосунку JK («CycleCapacity Cal.») — записує лічильник загальної \
+         зарядженої ємності, у мА·год; нотатки виробника до V19.36 згадують «запис циклової \
+         ємності». Який саме лічильник вона задає, не підтверджено. V19.30 відповіла «не \
+         підтримується», і лічильники лишилися як були (перевірено на стенді).")),
+    ("heater_test", h(G,
+        "app inventory 2.2 (0x6D); register-map 5; bluetooth-jk02 6.6; bench 2026-12-21",
+        "The JK app's \"Heater Test\" button: by its name a test run of the heater. What it does \
+         is not confirmed, and the jkbms docs list the code among the service functions not to \
+         use. V19.30 answered \"not supported\" and the heater stayed off (seen on the bench).",
+        "Кнопка «Heater Test» застосунку JK: за назвою — пробний запуск нагрівача. Що вона \
+         робить, не підтверджено, а документація jkbms відносить цей код до службових функцій, \
+         яких не варто вживати. V19.30 відповіла «не підтримується», і нагрівач лишився вимкненим \
+         (перевірено на стенді).")),
+    ("clock", h(V,
+        "register-map 5 (0x1612); app inventory 2.2; bench 2026-12-21 (UTC+8); article timeCal",
+        "Sets the BMS's clock. The value is unix time; the BMS stores it as seconds since \
+         2020-01-01 00:00 China time (UTC+8), the base a V19.30 unit was found to use on the \
+         bench and the one the JK app writes. Empty sends this PC's time at the moment of \
+         sending. The clock only stamps the event log, so a drift does no harm. Seen over Modbus; \
+         over Bluetooth not tried.",
+        "Виставляє годинник BMS. Значення — час Unix; BMS зберігає його як секунди від 2020-01-01 \
+         00:00 за часом Китаю (UTC+8) — таку основу показав пристрій V19.30 на стенді, і так його \
+         пише застосунок JK. Порожнє поле надсилає час цього ПК у мить надсилання. Годинник лише \
+         ставить час на записах журналу, тож розбіжність не шкодить. Через Modbus перевірено; \
+         через Bluetooth не випробовували.")),
 ];
 
 #[cfg(test)]
@@ -1518,14 +1638,6 @@ mod tests {
     fn keys() -> impl Iterator<Item = &'static str> {
         FIELDS.iter().map(|f| f.key).chain(COMMANDS.iter().map(|c| c.key))
     }
-
-    /// The keys whose texts are not written yet: shrinks to nothing.
-    #[rustfmt::skip]
-    const MISSING: &[&str] = &[
-        "clock", "current_calibration", "cycle_capacity_calibration", "emergency_off",
-        "emergency_on", "factory_reset", "heater_test", "preset_lfp", "preset_lto", "preset_ncm",
-        "shutdown", "soc_calibration", "soh_calibration", "voltage_calibration",
-    ];
 
     #[test]
     fn lookup_takes_fields_commands_and_families() {
@@ -1546,16 +1658,12 @@ mod tests {
         assert_eq!(entry_key("lead_resistance_alarms"), "lead_resistance_alarms");
     }
 
-    /// Every field and every command has its help in both languages, but those still listed
-    /// as missing; a key is never both.
+    /// Every field and every command has its help, in both languages, from a named source.
     #[test]
     fn every_key_has_help() {
-        let mut missing: Vec<&str> = keys().filter(|k| help(k).is_none()).collect();
-        missing.sort_unstable();
-        let mut want = MISSING.to_vec();
-        want.sort_unstable();
-        assert_eq!(missing, want);
-        for k in keys().filter(|k| !MISSING.contains(k)) {
+        let missing: Vec<&str> = keys().filter(|k| help(k).is_none()).collect();
+        assert_eq!(missing, Vec::<&str>::new(), "keys without help");
+        for k in keys() {
             let h = help(k).unwrap();
             assert!(!h.text.0.trim().is_empty() && !h.text.1.trim().is_empty(), "{k}");
             assert!(!h.source.trim().is_empty(), "{k}");
@@ -1583,6 +1691,7 @@ mod tests {
         let cyrillic = |s: &str| s.chars().any(|c| ('\u{400}'..='\u{4FF}').contains(&c));
         for (k, h) in TABLE {
             assert!(!cyrillic(h.text.0), "{k}: Ukrainian in the English text");
+            assert!(!h.text.0.contains(['«', '»']), "{k}: Ukrainian quotes in the English text");
             assert!(cyrillic(h.text.1), "{k}: the Ukrainian text is not Ukrainian");
             for s in [h.text.0, h.text.1, h.source] {
                 let low = s.to_lowercase();

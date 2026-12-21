@@ -745,6 +745,11 @@ mod tests {
         assert_eq!(lines.next(), None);
         let wire = key_help("wire_resistance_17").unwrap();
         assert!(wire.contains("register 0x10C8, code 0x23"), "{wire}");
+        let pass = key_help("bt_passcode").unwrap();
+        assert!(pass.starts_with("bt_passcode: Bluetooth passcode\n"), "{pass}");
+        let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        let Value::Text(code) = field("bt_passcode").unwrap().read(&info) else { panic!() };
+        assert!(!pass.contains(code.as_str()), "{pass}");
         let restart = key_help("restart").unwrap();
         assert!(restart.starts_with("restart: Restart the BMS\n"), "{restart}");
         assert!(restart.ends_with("meaning: seen on a device"), "{restart}");

@@ -6,12 +6,12 @@
 use super::i18n::Lang;
 use super::theme::{self, Pal};
 use eframe::egui::{
-    self, Align2, FontFamily, FontId, Frame, Margin, Popup, PopupCloseBehavior, RichText, Sense,
-    Stroke, vec2,
+    self, Align2, FontFamily, FontId, Frame, Margin, Popup, PopupCloseBehavior, Rect, Response,
+    RichText, Sense, Stroke, pos2, vec2,
 };
 use jkpulse::help::{facts, help};
 
-/// The «i»'s circle: no taller than a 13 px label's line, so no row grows by it.
+/// The «i»'s circle: no taller than a 14.5 px label's line, so no card row grows by it.
 pub(super) const SIZE: f32 = 14.0;
 /// The popup's text width.
 const WIDTH: f32 = 380.0;
@@ -21,10 +21,30 @@ pub fn id(key: &str) -> egui::Id {
     egui::Id::unique(("jkpulse-help", key))
 }
 
-/// The «i» of `key`; nothing for a key without help. Hover: «Докладніше» / "More".
+/// The «i» of `key`, the next widget of `ui`'s layout; nothing for a key without help.
 pub fn button(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str) {
+    if help(key).is_some() {
+        let (rect, r) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
+        draw(ui, p, l, key, rect, r);
+    }
+}
+
+/// The «i» of `key` right of `label` (a small label's response, in a layout that is not
+/// justified: its rect is its text's), centred on it and taking no room in the layout: the
+/// label's line keeps its height (a horizontal row would raise it to egui's 18 px interact
+/// height).
+pub fn beside(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, label: &Response) {
+    if help(key).is_some() {
+        let x = label.rect.right() + ui.spacing().item_spacing.x + SIZE / 2.0;
+        let rect = Rect::from_center_size(pos2(x, label.rect.center().y), vec2(SIZE, SIZE));
+        let r = ui.interact(rect, id(key).with("i"), Sense::click());
+        draw(ui, p, l, key, rect, r);
+    }
+}
+
+/// The «i» in `rect` with its response `r`, and its popup. Hover: «Докладніше» / "More".
+fn draw(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, rect: Rect, r: Response) {
     let Some(h) = help(key) else { return };
-    let (rect, r) = ui.allocate_exact_size(vec2(SIZE, SIZE), Sense::click());
     let more = l.t("More", "Докладніше");
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, more));
     let open = Popup::is_id_open(ui.ctx(), id(key));
@@ -131,8 +151,8 @@ mod tests {
         vec![vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)]]
     }
 
-    /// The «i» changes no row's height: a card row's, nor a line of the small labels it
-    /// follows on the Overview (13 px), the Cells tiles (13 px) and the Cells note (12.5 px).
+    /// The «i» changes no row's height: a card row's (`button` after the label), nor the
+    /// small labels of the Overview's readings and the Cells tiles (`beside`, no room taken).
     #[test]
     fn the_i_keeps_the_row_height() {
         let ctx = ctx();
@@ -140,25 +160,38 @@ mod tests {
         let (with, circle, _) = frame(&ctx, Some("cell_ovp"), vec![]);
         assert!(circle.is_some(), "the «i» is drawn");
         assert_eq!(with, plain);
+        // A reading: its 13 px name and the value below, as two plain labels, against
+        // `big_value` with the «i» beside the name.
         let p = theme::light();
-        for size in [12.5, 13.0, 14.5] {
-            let line = |i: bool| {
-                let mut h = 0.0;
-                let input = egui::RawInput::default();
-                let mut out = ctx.run_ui(input, |ui| {
-                    let r = ui.horizontal(|ui| {
-                        theme::note(ui, p, "Spread", size);
-                        if i {
-                            button(ui, p, Lang::En, "cell_delta");
-                        }
+        let reading = |i: bool| {
+            let (mut h, mut name, mut circle) = (0.0, Rect::NOTHING, None);
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let top = ui.cursor().top();
+                if i {
+                    theme::big_value(ui, p, "Spread", "2 mV", SIZE + 8.0, |ui, r| {
+                        name = r.rect;
+                        beside(ui, p, Lang::En, "cell_delta", r);
                     });
-                    h = r.response.rect.height();
-                });
-                out.textures_delta.clear();
-                h
-            };
-            assert_eq!(line(true), line(false), "{size} px");
-        }
+                } else {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Spread").size(13.0));
+                        ui.label(RichText::new("2 mV").size(19.0).family(theme::bold()));
+                    });
+                }
+                h = ui.cursor().top() - top;
+            });
+            out.textures_delta.clear();
+            for s in &out.shapes {
+                if let egui::Shape::Circle(c) = &s.shape {
+                    circle = Some(c.center);
+                }
+            }
+            (h, name, circle)
+        };
+        let ((h0, ..), (h1, name, circle)) = (reading(false), reading(true));
+        assert_eq!(h1, h0, "the reading's height");
+        let c = circle.expect("the «i» beside the name");
+        assert!(c.x > name.right() && (c.y - name.center().y).abs() < 0.5, "{c:?} by {name:?}");
     }
 
     /// A click opens the popup with the text and the facts line; Esc closes it; a click

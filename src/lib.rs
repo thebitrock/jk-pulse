@@ -4,6 +4,7 @@ pub mod csv;
 pub mod fields;
 pub mod frame;
 pub mod guard;
+pub mod help;
 pub mod hub;
 pub mod link;
 pub mod session;

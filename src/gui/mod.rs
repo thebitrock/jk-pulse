@@ -7,6 +7,7 @@ mod device;
 mod devices;
 mod edit;
 mod frame;
+mod help;
 mod i18n;
 mod model;
 mod overview;
@@ -812,6 +813,8 @@ struct Shot {
     scan: Scan,
     /// The demo device records a CSV (into the shots' folder).
     rec: bool,
+    /// The help popup of this key open (`help-…`).
+    help: Option<&'static str>,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -927,7 +930,8 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// window drawn as maximized (`max-…`); the README's pictures, with the showcase telemetry
 /// (`show-…`); most pages at the minimum size (`min-…`, the Status page also at its middle and
 /// end, the top bar also dark, the Device and Service pages also with an edit, the Settings
-/// page's Data group and a protocol's list).
+/// page's Data group and a protocol's list); a help popup open on the Settings, Status and
+/// Service pages (`help-…`).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -956,6 +960,7 @@ fn shot_list() -> Vec<Shot> {
             devices: 1,
             scan: Scan::Idle,
             rec: false,
+            help: None,
         }
     };
     let mut v = Vec::new();
@@ -1120,6 +1125,17 @@ fn shot_list() -> Vec<Shot> {
         let two = shot("two-", Page::Devices, Light, lang, Vector, Align::Min, false);
         v.push(show(Shot { devices: 2, scan: Scan::Found, rec: true, ..two }));
     }
+    // A help popup open on the Settings, Status and Service pages (`help-…`).
+    for theme in [Light, Dark] {
+        for lang in [Lang::Uk, Lang::En] {
+            let open = [(Page::Settings, "cell_ovp"), (Page::Status, "pack_current")];
+            for (page, key) in open.into_iter().chain([(Page::Service, "restart")]) {
+                let s = shot("help-", page, theme, lang, Vector, Align::Min, false);
+                let group = (page == Page::Settings).then_some("Voltage");
+                v.push(Shot { help: Some(key), group, ..s });
+            }
+        }
+    }
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
     v.push(Shot { long_name: true, wide: true, ..wide });
@@ -1248,6 +1264,12 @@ impl App {
             } else if s.wide {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1600.0, 900.0)));
             }
+        }
+        match s.help {
+            // Opened before the page is drawn, each frame: the «i» keeps it open.
+            Some(key) if t > 0 => egui::Popup::open_id(ctx, help::id(key)),
+            _ if t == 0 => egui::Popup::close_all(ctx),
+            _ => {}
         }
         if t == 15 {
             let path = dir.join(format!("{}.ppm", s.name));

@@ -1,9 +1,10 @@
 //! The Status page: every set bit of the alarm word in words, with the release countdowns, on
 //! top; then every telemetry field the Cells page does not show (the app's status tab).
 
+use super::help;
 use super::i18n::Lang;
 use super::model;
-use super::theme::{GAP, Pal, bold, card, row, separator, value, value_wrap};
+use super::theme::{GAP, Pal, bold, card, separator, value, value_wrap};
 use eframe::egui::{self, Align, Layout, RichText};
 use jkpulse::values::Words;
 
@@ -43,7 +44,8 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
     let rows = model::status_rows(t, l);
     card(ui, p, |ui| {
         for (i, (f, v)) in rows.iter().enumerate() {
-            row(ui, p, l.t(f.label.0, f.label.1), i + 1 == rows.len(), |ui| {
+            let last = i + 1 == rows.len();
+            help::row(ui, p, l, l.t(f.label.0, f.label.1), f.key, last, |ui| {
                 // A bitmask's names wrap: none is cut off.
                 match f.words() {
                     Some(Words::Bits(_) | Words::Indexes { .. }) => value_wrap(ui, p, v),

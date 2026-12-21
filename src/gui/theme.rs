@@ -261,9 +261,22 @@ pub fn row(
     last: bool,
     right: impl FnOnce(&mut egui::Ui),
 ) {
+    row_after(ui, p, label, last, |_| {}, right);
+}
+
+/// `row` with `after` added right after the label (a field's «i», `help::row`).
+pub fn row_after(
+    ui: &mut egui::Ui,
+    p: Pal,
+    label: &str,
+    last: bool,
+    after: impl FnOnce(&mut egui::Ui),
+    right: impl FnOnce(&mut egui::Ui),
+) {
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
         ui.label(RichText::new(label).size(14.5).color(p.muted));
+        after(ui);
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
     if !last {
@@ -326,10 +339,20 @@ pub fn columns(ui: &mut egui::Ui, ratio: f32, mut add: impl FnMut(&mut egui::Ui,
     ui.allocate_rect(Rect::from_min_max(r.min, pos2(r.max.x, bottom)), Sense::hover());
 }
 
-/// A reading: its name small and muted, the value below, bold.
-pub fn big_value(ui: &mut egui::Ui, p: Pal, label: &str, value: impl Into<String>) {
+/// A reading: its name small and muted, `after` beside it (a field's «i»), the value below,
+/// bold.
+pub fn big_value(
+    ui: &mut egui::Ui,
+    p: Pal,
+    label: &str,
+    value: impl Into<String>,
+    after: impl FnOnce(&mut egui::Ui),
+) {
     ui.vertical(|ui| {
-        ui.label(RichText::new(label).size(13.0).color(p.muted));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(label).size(13.0).color(p.muted));
+            after(ui);
+        });
         ui.label(RichText::new(value).size(19.0).family(bold()).color(p.text));
     });
 }

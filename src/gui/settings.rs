@@ -7,9 +7,10 @@
 //! Service pages: every write and command of the window goes through `apply` and `write`.
 
 use super::edit::{Check, Edit, Stage, plain};
+use super::help;
 use super::i18n::Lang;
 use super::model::value_of;
-use super::theme::{self, Pal, bold, card, note, primary, row, tab, value};
+use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
@@ -222,7 +223,7 @@ pub fn show(
                     editing(ui, p, l, e, (s, info, name), busy, None, &mut act);
                     ui.add_space(6.0);
                 }
-                None => row(ui, p, &label(l, f), n + 1 == rows.len(), |ui| {
+                None => help::row(ui, p, l, &label(l, f), f.key, n + 1 == rows.len(), |ui| {
                     if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
                         act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
@@ -304,6 +305,7 @@ pub(super) fn editing(
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(label(l, f)).size(14.5).family(bold()).color(p.text));
+            help::button(ui, p, l, f.key);
             if e.stage != Stage::Editing {
                 // What was written, in every stage after it.
                 let new = f.parse(&e.text).map_or_else(|_| "?".into(), |v| shown(l, f, &v));

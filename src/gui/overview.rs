@@ -1,10 +1,11 @@
 //! The Overview page as the approved mock-up: the SOC card and the temperatures left; cells,
 //! capacity, switches, charge stage, cycles and alarms right, the model line below them.
 
+use super::help;
 use super::i18n::{Lang, signed};
 use super::model::{self, Cells, Flow, Overview};
 use super::theme::{
-    self, GAP, Pal, big_value, bold, card, note, pill, row, separator, two_cols, value,
+    self, GAP, Pal, big_value, bold, card, note, pill, separator, two_cols, value,
 };
 use eframe::egui::{
     self, Align, CursorIcon, FontFamily, FontId, Frame, Label, Layout, Margin, Rect, RichText,
@@ -80,7 +81,8 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     ui.add_space(14.0);
     ui.columns(3, |c| {
         let v = format!("{:.2} {}", o.volts, l.unit("V"));
-        big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v);
+        let i = |key| move |ui: &mut egui::Ui| help::button(ui, p, l, key);
+        big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v, i("pack_voltage"));
         let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));
         // While current flows, the protection it runs against: "Струм, межа 80 А".
         let current = match o.limit_a {
@@ -88,9 +90,9 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
                 l.unit("A")),
             None => l.t("Current", "Струм").into(),
         };
-        big_value(&mut c[1], p, &current, a);
+        big_value(&mut c[1], p, &current, a, i("pack_current"));
         let w = format!("{:.0} {}", o.watts, l.unit("W"));
-        big_value(&mut c[2], p, l.t("Power", "Потужність"), w);
+        big_value(&mut c[2], p, l.t("Power", "Потужність"), w, i("pack_power"));
     });
 }
 
@@ -103,10 +105,10 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
         let t = i.map(|i| o.temps[i].map_or("NA".into(), |c| signed(c, 1).replace('+', "")));
         format!("{} °C", t.join(" / "))
     };
-    row(ui, p, "T1 / T2 / MOSFET", false, |ui| {
+    help::row(ui, p, l, "T1 / T2 / MOSFET", "temperature_1", false, |ui| {
         value(ui, p, three([0, 1, 5]));
     });
-    row(ui, p, "T3 / T4 / T5", true, |ui| {
+    help::row(ui, p, l, "T3 / T4 / T5", "temperature_3", true, |ui| {
         value(ui, p, three([2, 3, 4]));
     });
 }
@@ -114,27 +116,27 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
 /// The right card's rows; true when the cells row was clicked.
 fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     let mut go = false;
-    row(ui, p, l.t("Cells", "Комірки"), false, |ui| {
+    help::row(ui, p, l, l.t("Cells", "Комірки"), "cell_delta", false, |ui| {
         let more = Label::new(RichText::new("›").size(18.0).color(p.muted)).sense(Sense::click());
         go |= ui.add(more).on_hover_cursor(CursorIcon::PointingHand).clicked();
         value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
         go |= mini_cells(ui, p, c).on_hover_cursor(CursorIcon::PointingHand).clicked();
     });
-    row(ui, p, l.t("Capacity", "Ємність"), false, |ui| {
+    help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
         value(ui, p, format!("{:.1} {of} {:.1} {ah}", o.remaining_ah, o.nominal_ah));
     });
     switches(ui, p, l, o, c);
-    row(ui, p, l.t("Charge stage", "Стадія заряду"), false, |ui| {
+    help::row(ui, p, l, l.t("Charge stage", "Стадія заряду"), "charge_stage", false, |ui| {
         match o.stage {
             Some((en, uk)) => value(ui, p, l.t(en, uk)),
             None => ui.label(RichText::new("—").size(14.5).color(p.muted)),
         };
     });
-    row(ui, p, l.t("Cycles, SOH", "Цикли, SOH"), false, |ui| {
+    help::row(ui, p, l, l.t("Cycles, SOH", "Цикли, SOH"), "cycle_count", false, |ui| {
         value(ui, p, format!("{}, {:.0} %", o.cycles, o.soh));
     });
-    row(ui, p, l.t("Alarms", "Тривоги"), true, |ui| {
+    help::row(ui, p, l, l.t("Alarms", "Тривоги"), "alarms", true, |ui| {
         if o.alarms.is_empty() {
             ui.label(RichText::new(l.t("none", "немає")).size(14.5).family(bold()).color(p.green));
         } else {
@@ -158,6 +160,9 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     }
     go
 }
+
+/// The switches row's «i»: the charge MOS, the first of its pills.
+const SWITCHES: &str = "charge_mos_on";
 
 /// The switches row: the charge and discharge MOSFETs, the pre-discharge while on and the
 /// balancer as pills, beside the label when they fit, else on a line of their own under it.
@@ -195,6 +200,8 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     ];
     let pills: Vec<_> = pills.into_iter().flatten().collect();
     let label = l.t("Switches", "Ключі");
+    // The «i» and its gap.
+    let i = help::SIZE + ui.spacing().item_spacing.x;
     // A pill is its text and 9 px on each side; 16 px at least between the label and them.
     let width = |t: &str, size, fam| {
         let font = FontId::new(size, fam);
@@ -203,7 +210,8 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     let gap = ui.spacing().item_spacing.x;
     let widths: Vec<f32> = pills.iter().map(|x| width(&x.0, 13.0, bold()) + 18.0 + gap).collect();
     let need: f32 = widths.iter().sum();
-    let fits = width(label, 14.5, FontFamily::Proportional) + 16.0 + need < ui.available_width();
+    let label_w = width(label, 14.5, FontFamily::Proportional) + i;
+    let fits = label_w + 16.0 + need < ui.available_width();
     let add = |ui: &mut egui::Ui, (text, fg, bg, hover): &(String, _, _, Option<&str>)| {
         let r = ui.scope(|ui| pill(ui, text, *fg, *bg)).response;
         if let Some(h) = hover {
@@ -212,11 +220,12 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     };
     if fits {
         // Right to left: the balancer first.
-        return row(ui, p, label, false, |ui| pills.iter().rev().for_each(|x| add(ui, x)));
+        let pills_rtl = |ui: &mut egui::Ui| pills.iter().rev().for_each(|x| add(ui, x));
+        return help::row(ui, p, l, label, SWITCHES, false, pills_rtl);
     }
     // On lines of their own, left to right, as many on a line as fit (a pill is a frame: egui's
     // wrapping layout cannot move it whole to the next line).
-    row(ui, p, label, true, |_| {});
+    help::row(ui, p, l, label, SWITCHES, true, |_| {});
     let (max, mut from, mut used) = (ui.available_width(), 0, 0.0);
     for i in 0..=pills.len() {
         if i == pills.len() || (used + widths[i] > max && i > from) {

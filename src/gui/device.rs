@@ -6,6 +6,7 @@
 
 use super::Page;
 use super::edit::Edit;
+use super::help;
 use super::i18n::Lang;
 use super::model::value_of;
 use super::service;
@@ -261,7 +262,7 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
             }
             ui.add_space(6.0);
         }
-        None => row(ui, p, &label(l, f), last, |ui| {
+        None => help::row(ui, p, l, &label(l, f), f.key, last, |ui| {
             let frame = frame_of(f, cx.s, cx.info);
             if f.write.is_some() && change(ui, p, l, cx.lock.as_deref()) {
                 cx.act = Some(Act::Start(Edit::new(i, f, &f.read(frame))));
@@ -290,7 +291,7 @@ fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
     let now = crate::unix_now();
     let drift = rtc.map(|(raw, age)| drift(raw, (now - age.as_secs_f64()).round() as i64));
     let bms = drift.map_or_else(|| "—".into(), |d| utc(now as i64 + d));
-    row(ui, p, l.t("BMS, UTC", "BMS, UTC"), false, |ui| {
+    help::row(ui, p, l, l.t("BMS, UTC", "BMS, UTC"), "rtc", false, |ui| {
         value(ui, p, bms);
     });
     row(ui, p, l.t("This PC, UTC", "Цей ПК, UTC"), false, |ui| {
@@ -308,10 +309,13 @@ fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
             service::command(ui, p, l, e, frames, cx.busy, service::Input::Now, &mut cx.act)
         }
         None => {
-            let t = l.t("Sync to this PC…", "Синхронізувати з цим ПК…");
-            if small(ui, p, t, cx.lock.as_deref()) {
-                cx.act = Some(Act::Start(Edit::new_command(i, sync)));
-            }
+            ui.horizontal(|ui| {
+                let t = l.t("Sync to this PC…", "Синхронізувати з цим ПК…");
+                if small(ui, p, t, cx.lock.as_deref()) {
+                    cx.act = Some(Act::Start(Edit::new_command(i, sync)));
+                }
+                help::button(ui, p, l, sync.key);
+            });
         }
     }
 }

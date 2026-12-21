@@ -7,9 +7,10 @@
 //! command cancels it): On and Off go only as the fresh time left says.
 
 use super::edit::{Edit, Stage};
+use super::help;
 use super::i18n::Lang;
 use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked, said, small};
-use super::theme::{self, GAP, Pal, bold, card, note, pill, row, separator, value};
+use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
 use jkpulse::hub::{Hub, LinkState};
@@ -112,11 +113,12 @@ pub fn show(
         );
         note(ui, p, why, 13.0);
         ui.add_space(4.0);
-        row(ui, p, l.t("Time left", "Залишилось"), false, |ui| {
+        let left_key = "emergency_time_left";
+        help::row(ui, p, l, l.t("Time left", "Залишилось"), left_key, false, |ui| {
             value(ui, p, left.map_or_else(|| "—".into(), |s| time_left(l, s)));
         });
         let set = num("emergency_duration", info);
-        row(ui, p, l.t("Duration", "Тривалість"), true, |ui| {
+        help::row(ui, p, l, l.t("Duration", "Тривалість"), "emergency_duration", true, |ui| {
             value(ui, p, set.map_or_else(|| "—".into(), |m| format!("{m} {}", l.unit("min"))));
         });
         ui.add_space(6.0);
@@ -126,6 +128,8 @@ pub fn show(
                 if small(ui, p, l.t(c.label.0, c.label.1), lock.as_deref().or(gate(key))) {
                     act = Some(Act::Start(Edit::new_command(i, c)));
                 }
+                help::button(ui, p, l, key);
+                ui.add_space(6.0);
             }
         });
         for key in EMERGENCY {
@@ -204,8 +208,15 @@ fn command_row(
             run = small(ui, p, l.t("Run…", "Виконати…"), lock);
             marks(ui, p, l, c, info);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                // The «i» right after the label, its room kept: a label wrapped on a narrow
+                // page never pushes it onto the marks.
+                let room = ui.available_width() - help::SIZE - ui.spacing().item_spacing.x;
                 let t = RichText::new(l.t(c.label.0, c.label.1)).size(14.5).color(p.muted);
-                ui.add(egui::Label::new(t).wrap());
+                ui.scope(|ui| {
+                    ui.set_max_width(room);
+                    ui.add(egui::Label::new(t).wrap());
+                });
+                help::button(ui, p, l, c.key);
             });
         });
     });
@@ -259,6 +270,10 @@ pub(super) fn command(
         ui.horizontal(|ui| {
             let label = RichText::new(l.t(cmd.label.0, cmd.label.1)).size(14.5).family(bold());
             ui.label(label.color(p.text));
+            // The emergency start's «i» is by its buttons, drawn above this row.
+            if !EMERGENCY.contains(&cmd.key) {
+                help::button(ui, p, l, cmd.key);
+            }
             if cmd.enc.is_none() {
                 return;
             }

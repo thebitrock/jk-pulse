@@ -10,6 +10,7 @@ use jkpulse::csv;
 use jkpulse::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
 use jkpulse::frame::{AckStatus, Frame, Request};
 use jkpulse::guard::{Missing, guard_ok, list, named, pick, service_ok};
+use jkpulse::help::{facts, help};
 use jkpulse::link::{DeviceEvent, drive};
 use jkpulse::session::Event;
 use std::collections::{HashMap, HashSet};
@@ -22,6 +23,8 @@ const USAGE: &str = "usage:
   jkpulse                               the window: devices, readings, settings, charts
   jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
   jkpulse keys                          every field key and command
+  jkpulse keys KEY                      one key's help: what it is and does, then its range,
+                                        write guard, register and code
   jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
                                         a code with its name: `port_switch = 0 (CAN)`; the
                                         value is the first word after `= `
@@ -120,6 +123,7 @@ fn main() {
             keys();
             Ok(())
         }
+        ["keys", key] => key_help(key).map(|h| println!("{h}")),
         ["info", name] => info(name, a.flags.contains("--show-passcodes")),
         ["watch", name] => watch(name, opt("--csv")),
         ["get", name, keys @ ..] if !keys.is_empty() => get(name, keys),
@@ -168,6 +172,17 @@ fn keys() {
     for c in COMMANDS {
         println!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, note(c.verified), c.label.0);
     }
+}
+
+/// `keys KEY`: the key and its label, its help (English) and the facts line under it.
+fn key_help(key: &str) -> Result<String, String> {
+    let label = match (field(key), fields::command(key)) {
+        (Some(f), _) => f.label.0,
+        (_, Some(c)) => c.label.0,
+        _ => return Err(format!("unknown key {key:?} (`jkpulse keys` lists them)")),
+    };
+    let h = help(key).ok_or_else(|| format!("{key}: no help yet"))?;
+    Ok(format!("{key}: {label}\n{}\n{}", h.text.0, facts(key, false).unwrap_or_default()))
 }
 
 fn known(key: &str) -> Result<&'static Field, String> {
@@ -716,6 +731,25 @@ mod tests {
         assert!(!heard(&both, "JK-01", true));
         // ...and `pick` refuses to choose between the two.
         assert!(pick(&both, "JK-01").is_err());
+    }
+
+    /// `keys KEY`: the label, the text and the facts line of a field, a wire slot and a
+    /// command; a passcode's without a value; an unknown key refused.
+    #[test]
+    fn keys_prints_one_keys_help() {
+        let ovp = key_help("cell_ovp").unwrap();
+        let mut lines = ovp.lines();
+        assert_eq!(lines.next(), Some("cell_ovp: Cell OVP (over-voltage protection)"));
+        assert!(lines.next().unwrap().starts_with("Cell over-voltage protection."));
+        assert!(lines.next().unwrap().starts_with("1.2…4.4 V · write: Careful"));
+        assert_eq!(lines.next(), None);
+        let wire = key_help("wire_resistance_17").unwrap();
+        assert!(wire.contains("register 0x10C8, code 0x23"), "{wire}");
+        let restart = key_help("restart").unwrap();
+        assert!(restart.starts_with("restart: Restart the BMS\n"), "{restart}");
+        assert!(restart.ends_with("meaning: seen on a device"), "{restart}");
+        let e = key_help("nope").unwrap_err();
+        assert!(e.starts_with("unknown key \"nope\""), "{e}");
     }
 
     #[test]

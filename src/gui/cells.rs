@@ -1,6 +1,7 @@
 //! The Cells page as the approved mock-up: four tiles, then each cell's deviation from the
 //! average as a bar about a centre line, its lead's resistance, and the explanation below.
 
+use super::help;
 use super::i18n::{Lang, signed};
 use super::model::{self, Balance, Cell, Cells};
 use super::theme::{self, Pal, bold, card, note};
@@ -56,6 +57,15 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
         );
     }
     note(ui, p, text, 12.5);
+    // The help of what the rows show: they have no labels of their own.
+    ui.horizontal_wrapped(|ui| {
+        for key in ["cell_01", "lead_resistance_01", "lead_resistance_alarms"] {
+            let f = jkpulse::fields::field(key).expect("in the table");
+            note(ui, p, l.t(f.label.0, f.label.1), 12.5);
+            help::button(ui, p, l, key);
+            ui.add_space(10.0);
+        }
+    });
 }
 
 /// Spread, average, the lowest and highest cells, the balancer.
@@ -71,19 +81,24 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     } else {
         l.t("idle", "чекає").into()
     };
+    let min_max = format!("{} / {}", no(|x| x.is_min), no(|x| x.is_max));
+    // Each with the «i» of the field it shows.
     let tiles = [
-        (l.t("Spread", "Розкид"), format!("{:.0} {}", c.spread_mv, l.unit("mV"))),
-        (l.t("Average", "Середнє"), format!("{:.3} {}", c.avg, l.unit("V"))),
-        (l.t("Min / max", "Мін / макс"), format!("{} / {}", no(|x| x.is_min), no(|x| x.is_max))),
-        (l.t("Balancer", "Балансир"), balancer),
+        (l.t("Spread", "Розкид"), "cell_delta", format!("{:.0} {}", c.spread_mv, l.unit("mV"))),
+        (l.t("Average", "Середнє"), "cell_average", format!("{:.3} {}", c.avg, l.unit("V"))),
+        (l.t("Min / max", "Мін / макс"), "cell_min_index", min_max),
+        (l.t("Balancer", "Балансир"), "balance_state", balancer),
     ];
     ui.columns(4, |cols| {
-        for (col, (label, v)) in cols.iter_mut().zip(tiles) {
+        for (col, (label, key, v)) in cols.iter_mut().zip(tiles) {
             let tile = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border));
             let tile = tile.corner_radius(theme::R_CARD);
             tile.inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
                 ui.set_width(ui.available_width());
-                note(ui, p, label, 13.0);
+                ui.horizontal(|ui| {
+                    note(ui, p, label, 13.0);
+                    help::button(ui, p, l, key);
+                });
                 ui.label(RichText::new(v).size(18.0).family(bold()).color(p.text));
             });
         }

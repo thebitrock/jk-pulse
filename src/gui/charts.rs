@@ -201,6 +201,15 @@ fn recording(
                      назву.",
                 )
                 .into(),
+            // `App::saved`: rfd answered at once, so no dialog appeared.
+            io::ErrorKind::Unsupported => l
+                .t(
+                    "No save dialog appeared. On Linux it needs the desktop portal \
+                     (xdg-desktop-portal) or zenity.",
+                    "Діалог збереження не з'явився. У Linux для нього потрібен портал робочого \
+                     столу (xdg-desktop-portal) або zenity.",
+                )
+                .into(),
             _ => {
                 let no = l.t("Cannot record into that file:", "Не вдається писати в цей файл:");
                 format!("{no} {e}")

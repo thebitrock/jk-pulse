@@ -12,8 +12,8 @@
 
 use crate::frame::{Request, build};
 use crate::values::{
-    ALARMS, BALANCE_STATES, CAN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL, SET_BY_BMS,
-    SHARED_PORT, SOURCES, USER_ALARMS_2, Words,
+    ALARMS, BALANCE_STATES, CAN, CAN_HIDDEN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL,
+    SERIAL_HIDDEN, SHARED_PORT, SOURCES, USER_ALARMS_2, Words,
 };
 use Kind::*;
 
@@ -698,14 +698,15 @@ const W: Write = Write {
 const fn named(names: &'static [Name]) -> Option<Words> {
     Some(Words::Names { names, hidden: &[], enabled: None })
 }
-/// A CAN protocol, offered as the bitmap field `enabled` allows.
+/// A CAN protocol, offered as the bitmap field `enabled` allows; the empty slots are named,
+/// never offered.
 const fn can(enabled: &'static str) -> Option<Words> {
-    Some(Words::Names { names: CAN, hidden: &[], enabled: Some(enabled) })
+    Some(Words::Names { names: CAN, hidden: CAN_HIDDEN, enabled: Some(enabled) })
 }
 /// A serial protocol, offered as the bitmap field `enabled` allows (with none, the JK app's
-/// list); 21 is named, never offered.
+/// list); the empty slots and 21 are named, never offered.
 const fn serial(enabled: Option<&'static str>) -> Option<Words> {
-    Some(Words::Names { names: SERIAL, hidden: SET_BY_BMS, enabled })
+    Some(Words::Names { names: SERIAL, hidden: SERIAL_HIDDEN, enabled })
 }
 const SWITCH: Option<Words> = Some(Words::Switch);
 const YES_NO: Option<Words> = Some(Words::YesNo);

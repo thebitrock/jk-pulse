@@ -69,6 +69,10 @@ impl Page {
 
 /// While a device is connected (or connecting), the window repaints at least this often.
 const REPAINT: Duration = Duration::from_millis(250);
+/// The longest a close waits for the answer to the window's request (`App::closing`).
+const CLOSE_HOLD: Duration = Duration::from_secs(10);
+/// A save dialog answered sooner than this never appeared (rfd with no portal, no zenity).
+const NO_DIALOG: Duration = Duration::from_millis(500);
 
 struct App {
     lang: Lang,
@@ -89,8 +93,12 @@ struct App {
     reveal: device::Reveal,
     /// The search for BMSes nearby (the Devices page).
     search: devices::Search,
-    /// The save dialog open for a CSV recording of this device: the path chosen comes here.
-    save: Option<(usize, Receiver<Option<PathBuf>>)>,
+    /// The save dialog open for a CSV recording of this device, since when: the path chosen
+    /// comes here.
+    save: Option<(usize, Receiver<Option<PathBuf>>, Instant)>,
+    /// A close held since then for the answer to a request sent (M9): the window closes once it
+    /// comes, 10 s at most, or at a second close.
+    closing: Option<Instant>,
     /// Why the last recording of this device could not start.
     record_error: Option<(usize, io::Error)>,
     /// `JKPULSE_SHOTS`' folder.
@@ -157,6 +165,7 @@ impl App {
             reveal: device::Reveal::default(),
             search: devices::Search::Idle,
             save: None,
+            closing: None,
             record_error: None,
             #[cfg(debug_assertions)]
             shots: None,
@@ -206,9 +215,9 @@ impl App {
                         self.lang = x;
                     }
                 }
-                if let Some(d) = self.cur.and_then(|i| self.hub.devices.get(i)) {
+                if let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) {
                     ui.add_space(10.0);
-                    link(ui, p, l, d, need);
+                    link(ui, p, l, d, &devices::names(l, &self.hub)[i], need);
                 }
                 ui.add_space(CHIP_GAP);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
@@ -285,7 +294,11 @@ impl App {
                 }
             }
             Some(Act::Disconnect(i)) => self.hub.disconnect(i),
-            Some(Act::Reconnect(i)) => self.hub.reconnect(i),
+            Some(Act::Reconnect(i)) => {
+                // As Connect: a search takes radio time from the link being opened.
+                self.search.stop();
+                self.hub.reconnect(i);
+            }
             Some(Act::Show(i)) => {
                 if self.switch(i) {
                     self.page = Page::Overview;
@@ -307,7 +320,8 @@ impl App {
         match act {
             Some(charts::Act::Record) if self.save.is_none() => {
                 self.record_error = None;
-                self.save = Some((i, charts::ask_file(ctx, window, self.lang)));
+                let rx = charts::ask_file(ctx, window, self.lang);
+                self.save = Some((i, rx, Instant::now()));
             }
             Some(charts::Act::Stop) => {
                 let _ = self.hub.record(i, None);
@@ -316,17 +330,45 @@ impl App {
         }
     }
 
-    /// The save dialog's answer, if it came: the recording starts into the file chosen.
+    /// The save dialog's answer, if it came: the recording starts into the file chosen. None at
+    /// once is no dialog at all (M10: rfd with no portal and no zenity): said under Start….
     fn saved(&mut self) {
-        let Some((i, rx)) = &self.save else { return };
+        let Some((i, rx, asked)) = &self.save else { return };
         let (i, got) = (*i, rx.try_recv());
         match got {
             Ok(Some(path)) => {
                 self.record_error = self.hub.record(i, Some(&path)).err().map(|e| (i, e));
                 self.save = None;
             }
+            Ok(None) if asked.elapsed() < NO_DIALOG => {
+                let e = io::Error::new(io::ErrorKind::Unsupported, "no save dialog appeared");
+                (self.record_error, self.save) = (Some((i, e)), None);
+            }
             Ok(None) | Err(TryRecvError::Disconnected) => self.save = None,
             Err(TryRecvError::Empty) => {}
+        }
+    }
+
+    /// M9: a close asked for while the window's write or command waits for its answer is held
+    /// (`CancelClose`) until the answer comes (or none: a few seconds), 10 s at most, then the
+    /// window closes; a second close during the hold closes at once. In `logic`: the own frame's
+    /// Close and a hidden window's close come there too.
+    fn hold_close(&mut self, ctx: &egui::Context) {
+        // A shot run closes itself, and shows the note by its own state.
+        if self.shooting() {
+            return;
+        }
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        let waits = switch_wait(&self.edit, self.lang).is_some();
+        match self.closing {
+            None if asked && waits => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                self.closing = Some(Instant::now());
+            }
+            Some(at) if !asked && (!waits || at.elapsed() > CLOSE_HOLD) => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            _ => {}
         }
     }
 
@@ -334,6 +376,16 @@ impl App {
     fn page(&mut self, ui: &mut egui::Ui, p: Pal, window: &eframe::Frame) {
         let l = self.lang;
         self.see();
+        if self.closing.is_some() {
+            let t = l.t(
+                "Closing once the BMS answers the request sent (a few seconds). Close again to \
+                 close now.",
+                "Вікно закриється, щойно BMS відповість на надісланий запит (кілька секунд). \
+                 Закрийте ще раз, щоб закрити одразу.",
+            );
+            settings::boxed(ui, t.into(), p.warn, p.warn_bg);
+            ui.add_space(theme::GAP);
+        }
         if self.page == Page::Devices {
             let wait = switch_wait(&self.edit, l);
             let act = devices::show(ui, p, l, &self.hub, &self.search, self.cur, wait);
@@ -378,14 +430,14 @@ impl App {
 }
 
 /// W-6: why the device the pages show cannot change now: the window's write or command was sent
-/// and waits for its answer (3 s at most: an answer, none, or the link's drop). In every other
-/// stage a switch cancels the edit (`App::feed`).
+/// and waits for its answer (a few seconds: an answer, none, or the link's drop; up to about 6 s
+/// behind the session's hold). In every other stage a switch cancels the edit (`App::feed`).
 fn switch_wait(edit: &Option<Edit>, l: Lang) -> Option<&'static str> {
     let sent = edit.as_ref().is_some_and(|e| matches!(e.stage, Stage::Sent { .. }));
     sent.then(|| {
         l.t(
-            "A request is waiting for the BMS's answer (3 s at most)",
-            "Запит чекає на відповідь BMS (щонайбільше 3 с)",
+            "A request is waiting for the BMS's answer (a few seconds)",
+            "Запит чекає на відповідь BMS (кілька секунд)",
         )
     })
 }
@@ -506,16 +558,29 @@ fn link_words(p: Pal, l: Lang, s: &LinkState) -> (egui::Color32, &'static str) {
     }
 }
 
-/// The current device in the top bar, added right to left: RSSI, name, the link's dot (its
-/// state in words on hover). The name gets what is left of the row once the dot, the gap and the
-/// tab row (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
-fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, tabs: f32) {
+/// A device's RSSI at the search, greyed: it is not updated while connected (M7), and the hover
+/// says so.
+fn signal(ui: &mut egui::Ui, p: Pal, l: Lang, r: i16) {
+    let grey = p.muted.lerp_to_gamma(p.border, 0.45);
+    let t = RichText::new(rssi(l, r)).size(13.0).color(grey);
+    let at = l.t(
+        "Signal at the search (not updated while connected)",
+        "Сигнал під час пошуку (поки підключено, не оновлюється)",
+    );
+    ui.add(egui::Label::new(t).selectable(false)).on_hover_text(at);
+}
+
+/// The current device in the top bar, added right to left: RSSI (the search's), `name` (with a
+/// tail when another device has its name: `devices::names`), the link's dot (its state in words
+/// on hover). The name gets what is left of the row once the dot, the gap and the tab row
+/// (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
+fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str, tabs: f32) {
     if let Some(r) = d.found.rssi {
-        ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
+        signal(ui, p, l, r);
     }
     let spacing = ui.spacing().item_spacing.x;
     let free = ui.available_width() - tabs - (spacing + DOT + spacing + CHIP_GAP);
-    name_chip(ui, p, &d.found.name, name_cap(free));
+    name_chip(ui, p, name, name_cap(free));
     let (dot, words) = link_words(p, l, &d.state);
     let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
@@ -535,7 +600,8 @@ impl eframe::App for App {
         self.saved();
         self.feed();
         self.see();
-        let waits = self.search.running() || self.save.is_some();
+        self.hold_close(ctx);
+        let waits = self.search.running() || self.save.is_some() || self.closing.is_some();
         if waits || self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
@@ -815,6 +881,12 @@ struct Shot {
     rec: bool,
     /// The help popup of this key open (`help-…`).
     help: Option<&'static str>,
+    /// The second device has the first one's name (`twins-…`).
+    twins: bool,
+    /// A close held for an answer (`closing-…`).
+    closing: bool,
+    /// A save dialog that never appeared (`no-dialog-…`).
+    no_dialog: bool,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -962,6 +1034,9 @@ fn shot_list() -> Vec<Shot> {
             scan: Scan::Idle,
             rec: false,
             help: None,
+            twins: false,
+            closing: false,
+            no_dialog: false,
         }
     };
     let mut v = Vec::new();
@@ -1093,6 +1168,23 @@ fn shot_list() -> Vec<Shot> {
             v.push(dev("failed-", 0, Scan::Failed));
             let rec = shot("rec-", Page::Charts, theme, lang, Vector, Align::Min, false);
             v.push(Shot { rec: true, ..rec });
+        }
+    }
+    for lang in [Lang::Uk, Lang::En] {
+        // Two batteries of one name, told apart (the bar and the rows); a close held for the
+        // answer to a write; a save dialog that never appeared.
+        let twins = shot("twins-", Page::Devices, Light, lang, Vector, Align::Min, false);
+        v.push(Shot { devices: 2, scan: Scan::Found, twins: true, ..twins });
+        let mut sent = demo_edit("balance_trigger_delta", "0.011");
+        sent.sent(0x06, Some(jkpulse::fields::Value::Num(0.010)));
+        let closing = settings("closing-", Light, lang, sent);
+        v.push(Shot { closing: true, ..closing });
+        let none = shot("no-dialog-", Page::Charts, Light, lang, Vector, Align::Min, false);
+        v.push(Shot { no_dialog: true, ..none });
+        // The lists without their empty slots: the fourth serial port (no bitmap) and CAN.
+        for key in ["uart4_protocol", "can_protocol"] {
+            let s = settings(&format!("list-{key}-"), Light, lang, demo_edit(key, "1"));
+            v.push(Shot { at: Align::Max, ..s });
         }
     }
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
@@ -1266,6 +1358,13 @@ impl App {
                 // The Devices page's other link states: the first lost, the second off.
                 self.hub.devices[1].state = LinkState::Off;
             }
+            if s.twins {
+                self.hub.devices[1].found.name = demo_found().name;
+            }
+            self.closing = s.closing.then(Instant::now);
+            self.record_error = s.no_dialog.then(|| {
+                (0, io::Error::new(io::ErrorKind::Unsupported, "no save dialog appeared"))
+            });
             self.search = s.scan.search();
             ctx.set_theme(s.theme);
             if s.small {
@@ -1498,7 +1597,10 @@ mod tests {
                 app.record_error = Some((0, e.into()));
                 draw(&mut app);
             }
-            app.save = Some((0, std::sync::mpsc::channel().1));
+            app.save = Some((0, std::sync::mpsc::channel().1, now));
+            draw(&mut app);
+            let no_dialog = io::Error::new(io::ErrorKind::Unsupported, "no dialog");
+            app.record_error = Some((0, no_dialog));
             draw(&mut app);
             app.cur = None;
             draw(&mut app);
@@ -1515,10 +1617,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("capture.csv");
         let mut app = App::with(Lang::En, Page::Charts, demo_hub2(), Some(1));
+        // Asked 2 s ago: a user's answer, not a dialog that never appeared.
+        let asked = Instant::now().checked_sub(Duration::from_secs(2)).unwrap();
         let answer = |app: &mut App, path: Option<PathBuf>| {
             let (tx, rx) = std::sync::mpsc::channel();
             tx.send(path).unwrap();
-            app.save = Some((0, rx));
+            app.save = Some((0, rx, asked));
             app.saved();
             assert!(app.save.is_none(), "answered");
         };
@@ -1530,11 +1634,20 @@ mod tests {
         let refused = app.record_error.as_ref().map(|(i, e)| (*i, e.kind()));
         assert_eq!(refused, Some((0, io::ErrorKind::AlreadyExists)), "never overwritten");
         assert_eq!(app.hub.devices[0].recording(), None);
+        app.record_error = None;
         answer(&mut app, None);
         assert_eq!(app.hub.devices[0].recording(), None, "cancelled");
+        assert!(app.record_error.is_none(), "a cancel says nothing");
+        // No dialog at all (M10: rfd answers None at once with no portal and no zenity): said.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(None).unwrap();
+        app.save = Some((0, rx, Instant::now()));
+        app.saved();
+        let kind = app.record_error.as_ref().map(|(i, e)| (*i, e.kind()));
+        assert_eq!(kind, Some((0, io::ErrorKind::Unsupported)), "no dialog appeared");
         // A dialog still open: nothing yet.
         let (_tx, rx) = std::sync::mpsc::channel::<Option<PathBuf>>();
-        app.save = Some((0, rx));
+        app.save = Some((0, rx, Instant::now()));
         app.saved();
         assert!(app.save.is_some(), "still open");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1559,8 +1672,13 @@ mod tests {
         assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
         app.on_devices(&ctx, Some(Act::Disconnect(1)));
         assert_eq!(app.hub.devices[1].state, LinkState::Off);
+        // Connect again also ends a search (M8), for the same reason.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (rx, since) = (std::sync::mpsc::channel().1, Instant::now());
+        app.search = devices::Search::Running { rx, stop: stop.clone(), since, heard: vec![] };
         app.on_devices(&ctx, Some(Act::Reconnect(1)));
         assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "Connect again ends the search");
         let mut app = App::with(Lang::En, Page::Devices, demo_hub(), None);
         app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
         assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "none was: this one");
@@ -2178,6 +2296,103 @@ mod tests {
             _ => None,
         });
         bar.collect()
+    }
+
+    /// M9: closing the window while a write or command waits for its answer is held
+    /// (`CancelClose`, a note on the page) until the answer comes, or 10 s at most; a second
+    /// close closes at once; with nothing sent nothing is held.
+    #[test]
+    fn close_waits_for_a_sent_answer() {
+        use egui::ViewportCommand as Cmd;
+        use jkpulse::frame::AckStatus::Accepted;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut close = egui::RawInput::default();
+        let events = vec![egui::ViewportEvent::Close];
+        let info = egui::ViewportInfo { events, ..Default::default() };
+        close.viewports.insert(egui::ViewportId::ROOT, info);
+        let none = egui::RawInput::default();
+        let mut logic = |app: &mut App, input: &egui::RawInput| {
+            let out = ctx.run_logic(input, |ctx| app.logic(ctx, &mut frame));
+            out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+        };
+        let sent = || {
+            let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+            let mut e = demo_edit("balance_trigger_delta", "0.011");
+            settings::write(&mut app.hub, &mut e);
+            app.edit = Some(e);
+            app
+        };
+        let mut idle = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        assert!(!logic(&mut idle, &close).contains(&Cmd::CancelClose), "nothing sent");
+        let mut app = sent();
+        assert!(logic(&mut app, &close).contains(&Cmd::CancelClose), "held");
+        assert!(app.closing.is_some());
+        let shown = drawn(&ctx, &mut app);
+        assert!(shown.contains("Closing once the BMS answers"), "{shown}");
+        assert!(!logic(&mut app, &none).contains(&Cmd::Close), "still waiting");
+        let status = Accepted;
+        let answer = jkpulse::hub::WriteState::Answered { code: 0x06, status, certain: true };
+        app.hub.devices[0].write = Some(answer);
+        assert!(logic(&mut app, &none).contains(&Cmd::Close), "answered: closed");
+        // A second close while held: at once.
+        let mut app = sent();
+        logic(&mut app, &close);
+        assert!(!logic(&mut app, &close).contains(&Cmd::CancelClose), "closed at once");
+        // No answer in 10 s (a stuck link): closed anyway.
+        let mut app = sent();
+        logic(&mut app, &close);
+        app.closing = Instant::now().checked_sub(Duration::from_secs(11));
+        assert!(logic(&mut app, &none).contains(&Cmd::Close), "10 s at most");
+    }
+
+    /// M12: two devices of one advertised name get a tail in the bar (their own names are alike
+    /// in the vectors: the id's end); M7: the bar's RSSI is the search's, said on hover.
+    #[test]
+    fn bar_tells_twins_apart_and_says_the_rssi_is_the_searchs() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut hub = demo_hub2();
+        hub.devices[1].found.name = demo_found().name;
+        let mut app = App::with(Lang::En, Page::Overview, hub, Some(1));
+        let texts = bar_texts(&ctx, &mut app, 1280.0);
+        let chip = format!("{} · emo2", demo_found().name);
+        assert!(texts.iter().any(|t| t.0 == chip), "{texts:?}");
+        // Hovered a while, the RSSI says it is the search's.
+        let at = texts.iter().find(|t| t.0 == "\u{2212}72 dBm").expect("the RSSI").1;
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 860.0)));
+        let mut all = String::new();
+        for k in 0..4 {
+            // Moved there once, then still: a tooltip waits for a still pointer.
+            // The bar is laid out right to left: a text's position is its right end.
+            let moved = egui::Event::PointerMoved(at + vec2(-20.0, 6.0));
+            let events = if k == 0 { vec![moved] } else { vec![] };
+            let time = Some(100.0 + k as f64);
+            let input = egui::RawInput { screen_rect: screen, events, time, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            for s in &out.shapes {
+                if let egui::Shape::Text(t) = &s.shape {
+                    all += &format!("{}\n", t.galley.text());
+                }
+            }
+        }
+        assert!(all.contains("at the search"), "{all}");
+    }
+
+    /// I1: while a device is connected the Devices page says a BMS takes one connection, so the
+    /// JK app cannot connect meanwhile; with every device off it does not.
+    #[test]
+    fn devices_page_says_one_connection_while_connected() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        let one = "the JK app and other Bluetooth clients cannot connect";
+        assert!(drawn(&ctx, &mut app).contains(one));
+        app.hub.disconnect(0);
+        assert!(!drawn(&ctx, &mut app).contains(one));
     }
 
     /// The name's cap is the free room, never below its floor.

@@ -391,10 +391,11 @@ pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: 
 }
 
 /// `tab` with its own sense (the top bar's, `frame::tab_sense`). Nothing of it moves when it
-/// is selected, hovered or pressed: it is `tab_width` wide either way, its text centred, its
-/// 1 px border drawn inside and transparent unless selected. Selected: bold, the text colour on
-/// the card fill with the card border (the cards' own look); else muted, the text colour on
-/// hover or focus. Radius 8, 6 when small (the 22 px language tabs).
+/// is selected, hovered, pressed or focused: it is `tab_width` wide either way, its text
+/// centred, its border drawn inside. Selected: bold, the text colour on the card fill with the
+/// card border (the cards' own look); else muted, the text colour and a faint card fill on
+/// hover or press, the text colour on focus. The keyboard focus (Tab) is a 2 px accent ring, a
+/// click's focus none. Radius 8, 6 when small (the 22 px language tabs).
 pub fn tab_sensed(
     ui: &mut egui::Ui,
     p: Pal,
@@ -407,12 +408,20 @@ pub fn tab_sensed(
     let (rect, r) = ui.allocate_exact_size(vec2(tab_width(ui, text, size), h), sense);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     let radius = if h < 30.0 { R_SMALL } else { R_BUTTON };
-    let (fill, border) = match selected {
-        true => (p.card, p.border),
-        false => (Color32::TRANSPARENT, Color32::TRANSPARENT),
+    let pointer = r.hovered() || r.is_pointer_button_down_on();
+    let fill = match (selected, pointer) {
+        (true, _) => p.card,
+        (false, true) => p.card.gamma_multiply(0.55),
+        (false, false) => Color32::TRANSPARENT,
+    };
+    let keyboard = r.focused_via().is_some_and(|d| d != egui::FocusDirection::None);
+    let stroke = match (keyboard, selected) {
+        (true, _) => Stroke::new(2.0, p.accent),
+        (false, true) => Stroke::new(1.0, p.border),
+        (false, false) => Stroke::new(1.0, Color32::TRANSPARENT),
     };
     let g = ui.painter();
-    g.rect(rect, radius, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    g.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     let family = if selected { bold() } else { FontFamily::Proportional };
     let fg = if selected || r.hovered() || r.has_focus() { p.text } else { p.muted };
     g.text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(size, family), fg);
@@ -474,6 +483,66 @@ mod tests {
             assert_eq!(w2, w, "{name}: the width");
             assert!((x2 - x).abs() < 1.0, "{name}: the text's centre {x2} for {x}");
         }
+    }
+
+    /// A tab not selected shows a subtle fill while hovered, none otherwise; the keyboard focus
+    /// (Tab) shows an accent ring, a click's focus none. Both are painted inside the tab's rect,
+    /// so its size never changes.
+    #[test]
+    fn tab_shows_hover_and_keyboard_focus_inside() {
+        use egui::{Event, Key};
+        let p = light();
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0)));
+        // A few frames of `events`, the first only: the tab's painted rect and its size.
+        let draw = |ctx: &egui::Context, events: Vec<Event>| {
+            let mut got = (None, 0.0);
+            for k in 0..3 {
+                let events = if k == 0 { events.clone() } else { vec![] };
+                let input = egui::RawInput { screen_rect: screen, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.horizontal(|ui| {
+                        tab(ui, p, "Огляд", false, 14.0, 30.0);
+                        got.1 = ui.min_rect().width();
+                    });
+                });
+                out.textures_delta.clear(); // no painter takes them
+                got.0 = out.shapes.iter().find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r) => Some((r.rect, r.fill, r.stroke)),
+                    _ => None,
+                });
+            }
+            got
+        };
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let away = Event::PointerMoved(pos2(300.0, 80.0));
+        let (Some((rect, fill, stroke)), w) = draw(&ctx, vec![away.clone()]) else { panic!() };
+        assert_eq!((fill, stroke.color), (Color32::TRANSPARENT, Color32::TRANSPARENT));
+        let over = Event::PointerMoved(pos2(20.0, 15.0));
+        let (Some((r, fill, _)), w2) = draw(&ctx, vec![over]) else { panic!() };
+        assert!(fill != Color32::TRANSPARENT && (r, w2) == (rect, w), "hovered: {fill:?}");
+        let tab_key = Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let (Some((r, _, stroke)), w2) = draw(&ctx, vec![away.clone(), tab_key]) else { panic!() };
+        assert_eq!(stroke.color, p.accent, "the keyboard focus ring");
+        assert_eq!((r, w2), (rect, w), "inside: the same rect");
+        // Focused by a click (a fresh window): no ring.
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let press = |pressed| Event::PointerButton {
+            pos: pos2(20.0, 15.0),
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        draw(&ctx, vec![Event::PointerMoved(pos2(20.0, 15.0)), press(true)]);
+        let (Some((_, _, stroke)), _) = draw(&ctx, vec![press(false), away]) else { panic!() };
+        assert_ne!(stroke.color, p.accent, "a click's focus shows no ring");
     }
 
     #[cfg(target_os = "linux")]

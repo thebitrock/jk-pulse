@@ -32,17 +32,28 @@ const YES_NO: &[Name] = &[(0, "No", "Ні"), (1, "Yes", "Так")];
 /// Serial protocol 21: set by the BMS, never offered (not in the app's list either).
 pub const HOST: u32 = 21;
 
-/// Protocol 21 in a short name (`serial-ports-and-can.md` §2, its row 21); `HOST_NOTE` says it
-/// whole, under a list that holds it and on a row's hover (`Field::note`).
-pub static SET_BY_BMS: &[Name] =
-    &[(HOST, "Set by the BMS when the address is 0", "Ставить сама BMS, коли адреса 0")];
+/// An unused slot of a protocol list (`serial-ports-and-can.md` §2, §3): named, never offered
+/// (the user's ruling, 2026-12-21: a list shows one only as the value read; the CLI can still
+/// set one).
+const EMPTY: (&str, &str) = ("empty slot", "порожня позиція");
+
+/// The serial protocols named but never offered (`Words::Names::hidden`): the empty slots
+/// 17–20, and 21 in a short name (`serial-ports-and-can.md` §2, its row 21), which `HOST_NOTE`
+/// says whole, under a list that holds it and on a row's hover (`Field::note`).
+pub static SERIAL_HIDDEN: &[Name] = &[
+    (17, EMPTY.0, EMPTY.1),
+    (18, EMPTY.0, EMPTY.1),
+    (19, EMPTY.0, EMPTY.1),
+    (20, EMPTY.0, EMPTY.1),
+    (HOST, "Set by the BMS when the address is 0", "Ставить сама BMS, коли адреса 0"),
+];
 pub const HOST_NOTE: (&str, &str) = (
     "Not in the JK app's list: the BMS sets it on the second port when the pack address is 0",
     "Немає у списку застосунку JK: BMS ставить його на другому порту, коли адреса батареї 0",
 );
 
 /// The serial-port protocols the JK app offers: `serial-ports-and-can.md` §2 "Serial protocol
-/// list" (the vendor client's names, English build), 0–20; 21 is `SET_BY_BMS`.
+/// list" (the vendor client's names, English build), 0–16; 17–21 are `SERIAL_HIDDEN`.
 pub static SERIAL: &[Name] = &[
     (0, "4G-GPS Remote module Common protocol V4.2", "4G-GPS Remote module Common protocol V4.2"),
     (1, "JK BMS RS485 Modbus V1.0", "JK BMS RS485 Modbus V1.0"),
@@ -73,14 +84,10 @@ pub static SERIAL: &[Name] = &[
     ),
     (15, "JK BMS PBxx SERIES LCD Protocol V1.0", "JK BMS PBxx SERIES LCD Protocol V1.0"),
     (16, "JK BMS LIN BUS V1.0", "JK BMS LIN BUS V1.0"),
-    (17, "empty slot", "порожня позиція"),
-    (18, "empty slot", "порожня позиція"),
-    (19, "empty slot", "порожня позиція"),
-    (20, "empty slot", "порожня позиція"),
 ];
 
 /// The CAN protocols: `serial-ports-and-can.md` §3 "CAN protocol numbers" (the vendor client's
-/// names, English build).
+/// names, English build), 0–13; the empty slots 14–20 are `CAN_HIDDEN`.
 pub static CAN: &[Name] = &[
     (0, "JK BMS CAN Protocol (250K) V2.0", "JK BMS CAN Protocol (250K) V2.0"),
     (
@@ -108,13 +115,17 @@ pub static CAN: &[Name] = &[
     (11, "LuxpowerTek Battery CAN protocol V01", "LuxpowerTek Battery CAN protocol V01"),
     (12, "CAN BUS User customization", "CAN BUS User customization"),
     (13, "CAN BUS User customization 2", "CAN BUS User customization 2"),
-    (14, "empty slot", "порожня позиція"),
-    (15, "empty slot", "порожня позиція"),
-    (16, "empty slot", "порожня позиція"),
-    (17, "empty slot", "порожня позиція"),
-    (18, "empty slot", "порожня позиція"),
-    (19, "empty slot", "порожня позиція"),
-    (20, "empty slot", "порожня позиція"),
+];
+
+/// The CAN protocols named but never offered: the empty slots 14–20 (§3).
+pub static CAN_HIDDEN: &[Name] = &[
+    (14, EMPTY.0, EMPTY.1),
+    (15, EMPTY.0, EMPTY.1),
+    (16, EMPTY.0, EMPTY.1),
+    (17, EMPTY.0, EMPTY.1),
+    (18, EMPTY.0, EMPTY.1),
+    (19, EMPTY.0, EMPTY.1),
+    (20, EMPTY.0, EMPTY.1),
 ];
 
 /// What the display buzzer or a dry contact watches: `register-map.md` §4, the source table
@@ -316,9 +327,9 @@ impl Field {
     }
 
     /// What an edit of a switch or a list chooses from: (value, offered). A list with a bitmap
-    /// (`Words::Names::enabled`) offers what this BMS enables in `info`; `current` is always in
-    /// it, unoffered if so, so the value read never disappears. Empty: the value is typed, or
-    /// the field is only read.
+    /// (`Words::Names::enabled`) offers what this BMS enables in `info`; never a hidden value
+    /// (an empty slot, protocol 21). `current` is always in it, unoffered if so, so the value
+    /// read never disappears. Empty: the value is typed, or the field is only read.
     pub fn choices(&self, info: &[u8; 300], current: f64) -> Vec<(u32, bool)> {
         if self.write.is_none() {
             return vec![];
@@ -328,12 +339,13 @@ impl Field {
             Some(Words::Names { names, enabled: None, .. }) => {
                 names.iter().map(|x| (x.0, true)).collect()
             }
-            Some(Words::Names { enabled: Some(key), .. }) => {
+            Some(Words::Names { hidden, enabled: Some(key), .. }) => {
                 let bits = match field(key).map(|b| b.read(info)) {
                     Some(Value::Num(b)) => b as u32,
                     _ => 0,
                 };
-                (0..32).filter(|n| bits >> n & 1 == 1).map(|n| (n, true)).collect()
+                let shown = |n: &u32| bits >> n & 1 == 1 && hidden.iter().all(|h| h.0 != *n);
+                (0..32).filter(shown).map(|n| (n, true)).collect()
             }
             _ => return vec![],
         };
@@ -497,9 +509,17 @@ mod tests {
         assert_eq!(nums(&at("uart3_protocol")), [0, 1, 10, 13, 15]);
         // 0x14D5 all zero, protocol 21 in use: the value read, not offered, and nothing else.
         assert_eq!(at("uart2_protocol"), [(21, false)]);
-        // No known bitmap: the app's whole list (0–20), never 21; the value read is in it.
+        // No known bitmap: the app's list without its empty slots (0–16), never 21; the value
+        // read is in it.
         let uart4 = at("uart4_protocol");
-        assert_eq!(uart4, (0..21).map(|n| (n, true)).collect::<Vec<_>>());
+        assert_eq!(uart4, (0..17).map(|n| (n, true)).collect::<Vec<_>>());
+        // An empty slot is offered only as the value read, even where a bitmap enables it.
+        assert_eq!(f("uart4_protocol").choices(&i, 18.0).last(), Some(&(18, false)));
+        let mut all = i; // CAN 0–20 enabled
+        all[byte(Block::Info, 0x14C4)..][..4].copy_from_slice(&0x1F_FFFFu32.to_le_bytes());
+        let can = f("can_protocol").choices(&all, 0.0);
+        assert_eq!(can, (0..14).map(|n| (n, true)).collect::<Vec<_>>());
+        assert_eq!(f("can_protocol").choices(&all, 15.0).last(), Some(&(15, false)));
         // Another bitmap, another list; a value read outside it stays, in order.
         let mut j = i;
         j[byte(Block::Info, 0x14B4)..][..4].copy_from_slice(&0b1_0000u32.to_le_bytes());
@@ -519,8 +539,9 @@ mod tests {
         assert!(!warns("uart1_protocol", 4.0, &i).contains(&not(4)));
         // UART2 at 21: the only value, and not one this BMS offers.
         assert!(warns("uart2_protocol", 21.0, &i).contains(&not(21)));
-        // No bitmap: the app's list; 21 only the BMS sets.
-        assert!(!warns("uart4_protocol", 20.0, &i).contains(&not(20)));
+        // No bitmap: the app's list; 21 only the BMS sets, 17–20 are empty slots.
+        assert!(!warns("uart4_protocol", 16.0, &i).contains(&not(16)));
+        assert!(warns("uart4_protocol", 20.0, &i).contains(&not(20)));
         assert!(warns("uart4_protocol", 21.0, &i).contains(&not(21)));
         assert!(warns("buzzer_source", 15.0, &i).contains(&not(15)));
         // Another info frame, another list: 4 is no longer offered.

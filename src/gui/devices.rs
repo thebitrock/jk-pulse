@@ -5,9 +5,10 @@
 use super::i18n::Lang;
 use super::settings::{boxed, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
-use super::{link_words, rssi};
+use super::{link_words, rssi, signal};
 use eframe::egui::{self, Align, Layout, RichText};
 use jkpulse::bt::Found;
+use jkpulse::fields::{Value, field};
 use jkpulse::hub::{Hub, LinkState};
 use std::io;
 use std::sync::Arc;
@@ -117,7 +118,8 @@ pub enum Act {
 
 /// What the page says about a search's result: nothing when it found a BMS; for none found and
 /// for an error, a sentence with what to check (on Linux also `bluetoothd`, the adapter and the
-/// supervision timeout of spec 5).
+/// supervision timeout of spec 5). For none found first that a BMS takes one connection: while
+/// the JK app holds it, it does not advertise (spec 5; seen on the bench, 2026-12-21).
 pub fn scan_message(r: &io::Result<Vec<Found>>, l: Lang) -> Option<String> {
     message(r, l, cfg!(target_os = "linux"))
 }
@@ -126,7 +128,10 @@ pub fn scan_message(r: &io::Result<Vec<Found>>, l: Lang) -> Option<String> {
 fn message(r: &io::Result<Vec<Found>>, l: Lang, linux: bool) -> Option<String> {
     let head = match r {
         Ok(v) if !v.is_empty() => return None,
-        Ok(_) => l.t("No JK BMS found nearby.", "Поруч не знайдено жодної JK BMS.").to_string(),
+        Ok(_) => {
+            let none = l.t("No JK BMS found nearby.", "Поруч не знайдено жодної JK BMS.");
+            format!("{none} {}", one_link(l, true))
+        }
         Err(e) => {
             let why = match e.get_ref().is_some_and(|x| x.is::<Gone>()) {
                 true => l.t("it ended without a result", "він завершився без результату").into(),
@@ -159,6 +164,66 @@ fn message(r: &io::Result<Vec<Found>>, l: Lang, linux: bool) -> Option<String> {
     Some(format!("{head} {near} {system}"))
 }
 
+/// A BMS takes one Bluetooth connection (spec 5): for the `search`, why it may not be heard;
+/// for the devices connected, who cannot connect meanwhile.
+fn one_link(l: Lang, search: bool) -> &'static str {
+    match search {
+        true => l.t(
+            "A BMS takes one Bluetooth connection at a time: while the JK app (or another \
+             client) is connected to it, it does not show up here, so close that first.",
+            "BMS приймає лише одне з'єднання Bluetooth: поки до неї під'єднаний застосунок JK \
+             (чи інший клієнт), її тут не видно, тож спершу закрийте його.",
+        ),
+        false => l.t(
+            "A BMS takes one Bluetooth connection at a time: while JK Pulse is connected to it, \
+             the JK app and other Bluetooth clients cannot connect.",
+            "BMS приймає лише одне з'єднання Bluetooth: поки JK Pulse під'єднаний до неї, \
+             застосунок JK та інші клієнти Bluetooth під'єднатися не можуть.",
+        ),
+    }
+}
+
+/// Names that tell devices apart (M12): each `(name, id, own)` as its name, and when another
+/// has the same name, " · " and a tail: its own name (`device_name`, user data) when set and
+/// unlike its twins', else the last 4 letters and digits of its id (on Linux the address: on
+/// screen only, never in a commit or a committed picture).
+pub(super) fn apart(items: &[(&str, &str, Option<&str>)]) -> Vec<String> {
+    let tail = |&(name, id, own): &(&str, &str, Option<&str>)| {
+        let twins: Vec<_> = items.iter().filter(|x| x.0 == name).collect();
+        if twins.len() < 2 {
+            return name.to_string();
+        }
+        let alike = |o: &str| twins.iter().filter(|x| x.2 == Some(o)).count() > 1;
+        let tail = match own.filter(|o| !o.is_empty() && !alike(o)) {
+            Some(o) => o.to_string(),
+            None => {
+                let id: Vec<char> = id.chars().filter(char::is_ascii_alphanumeric).collect();
+                id[id.len().saturating_sub(4)..].iter().collect()
+            }
+        };
+        format!("{name} · {tail}")
+    };
+    items.iter().map(tail).collect()
+}
+
+/// The hub's devices as the bar and this page name them (`apart`), "(no name)" for none.
+pub(super) fn names(l: Lang, hub: &Hub) -> Vec<String> {
+    let own = |info: Option<&[u8; 300]>| match field("device_name")?.read(info?) {
+        Value::Text(t) => Some(t),
+        Value::Num(_) => None,
+    };
+    let owns: Vec<Option<String>> = hub.devices.iter().map(|d| own(d.info.as_deref())).collect();
+    let items: Vec<_> = (hub.devices.iter().zip(&owns))
+        .map(|(d, o)| (named(l, &d.found), d.found.id.as_str(), o.as_deref()))
+        .collect();
+    apart(&items)
+}
+
+/// A device's advertised name, "(no name)" for none.
+fn named<'a>(l: Lang, f: &'a Found) -> &'a str {
+    if f.name.is_empty() { l.t("(no name)", "(без назви)") } else { &f.name }
+}
+
 /// The page: the devices connected (if any), then the search and what it found. `wait`: why
 /// Show cannot change the device now (`switch_wait`).
 pub fn show(
@@ -188,20 +253,25 @@ fn title(ui: &mut egui::Ui, p: Pal, text: &str, right: impl FnOnce(&mut egui::Ui
     });
 }
 
-/// A device's row: its name and RSSI at the left, `right` at the right (added right to left).
+/// A device's row: its `name` and RSSI at the left (`frozen`: the search's, while connected),
+/// `right` at the right (added right to left).
 fn device_row(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
-    f: &Found,
+    (f, name, frozen): (&Found, &str, bool),
     right: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
-        let name = if f.name.is_empty() { l.t("(no name)", "(без назви)") } else { &f.name };
         ui.label(RichText::new(name).size(14.5).family(bold()).color(p.text));
         if let Some(r) = f.rssi {
-            ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
+            match frozen {
+                true => signal(ui, p, l, r),
+                false => {
+                    ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
+                }
+            }
         }
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
@@ -242,8 +312,14 @@ fn connected(
     act: &mut Option<Act>,
 ) {
     title(ui, p, l.t("Your batteries", "Мої батареї"), |_| {});
+    if hub.devices.iter().any(|d| d.state != LinkState::Off) {
+        note(ui, p, one_link(l, false), 13.0);
+        ui.add_space(4.0);
+    }
+    let names = names(l, hub);
     for (i, d) in hub.devices.iter().enumerate() {
-        device_row(ui, p, l, &d.found, |ui| {
+        // Its RSSI is the search's: never updated while connected.
+        device_row(ui, p, l, (&d.found, &names[i], true), |ui| {
             let (t, go) = match d.state {
                 LinkState::Off => (l.t("Connect", "Підключити"), Act::Reconnect(i)),
                 _ => (l.t("Disconnect", "Відключити"), Act::Disconnect(i)),
@@ -306,8 +382,10 @@ fn nearby(
         boxed(ui, format!("⚠ {m}"), p.warn, p.warn_bg);
     }
     let found = search.found();
+    let items: Vec<_> = found.iter().map(|f| (named(l, f), f.id.as_str(), None)).collect();
+    let names = apart(&items);
     for (n, f) in found.iter().enumerate() {
-        device_row(ui, p, l, f, |ui| {
+        device_row(ui, p, l, (f, &names[n], false), |ui| {
             let on = hub.devices.iter().find(|d| d.found.id == f.id);
             match on.filter(|d| d.state != LinkState::Off) {
                 Some(d) => state(ui, p, l, &d.state),
@@ -374,6 +452,12 @@ mod tests {
                 let dot = io::Error::other("Operation not permitted.");
                 let dot = message(&Err(dot), l, linux).unwrap();
                 assert!(dot.contains("not permitted. ") && !dot.contains(".."), "{dot}");
+                // I1: a BMS that another client holds does not advertise: said first.
+                let one = l.t("one Bluetooth connection", "одне з'єднання Bluetooth");
+                let near = l.t("closer", "ближче");
+                let (at, after) = (empty.find(one), empty.find(near));
+                assert!(at.is_some() && at < after, "said before the distance: {empty}");
+                assert!(!err.contains(one), "an error has another cause: {err}");
                 for s in [&empty, &err] {
                     assert_eq!(s.contains("bluetoothd"), linux, "{s}");
                     let conf = "[LE] ConnectionSupervisionTimeout=500";
@@ -386,5 +470,26 @@ mod tests {
         assert_ne!(en, uk, "both languages");
         let here = en.unwrap();
         assert_eq!(here.contains("bluetoothd"), cfg!(target_os = "linux"), "this system's hints");
+    }
+
+    /// M12: two devices of one name get a tail that tells them apart: their own names when
+    /// those differ, else the end of the id (separators left out); one name alone, none.
+    #[test]
+    fn twins_are_told_apart() {
+        let names = |items: &[(&str, &str, Option<&str>)]| apart(items);
+        let two = [
+            ("JK-01", "AA:BB:CC:00:00:01", Some("pack 1")),
+            ("JK-01", "AA:BB:CC:00:00:02", Some("pack 2")),
+            ("JK-02", "AA:BB:CC:00:00:03", Some("pack 1")),
+        ];
+        assert_eq!(names(&two), ["JK-01 · pack 1", "JK-01 · pack 2", "JK-02"]);
+        // Their own names alike, or one unset: the id's end.
+        let id = |n| format!("AA:BB:CC:00:00:0{n}");
+        let (a, b) = (id(1), id(2));
+        let same = [("JK-01", a.as_str(), Some("p")), ("JK-01", b.as_str(), Some("p"))];
+        assert_eq!(names(&same), ["JK-01 · 0001", "JK-01 · 0002"]);
+        let unset = [("JK-01", "id-1", Some("")), ("JK-01", "id-2", None)];
+        assert_eq!(names(&unset), ["JK-01 · id1", "JK-01 · id2"]);
+        assert_eq!(names(&[("JK-01", "x", None)]), ["JK-01"]);
     }
 }

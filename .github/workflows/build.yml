@@ -73,4 +73,4 @@ jobs:
           gh release create "$GITHUB_REF_NAME" jkpulse-*.tar.gz jkpulse-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --prerelease --title "JK Pulse $GITHUB_REF_NAME" --notes "Built by GitHub Actions from the tagged source.
 
-          **Not verified on a device yet.** The tool can change a battery's settings: start with the read-only commands (scan, info, watch, get). See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."
+          **Pre-release.** It can change a battery's settings. Seven writes have been tried on a JK-PB2A16S20P with firmware 19.30; most writes and every command have not been tried on a device yet (the window marks them «not verified»). Start by reading: the window, or the read-only commands (scan, info, watch, get). See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."

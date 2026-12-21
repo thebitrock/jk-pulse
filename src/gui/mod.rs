@@ -723,20 +723,28 @@ fn poke(f: &mut [u8; 300], key: &str, le: &[u8]) {
     f[b..b + le.len()].copy_from_slice(le);
 }
 
-/// The telemetry vector with the states it does not show (its type byte kept): 12.5 A of
-/// charging in absorption, the highest cell (#8) balanced at 420 mA, cell 3's lead alarm at
-/// 180 mΩ, alarm bits 0 (a fault: the balance wire) and 4 (a state: fully charged, its
-/// countdown at 30 s), the discharge MOSFET closed and sensor T3 absent.
+/// The telemetry vector charging, with no fault (the README's pictures, `tools/readme`): 12.5 A
+/// in absorption, the highest cell (#8) balanced at 420 mA; no alarm, every sensor present.
 #[cfg(debug_assertions)]
-fn busy_telemetry() -> [u8; 300] {
+fn showcase_telemetry() -> [u8; 300] {
     let mut t = *TELEMETRY;
-    poke(&mut t, "discharge_mos_on", &[0]);
-    poke(&mut t, "temperature_3", &(-2000i16).to_le_bytes());
     poke(&mut t, "pack_current", &12_500i32.to_le_bytes());
     poke(&mut t, "pack_power", &665_363u32.to_le_bytes());
     poke(&mut t, "charge_stage", &[1]);
     poke(&mut t, "balance_state", &[1]);
     poke(&mut t, "balance_current", &420i16.to_le_bytes());
+    t
+}
+
+/// The telemetry vector with the states it does not show (its type byte kept): the showcase's
+/// charge and balancing, and cell 3's lead alarm at 180 mΩ, alarm bits 0 (a fault: the balance
+/// wire) and 4 (a state: fully charged, its countdown at 30 s), the discharge MOSFET closed and
+/// sensor T3 absent.
+#[cfg(debug_assertions)]
+fn busy_telemetry() -> [u8; 300] {
+    let mut t = showcase_telemetry();
+    poke(&mut t, "discharge_mos_on", &[0]);
+    poke(&mut t, "temperature_3", &(-2000i16).to_le_bytes());
     poke(&mut t, "lead_resistance_alarms", &(1u32 << 2).to_le_bytes());
     poke(&mut t, "lead_resistance_03", &180u16.to_le_bytes());
     poke(&mut t, "alarms", &(1u32 | 1 << 4).to_le_bytes());
@@ -772,6 +780,8 @@ enum Data {
     Vector,
     /// `busy_telemetry`.
     Busy,
+    /// `showcase_telemetry`.
+    Showcase,
     /// `drain_telemetry`, the link lost 42 s after it.
     Stale,
     /// The telemetry vector with the emergency start running, 754 s left.
@@ -918,9 +928,10 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the
 /// Service page with the name typed wrong or right (`svc-wrong-…`, `svc-right-…`), the tick not
 /// given (`svc-unticked-…`), a value it cannot take (`svc-value-…`) and each answer of a
-/// command (`svc-<stage>-…`); the window drawn as maximized (`max-…`); the same at the minimum
-/// size (`min-…`, the Status page also at its middle and end, the top bar also dark, the
-/// Device and Service pages also with an edit).
+/// command (`svc-<stage>-…`); the window drawn as maximized (`max-…`); the README's pictures,
+/// with the showcase telemetry (`show-…`); most pages at the minimum size (`min-…`, the
+/// Status page also at its middle and end, the top bar also dark, the Device and Service pages
+/// also with an edit).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -1064,6 +1075,24 @@ fn shot_list() -> Vec<Shot> {
         let max = shot("max-", Page::Overview, theme, lang, Vector, Align::Min, false);
         v.push(Shot { max: true, ..max });
     }
+    // The README's pictures (`tools/readme`), `show-…`: the showcase's charge, no fault, on the
+    // pages they show.
+    let show = |s: Shot| Shot { data: Data::Showcase, name: format!("show-{}", s.name), ..s };
+    for lang in [Lang::Uk, Lang::En] {
+        for page in readouts {
+            v.push(show(shot("", page, Light, lang, Vector, Align::Min, false)));
+        }
+        v.push(show(shot("", Page::Cells, Dark, lang, Vector, Align::Min, false)));
+        v.push(show(settings("edit-", Light, lang, demo_edit("cell_rcv", "3.620"))));
+        for theme in [Light, Dark] {
+            v.push(show(shot("", Page::Device, theme, lang, Vector, Align::Min, false)));
+        }
+        let restart = demo_cmd("restart", "", &name);
+        v.push(show(on("svc-right-", Page::Service, Light, lang, restart, false)));
+        v.push(show(shot("", Page::Charts, Light, lang, Vector, Align::Min, false)));
+        let two = shot("two-", Page::Devices, Light, lang, Vector, Align::Min, false);
+        v.push(show(Shot { devices: 2, scan: Scan::Found, rec: true, ..two }));
+    }
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
     v.push(Shot { long_name: true, wide: true, ..wide });
@@ -1131,6 +1160,7 @@ impl App {
             let mut tel = match s.data {
                 Data::Vector => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
+                Data::Showcase => showcase_telemetry(),
                 Data::Stale => drain_telemetry(),
                 Data::Emergency => {
                     let mut t = *TELEMETRY;

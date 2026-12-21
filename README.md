@@ -1,28 +1,134 @@
-# JK Pulse
+<p align="center">
+  <img src="docs/img/readme/hero-en.png" alt="JK Pulse: the Overview page of the window, a battery charging, in front of the Cells page in the dark theme" width="100%">
+</p>
 
-Unofficial client, not affiliated with JK BMS / Jikong.
+<h3 align="center">Your JK BMS on your computer, over Bluetooth<br>Ваша JK BMS на комп'ютері, через Bluetooth</h3>
 
-A desktop Bluetooth client for JK-BMS batteries (JK-PB family, the JK02 protocol) on Linux,
-Windows and macOS. A command line now, a window later.
+<p align="center">
+JK Pulse reads and sets up <b>JK-PB</b> batteries (the JK02 protocol) from a Linux, Windows or Mac computer:<br>every reading, every setting, charts and CSV. A window and a command line. Open source, no account, no cloud.
+</p>
+<p align="center">
+JK Pulse читає й налаштовує батареї <b>JK-PB</b> (протокол JK02) з комп'ютера на Linux, Windows чи macOS:<br>кожен показник, кожне налаштування, графіки й CSV. Вікно й командний рядок. Відкритий код, без облікового запису, без хмари.
+</p>
 
-> **Pre-release, not verified on a device yet.** It can change a battery's settings. Start with
-> the read-only commands (`scan`, `info`, `watch`, `get`) and keep `set` and `cmd` for a battery
-> you can afford to experiment with. No warranty (MIT license).
+<p align="center">
+  <a href="LICENSE"><img alt="MIT licence" src="https://img.shields.io/badge/licence-MIT-2ea44f?style=for-the-badge"></a>
+  <a href="https://github.com/thebitrock/jk-pulse/actions/workflows/build.yml"><img alt="Build" src="https://img.shields.io/github/actions/workflow/status/thebitrock/jk-pulse/build.yml?branch=main&style=for-the-badge&label=build"></a>
+  <a href="https://github.com/thebitrock/jk-pulse/releases"><img alt="Latest pre-release" src="https://img.shields.io/github/v/release/thebitrock/jk-pulse?include_prereleases&style=for-the-badge&label=pre-release&color=3c8cdc"></a>
+  <img alt="Linux, Windows, macOS" src="https://img.shields.io/badge/Linux%20%C2%B7%20Windows%20%C2%B7%20macOS-6b7a89?style=for-the-badge">
+</p>
 
-## Usage
+<p align="center">
+  <b><a href="#english">English</a></b> &nbsp;·&nbsp; <b><a href="#українська">Українська</a></b> &nbsp;·&nbsp; <b><a href="https://github.com/thebitrock/jk-pulse/releases">⬇️ Download / Завантажити</a></b> &nbsp;·&nbsp; <a href="LICENSE">Licence / Ліцензія</a>
+</p>
+
+> [!IMPORTANT]
+> **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's
+> settings. Seven writes have been tried on a JK-PB2A16S20P with firmware 19.30; most writes and
+> every command have not been tried on a device yet (the window marks them "not verified").
+> Start by reading. No warranty (MIT licence).
+>
+> **Неофіційний:** не пов'язаний з JK BMS / Jikong. **Попередня версія:** програма може змінювати
+> налаштування батареї. Сім записів випробувано на JK-PB2A16S20P з прошивкою 19.30; більшість
+> записів і всі команди ще не пробували на пристрої (вікно позначає їх «не перевірено»). Почніть
+> із читання. Без гарантій (ліцензія MIT).
+
+---
+
+## English
+
+**JK Pulse** connects to a **JK-PB BMS** over Bluetooth LE, the same link the JK phone app uses,
+and shows everything it says in a desktop window: the charge, every cell, every alarm, every
+setting. It is developed against a JK-PB2A16S20P with firmware 19.30.
+
+### What it does
+
+<table>
+<tr>
+<td width="33%" valign="top"><b>🔋 Every parameter</b><br>Live readings, every cell with its balance wire, alarms in words, and over a hundred settings in the BMS's own groups.</td>
+<td width="33%" valign="top"><b>🛡️ Guarded writes</b><br>Risky settings ask "I understand", service actions the device's name. The BMS's answer is shown in words, then the value is read back.</td>
+<td width="33%" valign="top"><b>🔀 Several batteries</b><br>Connect several BMSes at once and choose which one to show. Each keeps its link, reconnects by itself and keeps two hours of history.</td>
+</tr>
+<tr>
+<td valign="top"><b>📈 Charts and CSV</b><br>Voltage, current, SOC, cell spread and temperatures over the last two hours; every reading recorded to a CSV file if you like.</td>
+<td valign="top"><b>💻 Linux, Windows, macOS</b><br>One program: a window, and a command line for scripts. On Linux no root is needed, only <code>bluetoothd</code> and a desktop with OpenGL.</td>
+<td valign="top"><b>🌐 Ukrainian and English</b><br>Taken from your system's language and switched in the top bar. Light or dark, as your system is set.</td>
+</tr>
+</table>
+
+### 🖥️ Every page
+
+<p align="center"><img src="docs/img/readme/pages-en.gif" width="820" alt="The window's pages in turn: Overview, Cells, Status, Settings with a guarded edit, Device, Service with a command waiting for the device's name, Charts and Devices"></p>
+
+**Overview** for a glance: the charge, the current and the time to full, the switches, the alarms.
+**Cells**: each cell's deviation from the average and its balance wire. **Status**: every reading
+and every alarm in words. **Settings** in the BMS's groups, each change checked against the
+firmware's range and the voltage chain before it goes. **Device**: names, passcodes (masked), the
+BMS's clock against your PC's. **Service**: the BMS's commands, behind its name. **Charts** and the
+CSV recording. **Devices**: the search and your batteries.
+
+### 🌗 Light or dark
+
+<p align="center">
+  <img src="docs/img/readme/en/light.png" width="49%" alt="The Settings page, light theme: an edit of the charge voltage with its warning and the &quot;I understand&quot; tick">
+  <img src="docs/img/readme/en/dark.png" width="49%" alt="The Device page, dark theme: the names, the passcodes masked, the BMS's clock against the PC's, the model and versions">
+</p>
+
+<sub>Every picture is the window's demo mode: the test data of the source, with dummy names (JK-TEST), no real device.</sub>
+
+### ⬇️ Install
+
+Download the archive for your system from [Releases](https://github.com/thebitrock/jk-pulse/releases)
+(pre-releases for now), unpack it and start `jkpulse` (`jkpulse.exe` on Windows): with no
+arguments it opens the window. Archives: Linux x86_64 and arm64 (glibc 2.35 or newer), Windows
+x86_64, macOS arm64 and x86_64, with `SHA256SUMS`. GitHub Actions builds them from the tagged
+source.
+
+- **Linux:** works without root, with `bluetoothd` running, in a desktop session (X11 or Wayland)
+  with OpenGL. The program talks ATT itself over its
+  own socket, because BlueZ's D-Bus GATT client shows no services of these modules.
+- **macOS:** allow Bluetooth for the terminal you start it from (System Settings → Privacy &
+  Security → Bluetooth). The binary is not signed or notarized: allow it once with
+  `xattr -d com.apple.quarantine jkpulse`. The id `scan` shows is a CoreBluetooth UUID, not an
+  address.
+- **Windows:** the binary is not signed, so SmartScreen warns.
+
+The Windows and macOS builds have not been run against a BMS yet.
+
+**Build from source** with Rust stable:
+
+```sh
+cargo build --release      # the program: target/release/jkpulse
+cargo test
+```
+
+On Linux a C compiler is all it needs besides Rust: libdbus is built from its vendored source, and
+CI installs no packages. Releases: push a tag `vX.Y.Z`; `.github/workflows/build.yml` tests and
+builds every target and publishes a pre-release only when all of them succeeded.
+
+### ⌨️ Command line
 
 ```
+jkpulse                               the window
 jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
 jkpulse keys                          every field key and command
 jkpulse info NAME [--show-passcodes]  device info and settings, `key = value` per line
-jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
-                                      Ctrl-C
+jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
 jkpulse get NAME KEY...               the fields named
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       write one setting, then read it back
 jkpulse cmd NAME KEY [VALUE] --service NAME
                                       send a command (`clock` with no VALUE: now)
 ```
+
+The guards are the window's, with one difference: `cmd` only notes a code the BMS does not list
+(the window asks for "I understand" then). A Careful field, and any write with a warning, needs `--confirm KEY`
+(the field's key again); a Service field and every command need `--service NAME`, the device's
+advertised name. Without the flag it needs, `set` or `cmd` shows what it would do and sends
+nothing. `jkpulse --help` has the rest.
+
+<details>
+<summary>The details</summary>
 
 - `NAME` is the device's advertised name or its id, as `scan` shows them; exactly one device must
   match, otherwise the command lists what it saw and does nothing. `info`, `get` and `watch` stop
@@ -40,36 +146,197 @@ jkpulse cmd NAME KEY [VALUE] --service NAME
   command's (an acknowledgement carries no code, so after a request that got no answer in time
   the next one may be that request's: `cmd` then says so).
 
-Guards on writes: a field marked Careful (and any write that carries a warning) needs
-`--confirm KEY`, repeating the field's key; a Service field and every command need
-`--service NAME`, the device's advertised name. Without the flag it needs, `set` and `cmd` show
-what they would do and send nothing.
+</details>
 
-## Platforms
+### 🛡️ Safe by design
 
-- **Linux:** works without root, with `bluetoothd` running. The program talks ATT itself over its
-  own socket, because BlueZ's D-Bus GATT client shows no services of these modules.
-- **macOS:** allow Bluetooth for the terminal you run it in (System Settings, Privacy & Security,
-  Bluetooth). The id `scan` shows is a CoreBluetooth UUID, not an address. The binary is not signed
-  or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
-- **Windows:** nothing to note yet. The binary is not signed, so SmartScreen warns.
+- **Careful settings** (a wrong value can stop charging or discharging) need the tick "I
+  understand", and so does any value with a warning: outside the firmware's range, breaking the
+  voltage chain (UVP < … < RCV < OVP), a code this BMS does not list.
+- **Service actions** (commands such as restart or factory reset, and fields such as the emergency
+  start's duration) need the device's Bluetooth name typed.
+- **Nothing is rounded or clamped:** a value between two steps of a field is refused; a value
+  outside the range goes as you typed it, and only after its warning is ticked.
+- **One request at a time** per battery, and a write is never sent twice. If the link drops while
+  a write waits for its answer, the window says the result is unknown and offers Read back.
+- **Four codes are never sent** (0xFF, 0xA3, 0xC4, 0xFE): the request builder refuses them, with no
+  override.
+- **The BMS's answer in words** (accepted, out of range, not supported), then the value read back
+  and compared with the one written.
+- **Passcodes** are masked until you press Show, and masked again when the page or the device
+  changes or the link drops. They are never logged, and the CSV holds only telemetry: no settings,
+  names, serial or passcodes.
 
-The Windows and macOS builds are made by CI and have not been run against a BMS yet.
+### 🤝 Contributing
 
-## Download
+- **Bug reports:** open an issue with what you did, what you expected and what happened, the BMS's
+  model and firmware (the Overview shows them) and your system. Leave out your BMS's serial number
+  and passcodes.
+- **Other JK models:** JK Pulse is developed against one battery. Whether reading works on another
+  JK-PB model or firmware, and what a "not verified" write or command did on a battery you can
+  afford to experiment with, are the most useful reports.
+- **Windows and macOS:** the builds exist but have not met a BMS yet. Do scanning, connecting and
+  reading work?
+- **Translations:** every text is an English and Ukrainian pair in the source; better wording in
+  either is welcome.
 
-[Releases](https://github.com/thebitrock/jk-pulse/releases): built by GitHub Actions from the tagged
-source for Linux x86_64/arm64 (glibc 2.35 or newer), Windows x86_64 and macOS arm64/x86_64, with
-`SHA256SUMS`.
+### Licence
 
-## Build
+MIT, see [LICENSE](LICENSE). JK Pulse is an unofficial client, not affiliated with JK BMS / Jikong.
 
-`cargo build --release` (Rust stable). On Linux a C compiler is all it needs: libdbus is built
-from its vendored source. Tests: `cargo test`.
+---
 
-Releases: push a tag `vX.Y.Z`; `.github/workflows/build.yml` tests and builds all targets and
-publishes a pre-release only when every target succeeded.
+## Українська
 
-## License
+<p align="center">
+  <img src="docs/img/readme/hero-uk.png" alt="JK Pulse: сторінка «Огляд» вікна, батарея заряджається, перед сторінкою «Комірки» в темній темі" width="100%">
+</p>
 
-MIT, see [LICENSE](LICENSE).
+**JK Pulse** з'єднується з **BMS JK-PB** через Bluetooth LE, той самий зв'язок, що й у застосунку
+JK на телефоні, і показує все, що вона повідомляє, у вікні на комп'ютері: заряд, кожну комірку,
+кожну тривогу, кожне налаштування. Розробляється на JK-PB2A16S20P з прошивкою 19.30.
+
+### Що вона робить
+
+<table>
+<tr>
+<td width="33%" valign="top"><b>🔋 Усі параметри</b><br>Показники наживо, кожна комірка з балансувальним дротом, тривоги словами й понад сотня налаштувань у групах самої BMS.</td>
+<td width="33%" valign="top"><b>🛡️ Захищений запис</b><br>Ризиковані налаштування питають «Я розумію», службові дії — назву пристрою. Відповідь BMS показано словами, потім значення перечитується.</td>
+<td width="33%" valign="top"><b>🔀 Кілька батарей</b><br>Підключіть кілька BMS одночасно й виберіть, яку показувати. Кожна тримає свій зв'язок, сама з'єднується знову й зберігає дві години історії.</td>
+</tr>
+<tr>
+<td valign="top"><b>📈 Графіки й CSV</b><br>Напруга, струм, SOC, розкид комірок і температури за останні дві години; за бажанням кожен показник записується у файл CSV.</td>
+<td valign="top"><b>💻 Linux, Windows, macOS</b><br>Одна програма: вікно й командний рядок для скриптів. На Linux права root не потрібні, лише <code>bluetoothd</code> і робочий стіл з OpenGL.</td>
+<td valign="top"><b>🌐 Українська й англійська</b><br>Мова береться із системи й перемикається у верхній панелі. Світла чи темна тема, як у системі.</td>
+</tr>
+</table>
+
+### 🖥️ Усі сторінки
+
+<p align="center"><img src="docs/img/readme/pages-uk.gif" width="820" alt="Сторінки вікна по черзі: «Огляд», «Комірки», «Стан», «Налаштування» із захищеною зміною, «Пристрій», «Сервіс» з командою, що чекає на назву пристрою, «Графіки» й «Пристрої»"></p>
+
+**Огляд** з першого погляду: заряд, струм і час до повного заряду, ключі, тривоги. **Комірки**:
+відхилення кожної від середнього та її балансувальний дріт. **Стан**: кожен показник і кожна
+тривога словами. **Налаштування** в групах BMS; кожну зміну перед записом звіряють із межами
+прошивки та ланцюжком напруг. **Пристрій**: назви, паролі (приховані), годинник BMS проти годинника
+комп'ютера. **Сервіс**: команди BMS (потрібна її назва). **Графіки** й запис у CSV. **Пристрої**: пошук
+і ваші батареї.
+
+### 🌗 Світла чи темна
+
+<p align="center">
+  <img src="docs/img/readme/uk/light.png" width="49%" alt="Сторінка «Налаштування», світла тема: зміна напруги заряду з попередженням і позначкою «Я розумію»">
+  <img src="docs/img/readme/uk/dark.png" width="49%" alt="Сторінка «Пристрій», темна тема: назви, приховані паролі, годинник BMS проти годинника комп'ютера, модель і версії">
+</p>
+
+<sub>Усі зображення — демонстраційний режим вікна: тестові дані з коду, вигадані назви (JK-TEST), жодного справжнього пристрою.</sub>
+
+### ⬇️ Встановлення
+
+Завантажте архів для своєї системи з [Releases](https://github.com/thebitrock/jk-pulse/releases)
+(поки що попередні версії), розпакуйте й запустіть `jkpulse` (`jkpulse.exe` на Windows): без
+аргументів відкривається вікно. Архіви: Linux x86_64 і arm64 (glibc 2.35 або новіша), Windows
+x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actions з коду, позначеного тегом.
+
+- **Linux:** працює без root, коли запущено `bluetoothd`, у сеансі робочого столу (X11 або Wayland)
+  з OpenGL. Програма сама говорить ATT через власний
+  сокет, бо клієнт GATT у BlueZ через D-Bus не бачить сервісів цих модулів.
+- **macOS:** дозвольте Bluetooth терміналу, з якого запускаєте (Системні параметри → Приватність і
+  безпека → Bluetooth). Програма не підписана й не нотаризована: дозвольте її один раз командою
+  `xattr -d com.apple.quarantine jkpulse`. Ідентифікатор, який показує `scan`, — це UUID
+  CoreBluetooth, а не адреса.
+- **Windows:** програма не підписана, тож SmartScreen попереджає.
+
+Збірки для Windows і macOS з BMS ще не запускали.
+
+**Збирання з коду** на Rust stable:
+
+```sh
+cargo build --release      # програма: target/release/jkpulse
+cargo test
+```
+
+На Linux, крім Rust, потрібен лише компілятор C: libdbus збирається з вбудованого коду, а CI не
+встановлює жодних пакетів. Випуск: надішліть тег `vX.Y.Z`; `.github/workflows/build.yml` тестує й
+збирає всі цілі та публікує попередню версію, лише коли всі вдалися.
+
+### ⌨️ Командний рядок
+
+```
+jkpulse                               вікно
+jkpulse scan                          пристрої JK-BMS поруч: назва, RSSI, ідентифікатор
+jkpulse keys                          усі ключі полів і команди
+jkpulse info NAME [--show-passcodes]  дані пристрою й налаштування, по рядку `ключ = значення`
+jkpulse watch NAME [--csv FILE]       рядок на кадр телеметрії; з'єднується знову до Ctrl-C
+jkpulse get NAME KEY...               названі поля
+jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
+                                      записати одне налаштування й перечитати його
+jkpulse cmd NAME KEY [VALUE] --service NAME
+                                      надіслати команду (`clock` без VALUE: зараз)
+```
+
+Захист той самий, що й у вікні, з однією відмінністю: `cmd` лише зазначає код, якого немає у списку
+BMS (вікно тоді питає «Я розумію»). Полю «Обережно» й будь-якому запису з попередженням потрібен
+`--confirm KEY` (ще раз ключ поля); службовому полю й кожній команді — `--service NAME`, назва,
+яку пристрій оголошує. Без потрібного прапорця `set` чи `cmd` показує, що зробив би, і нічого не
+надсилає. Решта в `jkpulse --help` (англійською).
+
+<details>
+<summary>Подробиці</summary>
+
+- `NAME` — назва, яку оголошує пристрій, або його ідентифікатор, як їх показує `scan`; має
+  збігтися рівно один пристрій, інакше команда перелічує, що побачила, і нічого не робить. `info`,
+  `get` і `watch` припиняють пошук, щойно почують пристрій, тож другий з тією самою назвою може
+  лишитися непоміченим (тоді вкажіть ідентифікатор); `set` і `cmd` слухають усі 20 с і
+  відмовляються від назви, почутої двічі.
+- `VALUE` приймає `,` або `.` як десятковий знак, після числа може стояти одиниця (`3,6` або
+  `3.6V`).
+- `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується.
+- Паролі приховано скрізь, крім `info --show-passcodes`.
+- `info`, `get`, `set` і `cmd` пробують невдале з'єднання до 4 разів з інтервалом 2 с (слабкий
+  сигнал часто обриває перші секунди зв'язку); `watch` пробує до Ctrl-C. `NAME`, якому не
+  відповідає жоден пристрій або відповідають кілька, завершує будь-яку з них одразу. Запис не
+  надсилається, доки зв'язок не встановлено, тож повторна спроба не може його повторити.
+- Код виходу 0 лише в разі успіху; для `set`: BMS прийняла запис, і перечитане значення —
+  записане; для `cmd`: BMS прийняла команду, і ця відповідь напевно саме її (підтвердження не
+  містить коду, тож після запиту, що не дістав відповіді вчасно, наступна може бути на той запит:
+  тоді `cmd` про це каже).
+
+</details>
+
+### 🛡️ Безпечна за задумом
+
+- **Налаштування «Обережно»** (хибне значення може зупинити заряд або розряд) потребують позначки
+  «Я розумію», і так само будь-яке значення з попередженням: поза межами прошивки, що порушує
+  ланцюжок напруг (UVP < … < RCV < OVP), з кодом, якого немає у списку цієї BMS.
+- **Службові дії** (команди на кшталт перезапуску чи скидання до заводських налаштувань і поля на
+  кшталт тривалості аварійного пуску) потребують введеної назви пристрою в Bluetooth.
+- **Нічого не округлюється й не обрізається:** значення між двома кроками поля відхиляється;
+  значення поза межами йде так, як ви його ввели, і лише після позначки під попередженням.
+- **Один запит за раз** для кожної батареї, і запис ніколи не надсилається двічі. Якщо зв'язок
+  обривається, поки запис чекає відповіді, вікно каже, що результат невідомий, і пропонує
+  «Прочитати».
+- **Чотири коди не надсилаються ніколи** (0xFF, 0xA3, 0xC4, 0xFE): побудова запиту їх відхиляє, і
+  обійти це не можна.
+- **Відповідь BMS словами** (прийнято, поза межами, не підтримується), потім значення
+  перечитується й порівнюється із записаним.
+- **Паролі** приховано, доки ви не натиснете «Показати», і приховано знову, коли змінюється
+  сторінка чи пристрій або обривається зв'язок. Вони ніколи не потрапляють у журнал, а CSV містить
+  лише телеметрію: жодних налаштувань, назв, серійного номера чи паролів.
+
+### 🤝 Як долучитися
+
+- **Повідомлення про помилки:** відкрийте issue: що ви зробили, чого чекали й що сталося, модель і
+  прошивка BMS (їх видно на «Огляді») та ваша система. Не додавайте серійний номер і паролі своєї
+  BMS.
+- **Інші моделі JK:** JK Pulse розробляється на одній батареї. Найкорисніше — чи працює читання на
+  іншій моделі JK-PB або прошивці і що зробив запис чи команда «не перевірено» на батареї, з якою
+  можна експериментувати.
+- **Windows і macOS:** збірки є, але з BMS їх ще не запускали. Чи працюють пошук, з'єднання й
+  читання?
+- **Переклади:** кожен текст у коді — пара англійською й українською; кращі формулювання будь-якою
+  з них вітаються.
+
+### Ліцензія
+
+MIT, див. [LICENSE](LICENSE). JK Pulse — неофіційний клієнт, не пов'язаний з JK BMS / Jikong.

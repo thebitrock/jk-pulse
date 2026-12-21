@@ -210,7 +210,8 @@ mod other {
                  cannot use yet"
                     .into()
             };
-            return Err(io::Error::new(io::ErrorKind::NotFound, e));
+            // Lasting: this transport cannot use the module as it stands (`link::lasting`).
+            return Err(crate::link::unsupported(e));
         };
         let kind = if write.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
             WriteType::WithoutResponse

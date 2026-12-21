@@ -927,6 +927,9 @@ struct Shot {
     closing: bool,
     /// A save dialog that never appeared (`no-dialog-…`).
     no_dialog: bool,
+    /// The demo device's last failed connect (`connect-…`): a lasting one leaves it off, a
+    /// passing one lost, trying again in 9 s.
+    connect_error: Option<jkpulse::hub::ConnectError>,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -1077,6 +1080,7 @@ fn shot_list() -> Vec<Shot> {
             twins: false,
             closing: false,
             no_dialog: false,
+            connect_error: None,
         }
     };
     let mut v = Vec::new();
@@ -1227,6 +1231,24 @@ fn shot_list() -> Vec<Shot> {
             v.push(Shot { at: Align::Max, ..s });
         }
     }
+    // Why a connect failed, under the device's row: a module this program cannot use (the hub
+    // gave up: red, the device off), and one not heard in time (it tries again: muted).
+    let lasting = jkpulse::hub::ConnectError {
+        reason: "this module has separate write and notify FFE1 characteristics, which btleplug \
+                 cannot use yet"
+            .into(),
+        lasting: true,
+    };
+    let passing = jkpulse::hub::ConnectError {
+        reason: format!("{} not seen in 10 s", demo_found().id),
+        lasting: false,
+    };
+    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
+        for (prefix, e) in [("connect-lasting-", &lasting), ("connect-passing-", &passing)] {
+            let s = shot(prefix, Page::Devices, theme, lang, Vector, Align::Min, false);
+            v.push(Shot { scan: Scan::Found, connect_error: Some(e.clone()), ..s });
+        }
+    }
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         // The temperatures and the time axis.
         v.push(shot("bottom-", Page::Charts, theme, lang, Vector, Align::Max, false));
@@ -1302,6 +1324,9 @@ fn shot_list() -> Vec<Shot> {
         // The widest row: a long name, its link lost, recording; the other device off.
         let lost = shot("min-lost-", Page::Devices, Light, lang, Data::Stale, Align::Min, true);
         v.push(Shot { devices: 2, scan: Scan::Found, rec: true, long_name: true, ..lost });
+        let name = "min-connect-lasting-";
+        let gave_up = shot(name, Page::Devices, Light, lang, Vector, Align::Min, true);
+        v.push(Shot { scan: Scan::Found, connect_error: Some(lasting.clone()), ..gave_up });
         v.push(shot("min-", Page::Charts, Light, lang, Vector, Align::Min, true));
         let data = shot("min-group-data-", Page::Settings, Light, lang, Vector, Align::Max, true);
         v.push(Shot { group: Some("Data and Communication"), ..data });
@@ -1381,6 +1406,16 @@ impl App {
                 d.telemetry_at = Instant::now().checked_sub(Duration::from_secs(42));
                 let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
                 d.state = LinkState::Lost { reason, retry_at };
+            }
+            d.connect_error = s.connect_error.clone();
+            if let Some(e) = &s.connect_error {
+                d.state = match e.lasting {
+                    true => LinkState::Off,
+                    false => {
+                        let retry_at = Instant::now() + Duration::from_secs(9);
+                        LinkState::Lost { reason: "demo".into(), retry_at }
+                    }
+                };
             }
             d.history = demo_history(Instant::now());
             let _ = self.hub.record(0, None);
@@ -2442,6 +2477,64 @@ mod tests {
         assert!(drawn(&ctx, &mut app).contains(one));
         app.hub.disconnect(0);
         assert!(!drawn(&ctx, &mut app).contains(one));
+    }
+
+    /// Every text a frame of `app` draws with its colour (the first of its sections).
+    fn drawn_colours(ctx: &egui::Context, app: &mut App) -> Vec<(String, egui::Color32)> {
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let colour = t.galley.job.sections.first().map(|s| s.format.color);
+                    out.push((t.galley.text().to_string(), colour.unwrap_or_default()));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        out.textures_delta.clear(); // no painter takes them
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+        all
+    }
+
+    /// The Devices page says why the last connect failed under the device's row, in both
+    /// languages: muted for a failure the hub retries, red for one it gave up on (the device
+    /// off, Connect to try again); nothing for a device with no failure, and gone once a link
+    /// opens.
+    #[test]
+    fn devices_page_says_why_a_connect_failed() {
+        use jkpulse::hub::ConnectError;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let p = theme::pal(&ctx);
+        let why = "this module has separate write and notify FFE1 characteristics";
+        let heads = [(Lang::En, "Could not connect:"), (Lang::Uk, "Не вдалося підключитися:")];
+        for (lang, head) in heads {
+            let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
+            let said = |app: &mut App| {
+                let all = drawn_colours(&ctx, app);
+                all.into_iter().filter(|(t, _)| t.starts_with(head)).collect::<Vec<_>>()
+            };
+            assert_eq!(said(&mut app), [], "no failure, nothing said");
+            // Passing: the device is trying again (its state says when), the reason muted.
+            let reason = why.to_string();
+            let d = &mut app.hub.devices[1];
+            d.connect_error = Some(ConnectError { reason: reason.clone(), lasting: false });
+            d.state = LinkState::Connecting;
+            assert_eq!(said(&mut app), [(format!("{head} {why}"), p.muted)], "{lang:?}");
+            // Lasting: the hub gave up, the device is off, the reason red.
+            let d = &mut app.hub.devices[1];
+            d.connect_error = Some(ConnectError { reason, lasting: true });
+            d.state = LinkState::Off;
+            assert_eq!(said(&mut app), [(format!("{head} {why}"), p.danger)], "{lang:?}");
+            // Under the failed device's row only: the other device (Ready) has none.
+            app.hub.devices[1].connect_error = None;
+            assert_eq!(said(&mut app), []);
+        }
     }
 
     /// The name's cap is the free room, never below its floor.

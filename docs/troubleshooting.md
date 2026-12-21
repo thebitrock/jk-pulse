@@ -22,6 +22,15 @@ The window says so under the search, and `jkpulse scan` says `no JK-BMS seen`. C
 3. Bluetooth is on in the system settings, and the computer has an adapter.
 4. Your system's notes below.
 
+## "Could not connect"
+
+The Devices page says why the last connect failed under the battery's row, in the transport's own
+words (English). Grey: a failure that may pass (not heard in time, a timeout, a dropped link): JK Pulse
+tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not: this program cannot
+use the module as it stands (no service `FFE0`, no characteristic `FFE1`, none to write or none to
+notify with). JK Pulse then stops trying and the battery shows Disconnected; Connect tries once more.
+On the command line `jkpulse` stops at such an error at once and prints the same words.
+
 ## Linux
 
 - `bluetoothd` must be running (`systemctl status bluetooth`) and the adapter on: `bluetoothctl show`
@@ -55,7 +64,8 @@ The window says so under the search, and `jkpulse scan` says `no JK-BMS seen`. C
   (<https://github.com/thebitrock/jk-pulse/issues>) with what you saw.
 - A module with two `FFE1` characteristics (some newer ones) does not work through the Bluetooth
   library JK Pulse uses on Windows and macOS yet (it says "this module has separate write and notify
-  FFE1 characteristics"); on Linux it is handled (not seen on such a module yet).
+  FFE1 characteristics", the row turns red and JK Pulse stops trying); on Linux it is handled (not
+  seen on such a module yet).
 
 ## macOS
 

@@ -7,7 +7,7 @@ use crate::bt::Found;
 use crate::csv;
 use crate::fields::{Value, field};
 use crate::frame::{AckStatus, Frame, Request};
-use crate::link::{DeviceEvent, Link, drive};
+use crate::link::{DeviceEvent, Link, drive, lasting};
 use crate::session::Event;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -41,8 +41,17 @@ pub enum LinkState {
     Ready,
     /// The link dropped or did not open; the next connect starts at `retry_at`.
     Lost { reason: String, retry_at: Instant },
-    /// Disconnected by the window: no thread, no link (`reconnect` starts it again).
+    /// No thread, no link (`reconnect` starts it again): disconnected by the window, or the thread
+    /// gave up on a lasting failure (`Device::connect_error` says why).
     Off,
+}
+
+/// Why opening a link failed: the transport's own words (English, as the OS's texts are), and
+/// whether trying again cannot help (`link::lasting`: the module cannot be used as it stands).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectError {
+    pub reason: String,
+    pub lasting: bool,
 }
 
 /// The window's last write to a device, and what became of it.
@@ -115,6 +124,9 @@ fn bt_name(f: &[u8; 300]) -> String {
 /// What a device's thread tells the hub, in order.
 enum Msg {
     State(LinkState),
+    /// An open failed (a passing one is followed by its `Lost` with the wait; a lasting one ends
+    /// the thread).
+    Failed(ConnectError),
     /// A link is open: its requests go here.
     Opened(Sender<Request>),
     /// An event and when it came: the window may not poll for a while (minimized), and a
@@ -137,6 +149,11 @@ pub struct Device {
     /// When the last settings frame came.
     pub settings_at: Option<Instant>,
     pub write: Option<WriteState>,
+    /// Why the last open failed: kept through the waits and tries that follow (`Lost`,
+    /// `Connecting`), gone once a link opens, on Disconnect and on Connect. A lasting one means
+    /// the thread stopped trying and the device is `Off`: Connect again tries once more. A
+    /// session that drops later is no connect error (its `Lost` says `LOST`).
+    pub connect_error: Option<ConnectError>,
     /// Frames stored so far.
     pub frames_seen: u64,
     /// When the last frame of each type (0x01, 0x02, 0x03) came and when the window's write was
@@ -169,6 +186,7 @@ impl Device {
             telemetry_at: None,
             settings_at: None,
             write: None,
+            connect_error: None,
             frames_seen: 0,
             frame_no: [0; 3],
             answer_no: 0,
@@ -205,8 +223,17 @@ impl Device {
                 }
                 self.state = s;
             }
+            Msg::Failed(e) => {
+                if e.lasting {
+                    // The thread has returned: nothing more comes, nothing is retried.
+                    self.link_gone();
+                    (self.state, self.worker) = (LinkState::Off, None);
+                }
+                self.connect_error = Some(e);
+            }
             Msg::Opened(tx) => {
                 self.requests = Some(tx);
+                self.connect_error = None;
                 self.state = LinkState::Handshake;
             }
             Msg::Event(DeviceEvent::Session(e), at, wall) => match e {
@@ -309,6 +336,7 @@ fn start(d: &mut Device, opener: &Opener, waits: [Duration; 3]) {
     // 250 ms while connected, also minimized): a bound if a window ever stops polling.
     let (tx, msgs) = channel();
     let stop = Arc::new(AtomicBool::new(false));
+    d.connect_error = None;
     let (found, open, flag) = (d.found.clone(), opener.clone(), stop.clone());
     let t = thread::spawn(move || run(found, open, tx, flag, waits));
     (d.msgs, d.state) = (msgs, LinkState::Connecting);
@@ -383,6 +411,7 @@ impl Hub {
         // goes with its channel, so nothing comes after Off.
         d.drain();
         d.link_gone();
+        d.connect_error = None;
         (d.msgs, d.state) = (channel().1, LinkState::Off);
     }
 
@@ -466,7 +495,15 @@ fn run(
         // ponytail: an open in progress is not cancelled (`bt::open` may take ~30 s); the stop
         // is seen when it returns. A cancellable opener if a disconnect must free the BMS sooner.
         let reason = match open(&found) {
-            Err(e) => e.to_string(),
+            Err(e) => {
+                let failed = ConnectError { reason: e.to_string(), lasting: lasting(&e) };
+                let (reason, again) = (failed.reason.clone(), !failed.lasting);
+                // A lasting failure ends the thread: the window offers Connect again by hand.
+                if msgs.send(Msg::Failed(failed)).is_err() || !again {
+                    return;
+                }
+                reason
+            }
             Ok(_) if stopped() => return,
             Ok(link) => {
                 let link = Box::new(Stoppable { link, stop: stop.clone() });
@@ -533,6 +570,7 @@ mod tests {
     use super::*;
     use crate::fields::{Block, byte};
     use crate::frame::sum8;
+    use crate::link::unsupported;
     use std::sync::Mutex;
     use std::sync::atomic::AtomicUsize;
 
@@ -956,6 +994,98 @@ mod tests {
         hub.reconnect(0);
         assert_eq!(hub.devices[0].state, LinkState::Ready, "not Off: nothing to restart");
         rig.shut(hub);
+    }
+
+    /// A lasting failure (the module can never be used: `link::lasting`) ends the reconnects: the
+    /// device is `Off` and its thread has ended, whatever the waits; Connect again (`reconnect`)
+    /// tries by hand, once.
+    #[test]
+    fn a_lasting_failure_stops_the_retries() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        rig.feed.send(Err(unsupported("no characteristic FFE1 in service FFE0"))).unwrap();
+        hub.connect(found());
+        assert!(until(&mut hub, |d| d.state == LinkState::Off), "gives up");
+        // The thread held the opener: a retry would be inside it (nothing is fed), holding it.
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the thread still runs");
+        assert_eq!(rig.opens.load(Relaxed), 1, "no second open");
+        let reason = "no characteristic FFE1 in service FFE0".to_string();
+        let said = ConnectError { reason, lasting: true };
+        assert_eq!(hub.devices[0].connect_error, Some(said), "the reason is kept");
+        assert!(hub.send(0, write()).is_err(), "off");
+        // By hand: the same slot, one more try, and a link that opens clears the reason.
+        hub.reconnect(0);
+        assert_eq!(hub.devices[0].state, LinkState::Connecting);
+        assert_eq!(hub.devices[0].connect_error, None, "a new try starts clean");
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        assert_eq!((hub.devices.len(), rig.opens.load(Relaxed)), (1, 2));
+        assert_eq!(hub.devices[0].connect_error, None);
+        rig.shut(hub);
+    }
+
+    /// A passing failure keeps trying and keeps its reason through the waits and the tries
+    /// (`Lost`, `Connecting`) until a link opens; a session that drops later is no connect error.
+    #[test]
+    fn a_passing_failure_keeps_trying_and_its_reason() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        // A timeout is not a lasting kind, nor is any other that is not `Unsupported`.
+        let timeout = io::Error::new(io::ErrorKind::TimedOut, "connect timed out");
+        rig.feed.send(Err(timeout)).unwrap();
+        hub.connect(found());
+        let said = ConnectError { reason: "connect timed out".into(), lasting: false };
+        assert!(until(&mut hub, |d| d.connect_error.is_some()));
+        assert_eq!(hub.devices[0].connect_error, Some(said.clone()));
+        // The next try is inside the opener (nothing is fed yet): the reason is still shown.
+        assert!(until(&mut hub, |d| d.state == LinkState::Connecting));
+        assert!(wait(|| rig.opens.load(Relaxed) == 2), "tried again");
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].connect_error, Some(said));
+        // A link that opens and drops after the handshake (it may be Ready only between polls).
+        rig.link(Bms::DropsAfterReady);
+        assert!(until(&mut hub, |d| d.settings.is_some()));
+        assert_eq!(hub.devices[0].connect_error, None, "the link opened");
+        // The session dropped and the next try is inside the opener: lost, not a failed connect.
+        assert!(wait(|| rig.opens.load(Relaxed) == 3), "tried again");
+        hub.poll(Instant::now());
+        let s = &hub.devices[0].state;
+        assert!(matches!(s, LinkState::Lost { .. } | LinkState::Connecting), "{s:?}");
+        assert_eq!(hub.devices[0].connect_error, None, "a drop is no connect error");
+        rig.refuse("not seen in 10 s");
+        assert!(until(&mut hub, |d| d.connect_error.is_some()));
+        // Disconnect (by the user) forgets it: nothing failed, the device was let go.
+        hub.disconnect(0);
+        let d = &hub.devices[0];
+        assert_eq!((&d.state, &d.connect_error), (&LinkState::Off, &None));
+        rig.shut(hub);
+    }
+
+    /// What the thread sends, taken in one message at a time: a lasting failure turns the device
+    /// `Off` and ends its requests (a write waiting is of unknown result); a passing one changes
+    /// only the reason; an opened link clears it.
+    #[test]
+    fn failed_messages_set_the_reason_and_opened_clears_it() {
+        let (mut hub, tx) = fed();
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        let passing = ConnectError { reason: "not seen in 10 s".into(), lasting: false };
+        tx.send(Msg::Failed(passing.clone())).unwrap();
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        assert_eq!((&d.state, &d.connect_error), (&LinkState::Ready, &Some(passing)));
+        let reason = "FFE1 has no notify property".to_string();
+        let lasting = ConnectError { reason, lasting: true };
+        tx.send(Msg::Failed(lasting.clone())).unwrap();
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        assert_eq!((&d.state, &d.connect_error), (&LinkState::Off, &Some(lasting)));
+        assert_eq!(d.write, Some(WriteState::Lost { code }));
+        assert!(hub.send(0, write()).is_err(), "off");
+        tx.send(Msg::Opened(channel().0)).unwrap();
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        assert_eq!((&d.state, &d.connect_error), (&LinkState::Handshake, &None));
     }
 
     /// Review Focus 5: a frame a minute for 3 hours keeps the last 2 hours, never more.

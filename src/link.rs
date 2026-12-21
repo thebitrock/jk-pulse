@@ -26,6 +26,20 @@ pub trait Link: Send {
     fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>>;
 }
 
+/// A connect error that trying again will not change: this transport can never use the module as
+/// it stands (no service FFE0, no FFE1, none to write or none to notify with). Marked by its
+/// kind, never by its text; every other error (a timeout, a device not heard, a link lost) is
+/// passing.
+pub fn unsupported(why: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::Unsupported, why.into())
+}
+
+/// Whether `e` is a lasting failure (see `unsupported`): the hub stops reconnecting on it and the
+/// CLI stops trying.
+pub fn lasting(e: &io::Error) -> bool {
+    e.kind() == io::ErrorKind::Unsupported
+}
+
 /// What the driver tells the program.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeviceEvent {
@@ -157,6 +171,21 @@ mod tests {
                 DeviceEvent::Lost { in_flight: Some(c) } => format!("L{c:02X}"),
             })
             .collect()
+    }
+
+    /// A lasting failure is told by its kind, whatever its text says; the passing kinds the
+    /// transports give are not.
+    #[test]
+    fn lasting_is_told_by_the_kind() {
+        let why = "no characteristic FFE1";
+        let e = unsupported(why);
+        assert!(lasting(&e) && e.to_string() == why, "{e}");
+        assert!(lasting(&io::Error::new(io::ErrorKind::Unsupported, "any text")));
+        use io::ErrorKind::{ConnectionAborted, NotFound, Other, TimedOut};
+        for kind in [TimedOut, NotFound, ConnectionAborted, Other] {
+            let e = io::Error::new(kind, "no characteristic FFE1 in service FFE0");
+            assert!(!lasting(&e), "{kind:?}");
+        }
     }
 
     #[test]

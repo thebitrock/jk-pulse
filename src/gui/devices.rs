@@ -6,10 +6,10 @@ use super::i18n::Lang;
 use super::settings::{boxed, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
 use super::{link_words, rssi, signal};
-use eframe::egui::{self, Align, Layout, RichText};
+use eframe::egui::{self, Align, Color32, Layout, RichText};
 use jkpulse::bt::Found;
 use jkpulse::fields::{Value, field};
-use jkpulse::hub::{Hub, LinkState};
+use jkpulse::hub::{ConnectError, Hub, LinkState};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -300,6 +300,15 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
     }
 }
 
+/// What a device's row says under it about its last failed connect, and in what colour: the
+/// transport's own reason (English, as the OS's texts are), muted while the hub tries again, red
+/// once it gave up (a module this program cannot use: Connect tries once more by hand).
+fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String) {
+    let colour = if e.lasting { p.danger } else { p.muted };
+    let head = l.t("Could not connect:", "Не вдалося підключитися:");
+    (colour, format!("{head} {}", e.reason))
+}
+
 /// The devices of the hub, each with its link, Show (or "Shown" for the current one) and
 /// Disconnect (or Connect for one that is off).
 fn connected(
@@ -337,6 +346,11 @@ fn connected(
                 pill(ui, l.t("● Recording", "● Запис"), p.danger, p.grey_bg);
             }
         });
+        if let Some(e) = &d.connect_error {
+            let (colour, text) = failure(p, l, e);
+            ui.label(RichText::new(text).size(13.0).color(colour));
+            ui.add_space(6.0);
+        }
         if i + 1 < hub.devices.len() {
             separator(ui, p);
         }
@@ -470,6 +484,22 @@ mod tests {
         assert_ne!(en, uk, "both languages");
         let here = en.unwrap();
         assert_eq!(here.contains("bluetoothd"), cfg!(target_os = "linux"), "this system's hints");
+    }
+
+    /// What the page says under a row about the last failed connect: «Не вдалося підключитися»
+    /// with the transport's own reason, muted while the hub keeps trying, red once it gave up.
+    #[test]
+    fn a_failed_connect_is_said_in_words_and_coloured_by_its_kind() {
+        let ctx = egui::Context::default();
+        let p = super::super::theme::pal(&ctx);
+        let why = "this module has separate write and notify FFE1 characteristics";
+        let e = |lasting| ConnectError { reason: why.into(), lasting };
+        let words = |l, lasting| failure(p, l, &e(lasting));
+        assert_eq!(words(Lang::En, true), (p.danger, format!("Could not connect: {why}")));
+        assert_eq!(words(Lang::Uk, true), (p.danger, format!("Не вдалося підключитися: {why}")));
+        assert_eq!(words(Lang::En, false).0, p.muted);
+        assert_eq!(words(Lang::Uk, false).0, p.muted);
+        assert_ne!(p.danger, p.muted);
     }
 
     /// M12: two devices of one name get a tail that tells them apart: their own names when

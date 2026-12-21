@@ -51,7 +51,8 @@ VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
-several ends any of them at once.
+several ends any of them at once, and so does a module this program cannot use (no service
+FFE0, no FFE1 to write or to notify with): that is reported at once, with no retry.
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
 written; for `cmd`: the BMS accepted, and that answer is sure to be the command's (an answer
 may belong to an earlier request that got none in time). Passcodes stay masked except in
@@ -224,25 +225,43 @@ struct Dev {
     ready: bool,
 }
 
+/// A failed connect attempt: its words, and whether another cannot help (`link::lasting`: the
+/// module can never be used as it stands). A plain `String` is a passing failure.
+struct Failed {
+    text: String,
+    lasting: bool,
+}
+
+impl From<String> for Failed {
+    fn from(text: String) -> Failed {
+        Failed { text, lasting: false }
+    }
+}
+
 /// Calls `f` with the attempt number (from 1) until it succeeds or `n` attempts have failed,
-/// `pause` apart. Each failure but the last is reported on stderr; the last is returned.
-/// `n` = `FOREVER` never gives up.
-fn with_retries<T>(
+/// `pause` apart. Each failure but the last is reported on stderr; the last is returned. A
+/// lasting failure is returned at once, whatever attempt it came on. `n` = `FOREVER` never gives
+/// up on a passing one.
+fn with_retries<T, E: Into<Failed>>(
     n: usize,
     pause: Duration,
-    mut f: impl FnMut(usize) -> Result<T, String>,
+    mut f: impl FnMut(usize) -> Result<T, E>,
 ) -> Result<T, String> {
     for attempt in 1..n {
         match f(attempt) {
             Ok(v) => return Ok(v),
             Err(e) => {
+                let e: Failed = e.into();
+                if e.lasting {
+                    return Err(e.text);
+                }
                 let of = if n == FOREVER { String::new() } else { format!("/{n}") };
-                eprintln!("connect failed: {e}; trying again ({}{of})", attempt + 1);
+                eprintln!("connect failed: {}; trying again ({}{of})", e.text, attempt + 1);
                 std::thread::sleep(pause);
             }
         }
     }
-    f(n.max(1))
+    f(n.max(1)).map_err(|e| e.into().text)
 }
 
 /// Scans for the device `name` names (`heard` says how long), and picks it.
@@ -252,10 +271,15 @@ fn find(name: &str, writes: bool) -> Result<Found, String> {
     Ok(pick(&found, name)?.clone())
 }
 
+/// What a failed `bt::open` of device `id` says, and whether it is lasting.
+fn cannot_connect(id: &str, e: &std::io::Error) -> Failed {
+    Failed { text: format!("cannot connect to {id}: {e}"), lasting: jkpulse::link::lasting(e) }
+}
+
 /// Opens the link to `f` and starts its driver.
-fn start(f: &Found) -> Result<Dev, String> {
+fn start(f: &Found) -> Result<Dev, Failed> {
     eprintln!("connecting to {} ({})", f.name, f.id);
-    let link = bt::open(f).map_err(|e| format!("cannot connect to {}: {e}", f.id))?;
+    let link = bt::open(f).map_err(|e| cannot_connect(&f.id, &e))?;
     let (tx, requests) = channel();
     let (events, rx) = channel();
     std::thread::spawn(move || drive(link, requests, events));
@@ -263,18 +287,18 @@ fn start(f: &Found) -> Result<Dev, String> {
 }
 
 /// One attempt: the scan, the device `name` names, the link. `watch` repeats it until it works.
-fn connect(name: &str) -> Result<Dev, String> {
+fn connect(name: &str) -> Result<Dev, Failed> {
     start(&find(name, false)?)
 }
 
 /// `find` once, then `attempt` on what it found, up to `n` times (`with_retries`). Only the
 /// attempts are repeated: a `find` error (a NAME that matches no device or several) ends the
 /// command at once, with the list of what was seen.
-fn connect_with<F, T>(
+fn connect_with<F, T, E: Into<Failed>>(
     find: impl FnOnce() -> Result<F, String>,
     n: usize,
     pause: Duration,
-    mut attempt: impl FnMut(&F) -> Result<T, String>,
+    mut attempt: impl FnMut(&F) -> Result<T, E>,
 ) -> Result<T, String> {
     let found = find()?;
     with_retries(n, pause, |_| attempt(&found))
@@ -284,7 +308,7 @@ fn connect_with<F, T>(
 /// frame of each block in `need`. The handshake reads go out, but no user request is queued
 /// before this returns, so an attempt repeated can never repeat a write.
 fn connect_ready(name: &str, need: &[Block], writes: bool) -> Result<Dev, String> {
-    connect_with(|| find(name, writes), ATTEMPTS, RETRY, |f| {
+    connect_with(|| find(name, writes), ATTEMPTS, RETRY, |f| -> Result<Dev, Failed> {
         let mut d = start(f)?;
         d.wait_ready(need)?;
         Ok(d)
@@ -661,24 +685,17 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
             }
             Some(DeviceEvent::Lost { .. }) => {
                 eprintln!("link lost, reconnecting");
-                d = reconnect(name);
+                d = reconnect(name)?;
             }
             _ => {}
         }
     }
 }
 
-/// Connects to `name`, however many attempts it takes (Ctrl-C ends it).
-fn reconnect(name: &str) -> Dev {
-    loop {
-        match connect(name) {
-            Ok(d) => return d,
-            Err(e) => {
-                eprintln!("connect failed: {e}; trying again");
-                std::thread::sleep(RETRY);
-            }
-        }
-    }
+/// Connects to `name`, however many attempts it takes (Ctrl-C ends it), unless the failure is
+/// a lasting one.
+fn reconnect(name: &str) -> Result<Dev, String> {
+    with_retries(FOREVER, RETRY, |_| connect(name))
 }
 
 /// One telemetry frame in a line: pack V / A / W, SOC, cell min / max / delta, temperatures.
@@ -746,6 +763,47 @@ mod tests {
         assert_eq!(calls, 4);
     }
 
+    /// A lasting failure (`link::lasting`: the module can never be used as it stands) is the
+    /// answer at once: one call, no "trying again", for a command and for `watch` alike. A
+    /// passing one before it is still retried.
+    #[test]
+    fn a_lasting_failure_is_never_retried() {
+        for n in [1, ATTEMPTS, FOREVER] {
+            let mut calls = 0;
+            let r: Result<(), String> = with_retries(n, Duration::ZERO, |_| {
+                calls += 1;
+                Err(Failed { text: "no FFE1".into(), lasting: true })
+            });
+            assert_eq!((r, calls), (Err("no FFE1".to_string()), 1), "{n} attempts");
+        }
+        let mut calls = vec![];
+        let r: Result<(), String> = with_retries(ATTEMPTS, Duration::ZERO, |k| {
+            calls.push(k);
+            Err(Failed { text: format!("try {k}"), lasting: k == 3 })
+        });
+        assert_eq!((r, calls), (Err("try 3".to_string()), vec![1, 2, 3]));
+        // The scan's one go, then one link attempt.
+        let mut tries = 0;
+        let r: Result<(), String> = connect_with(|| Ok(()), FOREVER, Duration::ZERO, |_| {
+            tries += 1;
+            Err(Failed { text: "no FFE1".into(), lasting: true })
+        });
+        assert_eq!((r, tries), (Err("no FFE1".to_string()), 1));
+    }
+
+    /// The kind decides, the text only says it: an unsupported module is lasting, a timeout or a
+    /// device not seen is not; both name the device.
+    #[test]
+    fn a_connect_error_is_lasting_by_its_kind() {
+        let words = "this module has separate write and notify FFE1 characteristics";
+        let lasting = cannot_connect("id-1", &jkpulse::link::unsupported(words));
+        assert!(lasting.lasting && lasting.text == format!("cannot connect to id-1: {words}"));
+        for kind in [ErrorKind::TimedOut, ErrorKind::NotFound, ErrorKind::Other] {
+            let e = cannot_connect("id-1", &std::io::Error::new(kind, words));
+            assert!(!e.lasting && e.text.contains(words), "{kind:?}");
+        }
+    }
+
     #[test]
     fn a_wrong_name_is_never_retried() {
         let seen = [dev("JK-01", "id-1"), dev("JK-01", "id-2"), dev("JK-02", "id-3")];
@@ -758,7 +816,7 @@ mod tests {
                 };
                 let r = connect_with(find, n, Duration::ZERO, |_| {
                     tries += 1;
-                    Ok(())
+                    Ok::<_, String>(())
                 });
                 // Ended at once, with the devices seen listed; nothing was opened.
                 let e = r.unwrap_err();

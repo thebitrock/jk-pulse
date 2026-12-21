@@ -4,6 +4,7 @@
 //! PDU gives an empty list or drops the truncated last entry. `discover` runs the whole lookup
 //! over any request / answer function; on Linux `AttLink` runs it over its own socket.
 
+use crate::link::unsupported;
 use std::io;
 
 /// A characteristic declaration (attribute type 0x2803).
@@ -125,7 +126,8 @@ pub fn notification(pdu: &[u8], notify: u16) -> Option<&[u8]> {
 /// Finds FFE0, its FFE1 and the CCCD. `ask` sends one request PDU and returns its answer: the
 /// response or an Error Response to it.
 pub fn discover(mut ask: impl FnMut(&[u8]) -> io::Result<Vec<u8>>) -> io::Result<Handles> {
-    let missing = |what| io::Error::new(io::ErrorKind::NotFound, format!("discovery: {what}"));
+    // What the module lacks it will always lack: a lasting failure, not worth a retry.
+    let missing = |what| unsupported(format!("discovery: {what}"));
     let services = walk(&mut ask, "services", (1, 0xFFFF), |s, _| group_type_req(s), |r| {
         parse_group_type(r).into_iter().map(|e| (e.1, e)).collect()
     })?;
@@ -483,6 +485,7 @@ mod socket {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::link::lasting;
     use std::collections::VecDeque;
 
     /// Space-separated hex bytes.
@@ -672,10 +675,10 @@ mod tests {
     fn discovery_fails_on_another_att_error() {
         // Insufficient authentication is no end of the list.
         let e = discover(server(&[("10 01 00 FF FF 00 28", "01 10 01 00 05")])).unwrap_err();
-        assert!(e.to_string().contains("ATT error 0x05"), "{e}");
+        assert!(e.to_string().contains("ATT error 0x05") && !lasting(&e), "{e}");
         // The right opcode with nothing in it neither.
         let e = discover(server(&[("10 01 00 FF FF 00 28", "11 06")])).unwrap_err();
-        assert!(e.to_string().contains("malformed"), "{e}");
+        assert!(e.to_string().contains("malformed") && !lasting(&e), "{e}");
     }
 
     #[test]
@@ -732,6 +735,7 @@ mod tests {
         for (script, what) in cases {
             let e = discover(server(&script)).unwrap_err();
             assert!(e.to_string().contains(what), "{what}: {e}");
+            assert!(lasting(&e), "{what}: a module that lacks it never gets it: {e:?}");
         }
     }
 }

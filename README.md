@@ -155,8 +155,9 @@ and sends nothing. `jkpulse --help` has the rest.
 - Passcodes stay masked except in `info --show-passcodes`.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
   kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
-  device or several ends any of them at once. A write is never sent before the link is up, so a
-  retry cannot repeat one.
+  device or several ends any of them at once, and so does a module this program cannot use (no
+  service `FFE0`, no `FFE1` to write or to notify with): it is reported at once, with no retry. A
+  write is never sent before the link is up, so a retry cannot repeat one.
 - The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
   back is the one written; for `cmd`: the BMS accepted it, and that answer is sure to be the
   command's (an acknowledgement carries no code, so after a request that got no answer in time

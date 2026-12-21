@@ -62,7 +62,9 @@ The search lasts up to 12 s; Connect or Reconnect stops it. An empty search expl
 takes one connection at a time (close the JK phone app), then distance and `bluetoothd` (`scan_message`).
 Several devices can be connected; Show makes one current. Two devices with the same name get a
 distinguishing tail (their `device_name`, else the end of the id). The RSSI shown is the search's, greyed
-with "at the search" on hover.
+with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
+підключитися: <reason>», the reason the transport's English text): muted while the hub retries, red once
+it gave up (a lasting failure: the device is Disconnected, Connect tries again). Shots `connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 

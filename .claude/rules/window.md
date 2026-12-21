@@ -63,8 +63,11 @@ takes one connection at a time (close the JK phone app), then distance and `blue
 Several devices can be connected; Show makes one current. Two devices with the same name get a
 distinguishing tail (their `device_name`, else the end of the id). The RSSI shown is the search's, greyed
 with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
-підключитися: <reason>», the reason the transport's English text): muted while the hub retries, red once
-it gave up (a lasting failure: the device is Disconnected, Connect tries again). Shots `connect-…`.
+підключитися: …»): a passing failure muted with the transport's own English text; a lasting one (the hub
+gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
+(`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, says to use Linux; any other
+says the module lacks FFE0 / FFE1), the transport's text on hover. Never the library's name. Shots
+`connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 

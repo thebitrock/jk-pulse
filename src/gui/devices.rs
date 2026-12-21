@@ -7,7 +7,7 @@ use super::settings::{boxed, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
 use super::{link_words, rssi, signal};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
-use jkpulse::bt::Found;
+use jkpulse::bt::{Found, SEPARATE_FFE1};
 use jkpulse::fields::{Value, field};
 use jkpulse::hub::{ConnectError, Hub, LinkState};
 use std::io;
@@ -300,13 +300,33 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
     }
 }
 
-/// What a device's row says under it about its last failed connect, and in what colour: the
-/// transport's own reason (English, as the OS's texts are), muted while the hub tries again, red
-/// once it gave up (a module this program cannot use: Connect tries once more by hand).
-fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String) {
-    let colour = if e.lasting { p.danger } else { p.muted };
+/// What a device's row says under it about its last failed connect, its colour, and what the hover
+/// adds. A passing failure (the hub tries again): muted, the transport's own words (English, as
+/// the OS's texts are). A lasting one (the hub gave up; Connect tries once more by hand): red, a
+/// sentence of ours in the window's language that says what is the matter, the transport's words
+/// on hover.
+fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String>) {
     let head = l.t("Could not connect:", "Не вдалося підключитися:");
-    (colour, format!("{head} {}", e.reason))
+    if !e.lasting {
+        return (p.muted, format!("{head} {}", e.reason), None);
+    }
+    // The one case known by heart (`bt::no_ffe1_pair`, matched as `LOST` is); any other lasting
+    // failure is a module without the service or characteristic JK Pulse talks through.
+    let why = match e.reason == SEPARATE_FFE1 {
+        true => l.t(
+            "This Bluetooth module has separate write and notify characteristics, which JK Pulse \
+             does not support on Windows and macOS yet. It works on Linux.",
+            "Цей Bluetooth-модуль має окремі характеристики для запису й сповіщень; на Windows і \
+             macOS їх ще не підтримано. На Linux працює.",
+        ),
+        false => l.t(
+            "JK Pulse cannot use this Bluetooth module: it lacks a service or characteristic \
+             JK Pulse needs (FFE0, FFE1).",
+            "JK Pulse не може користуватися цим Bluetooth-модулем: у ньому немає сервісу чи \
+             характеристики, потрібних для зв'язку (FFE0, FFE1).",
+        ),
+    };
+    (p.danger, format!("{head} {why}"), Some(e.reason.clone()))
 }
 
 /// The devices of the hub, each with its link, Show (or "Shown" for the current one) and
@@ -347,8 +367,11 @@ fn connected(
             }
         });
         if let Some(e) = &d.connect_error {
-            let (colour, text) = failure(p, l, e);
-            ui.label(RichText::new(text).size(13.0).color(colour));
+            let (colour, text, hover) = failure(p, l, e);
+            let line = ui.label(RichText::new(text).size(13.0).color(colour));
+            if let Some(h) = hover {
+                line.on_hover_text(h);
+            }
             ui.add_space(6.0);
         }
         if i + 1 < hub.devices.len() {
@@ -487,18 +510,38 @@ mod tests {
     }
 
     /// What the page says under a row about the last failed connect: «Не вдалося підключитися»
-    /// with the transport's own reason, muted while the hub keeps trying, red once it gave up.
+    /// and the reason. A passing one gives the transport's own words, muted. A lasting one is
+    /// said in the window's language, red, for the user to act on (never the library's name), the
+    /// transport's words only on hover.
     #[test]
     fn a_failed_connect_is_said_in_words_and_coloured_by_its_kind() {
         let ctx = egui::Context::default();
         let p = super::super::theme::pal(&ctx);
-        let why = "this module has separate write and notify FFE1 characteristics";
-        let e = |lasting| ConnectError { reason: why.into(), lasting };
-        let words = |l, lasting| failure(p, l, &e(lasting));
-        assert_eq!(words(Lang::En, true), (p.danger, format!("Could not connect: {why}")));
-        assert_eq!(words(Lang::Uk, true), (p.danger, format!("Не вдалося підключитися: {why}")));
-        assert_eq!(words(Lang::En, false).0, p.muted);
-        assert_eq!(words(Lang::Uk, false).0, p.muted);
+        let said = |l, reason: &str, lasting| {
+            failure(p, l, &ConnectError { reason: reason.into(), lasting })
+        };
+        let os = "Operation not permitted";
+        let heads = [(Lang::En, "Could not connect:"), (Lang::Uk, "Не вдалося підключитися:")];
+        for (l, head) in heads {
+            let (c, text, hover) = said(l, os, false);
+            assert_eq!((c, text, hover), (p.muted, format!("{head} {os}"), None));
+            let lasting = [SEPARATE_FFE1, "discovery: no service FFE0", "FFE1 has no notify"];
+            for why in lasting {
+                let (c, text, hover) = said(l, why, true);
+                assert!(c == p.danger && text.starts_with(head), "{text}");
+                assert!(!text.contains("btleplug") && !text.contains(why), "{text}");
+                assert_eq!(hover, Some(why.to_string()), "the transport's words on hover");
+            }
+        }
+        // The one case known by heart says what to do: another system.
+        let (_, en, _) = said(Lang::En, SEPARATE_FFE1, true);
+        assert!(en.contains("Windows and macOS") && en.contains("Linux"), "{en}");
+        let (_, uk, _) = said(Lang::Uk, SEPARATE_FFE1, true);
+        assert!(uk.contains("Windows і macOS") && uk.contains("Linux"), "{uk}");
+        // Any other lasting one: the module lacks what JK Pulse talks through.
+        let (_, other, _) = said(Lang::En, "FFE1 has no notify property", true);
+        assert!(other.contains("FFE1") && !other.contains("Linux"), "{other}");
+        assert_ne!(said(Lang::En, os, true).1, said(Lang::En, SEPARATE_FFE1, true).1);
         assert_ne!(p.danger, p.muted);
     }
 

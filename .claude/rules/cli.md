@@ -12,7 +12,8 @@ paths:
 - NAME is the advertised name or the id `scan` shows; exactly one device must match (`set` and `cmd` listen
   the whole 20 s and refuse a name heard twice). A failing connect is tried 4 times, 2 s apart; `watch`
   retries until Ctrl-C. A lasting failure (`link::lasting`: `ErrorKind::Unsupported`, a module this
-  transport can never use) ends at once, `watch` too, printing the reason (`Failed`, `with_retries`).
+  transport can never use) ends at once, printing the reason (`Failed`, `with_retries`); in `watch` only the
+  first connect: after a session that worked every failure is retried (`reconnect_with`).
 - Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing. The guards are the
   window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code
   and a protocol the port does not offer), `--service NAME` for Service fields and every command;

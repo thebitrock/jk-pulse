@@ -24,7 +24,9 @@ paths:
   transport's own English text): set by the thread's `Msg::Failed`, kept through `Lost` and `Connecting`,
   cleared when a link opens (`Opened`), on `disconnect` and on `connect` / `reconnect`. A session that drops
   after the link opened is no connect error (its `Lost` says `LOST`). A lasting failure
-  (`link::lasting`) ends the thread: the device is `Off` (chosen over a new `LinkState`: `Off` already means
+  (`link::lasting`) ends the thread, unless a link has opened for this device before (`Device::opened`,
+  kept across Disconnect and Connect: a module that worked cannot become unsupported, so the failure is
+  passing and the hub keeps reconnecting): the device is `Off` (chosen over a new `LinkState`: `Off` already means
   no thread and no link, so Connect, the one-connection note and the repaint rule stay right; the reason is
   one field for the passing case too, which `Lost` alone would lose in `Connecting`), and `reconnect` tries
   once more by hand.

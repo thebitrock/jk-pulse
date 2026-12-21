@@ -154,6 +154,9 @@ pub struct Device {
     /// the thread stopped trying and the device is `Off`: Connect again tries once more. A
     /// session that drops later is no connect error (its `Lost` says `LOST`).
     pub connect_error: Option<ConnectError>,
+    /// A link has opened for this device once (kept across Disconnect and Connect): from then on
+    /// a lasting kind is no verdict (the module worked), and the thread goes on trying.
+    opened: bool,
     /// Frames stored so far.
     pub frames_seen: u64,
     /// When the last frame of each type (0x01, 0x02, 0x03) came and when the window's write was
@@ -187,6 +190,7 @@ impl Device {
             settings_at: None,
             write: None,
             connect_error: None,
+            opened: false,
             frames_seen: 0,
             frame_no: [0; 3],
             answer_no: 0,
@@ -233,7 +237,7 @@ impl Device {
             }
             Msg::Opened(tx) => {
                 self.requests = Some(tx);
-                self.connect_error = None;
+                (self.connect_error, self.opened) = (None, true);
                 self.state = LinkState::Handshake;
             }
             Msg::Event(DeviceEvent::Session(e), at, wall) => match e {
@@ -338,7 +342,8 @@ fn start(d: &mut Device, opener: &Opener, waits: [Duration; 3]) {
     let stop = Arc::new(AtomicBool::new(false));
     d.connect_error = None;
     let (found, open, flag) = (d.found.clone(), opener.clone(), stop.clone());
-    let t = thread::spawn(move || run(found, open, tx, flag, waits));
+    let opened = d.opened;
+    let t = thread::spawn(move || run(found, open, tx, flag, waits, opened));
     (d.msgs, d.state) = (msgs, LinkState::Connecting);
     d.worker = Some((stop, t.thread().clone()));
 }
@@ -481,13 +486,15 @@ fn step(backoff: &[Duration; 3], fails: usize) -> Duration {
     backoff[fails.min(backoff.len() - 1)]
 }
 
-/// A device's thread: open, run the session, wait, again; until the device is dropped.
+/// A device's thread: open, run the session, wait, again; until the device is dropped, or an open
+/// fails for a lasting reason (never once a link has opened for the device: `opened`).
 fn run(
     found: Found,
     open: Opener,
     msgs: Sender<Msg>,
     stop: Arc<AtomicBool>,
     waits: [Duration; 3],
+    mut opened: bool,
 ) {
     let stopped = || stop.load(Relaxed);
     let mut fails = 0;
@@ -496,7 +503,9 @@ fn run(
         // is seen when it returns. A cancellable opener if a disconnect must free the BMS sooner.
         let reason = match open(&found) {
             Err(e) => {
-                let failed = ConnectError { reason: e.to_string(), lasting: lasting(&e) };
+                // A module that worked once cannot become unsupported: the OS stack failed.
+                let lasting = lasting(&e) && !opened;
+                let failed = ConnectError { reason: e.to_string(), lasting };
                 let (reason, again) = (failed.reason.clone(), !failed.lasting);
                 // A lasting failure ends the thread: the window offers Connect again by hand.
                 if msgs.send(Msg::Failed(failed)).is_err() || !again {
@@ -506,6 +515,7 @@ fn run(
             }
             Ok(_) if stopped() => return,
             Ok(link) => {
+                opened = true;
                 let link = Box::new(Stoppable { link, stop: stop.clone() });
                 let (requests, rx) = channel();
                 let (events, got) = channel();
@@ -1058,6 +1068,37 @@ mod tests {
         hub.disconnect(0);
         let d = &hub.devices[0];
         assert_eq!((&d.state, &d.connect_error), (&LinkState::Off, &None));
+        rig.shut(hub);
+    }
+
+    /// A module whose link has opened once cannot become unsupported: a lasting kind after that is
+    /// the OS stack failing (or something the user must fix), so the hub keeps reconnecting, and
+    /// shows it muted. The same after a manual Connect: the device remembers.
+    #[test]
+    fn a_lasting_failure_after_a_link_worked_is_passing() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        rig.link(Bms::DropsAfterReady);
+        rig.feed.send(Err(unsupported("no characteristic FFE1 in service FFE0"))).unwrap();
+        hub.connect(found());
+        assert!(until(&mut hub, |d| d.connect_error.is_some()));
+        let said = &hub.devices[0].connect_error;
+        assert_eq!(said.as_ref().map(|e| e.lasting), Some(false), "{said:?}");
+        // The thread tries a third time (inside the opener: nothing is fed yet), not Off.
+        assert!(wait(|| rig.opens.load(Relaxed) == 3), "tried again");
+        hub.poll(Instant::now());
+        let s = &hub.devices[0].state;
+        assert!(matches!(s, LinkState::Lost { .. } | LinkState::Connecting), "{s:?}");
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        // Disconnect, Connect by hand: the same device, the same verdict.
+        hub.disconnect(0);
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the old thread still runs");
+        rig.feed.send(Err(unsupported("FFE1 has no notify property"))).unwrap();
+        hub.reconnect(0);
+        assert!(until(&mut hub, |d| d.connect_error.is_some()));
+        assert_eq!(hub.devices[0].connect_error.as_ref().map(|e| e.lasting), Some(false));
+        assert_ne!(hub.devices[0].state, LinkState::Off);
         rig.shut(hub);
     }
 

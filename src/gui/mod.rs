@@ -1234,17 +1234,24 @@ fn shot_list() -> Vec<Shot> {
     // Why a connect failed, under the device's row: a module this program cannot use (the hub
     // gave up: red, the device off), and one not heard in time (it tries again: muted).
     let lasting = jkpulse::hub::ConnectError {
-        reason: "this module has separate write and notify FFE1 characteristics, which btleplug \
-                 cannot use yet"
-            .into(),
+        reason: jkpulse::bt::SEPARATE_FFE1.into(),
         lasting: true,
     };
     let passing = jkpulse::hub::ConnectError {
-        reason: format!("{} not seen in 10 s", demo_found().id),
+        reason: "the device was not seen in 10 s".into(),
         lasting: false,
     };
+    let other = jkpulse::hub::ConnectError {
+        reason: "discovery: service FFE0 has no characteristic FFE1".into(),
+        lasting: true,
+    };
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
-        for (prefix, e) in [("connect-lasting-", &lasting), ("connect-passing-", &passing)] {
+        let kinds = [
+            ("connect-lasting-", &lasting),
+            ("connect-passing-", &passing),
+            ("connect-other-", &other),
+        ];
+        for (prefix, e) in kinds {
             let s = shot(prefix, Page::Devices, theme, lang, Vector, Align::Min, false);
             v.push(Shot { scan: Scan::Found, connect_error: Some(e.clone()), ..s });
         }
@@ -2502,16 +2509,17 @@ mod tests {
     }
 
     /// The Devices page says why the last connect failed under the device's row, in both
-    /// languages: muted for a failure the hub retries, red for one it gave up on (the device
-    /// off, Connect to try again); nothing for a device with no failure, and gone once a link
-    /// opens.
+    /// languages: muted and in the transport's words for a failure the hub retries, red and in
+    /// ours for one it gave up on (the device off, Connect to try again; the transport's words
+    /// on hover only); nothing for a device with no failure.
     #[test]
     fn devices_page_says_why_a_connect_failed() {
         use jkpulse::hub::ConnectError;
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         let p = theme::pal(&ctx);
-        let why = "this module has separate write and notify FFE1 characteristics";
+        let why = "not seen in 10 s";
+        let separate = jkpulse::bt::SEPARATE_FFE1;
         let heads = [(Lang::En, "Could not connect:"), (Lang::Uk, "Не вдалося підключитися:")];
         for (lang, head) in heads {
             let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
@@ -2521,16 +2529,20 @@ mod tests {
             };
             assert_eq!(said(&mut app), [], "no failure, nothing said");
             // Passing: the device is trying again (its state says when), the reason muted.
-            let reason = why.to_string();
             let d = &mut app.hub.devices[1];
-            d.connect_error = Some(ConnectError { reason: reason.clone(), lasting: false });
+            d.connect_error = Some(ConnectError { reason: why.into(), lasting: false });
             d.state = LinkState::Connecting;
             assert_eq!(said(&mut app), [(format!("{head} {why}"), p.muted)], "{lang:?}");
-            // Lasting: the hub gave up, the device is off, the reason red.
+            // Lasting: the hub gave up, the device is off, a sentence of ours in red, never the
+            // library's name, the transport's words not drawn (they are on hover).
             let d = &mut app.hub.devices[1];
-            d.connect_error = Some(ConnectError { reason, lasting: true });
+            d.connect_error = Some(ConnectError { reason: separate.into(), lasting: true });
             d.state = LinkState::Off;
-            assert_eq!(said(&mut app), [(format!("{head} {why}"), p.danger)], "{lang:?}");
+            let got = said(&mut app);
+            assert!(got.len() == 1 && got[0].1 == p.danger, "{lang:?}: {got:?}");
+            let sentence = lang.t("It works on Linux.", "На Linux працює.");
+            assert!(got[0].0.ends_with(sentence), "{}", got[0].0);
+            assert!(!got[0].0.contains("btleplug") && !got[0].0.contains(separate));
             // Under the failed device's row only: the other device (Ready) has none.
             app.hub.devices[1].connect_error = None;
             assert_eq!(said(&mut app), []);

@@ -58,11 +58,15 @@ history.
   and a search finds nothing. Seen on the bench 2026-12-21.
 - btleplug keeps one characteristic per UUID in every backend (0.13.7 too): a module with two FFE1
   characteristics can only be reached on Linux.
-- A connect error that retrying cannot change (no FFE0, no FFE1, none to write or none to notify with, the
-  btleplug limit above) is made with `link::unsupported` (`ErrorKind::Unsupported`) and told by
-  `link::lasting`, never by its text. Timeouts, "not seen", a lost link, an ATT error and "no Bluetooth
-  adapter" are passing. Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as lasting too. The
-  hub stops reconnecting on a lasting error and the CLI stops trying (`hub.md`, `cli.md`).
+- A connect error that retrying cannot change is made with `link::unsupported` (`ErrorKind::Unsupported`)
+  and told by `link::lasting`, never by its text. Lasting: on Linux no FFE0, no FFE1, none to write or to
+  notify with, no CCCD (a complete ATT answer); on Windows / macOS only what btleplug's discovery shows of
+  the module itself (`bt::no_ffe1_pair`: FFE1s of which not one writes and one notifies, or an FFE0 with
+  characteristics and no FFE1). Passing: timeouts, "not seen", a lost link, an ATT error, "no Bluetooth
+  adapter", and a btleplug discovery with no FFE0 or an empty one (btleplug's Windows and CoreBluetooth
+  backends give that when the OS stack fails). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as
+  lasting too. The hub stops reconnecting on a lasting error and the CLI stops trying, but neither for a
+  device a link has opened for before (the module worked: `hub.md`, `cli.md`).
 
 ## Radio
 

@@ -25,11 +25,13 @@ The window says so under the search, and `jkpulse scan` says `no JK-BMS seen`. C
 ## "Could not connect"
 
 The Devices page says why the last connect failed under the battery's row, in the transport's own
-words (English). Grey: a failure that may pass (not heard in time, a timeout, a dropped link): JK Pulse
-tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not: this program cannot
-use the module as it stands (no service `FFE0`, no characteristic `FFE1`, none to write or none to
-notify with). JK Pulse then stops trying and the battery shows Disconnected; Connect tries once more.
-On the command line `jkpulse` stops at such an error at once and prints the same words.
+words (English). Grey: a failure that may pass (not found in time, a timeout, a dropped link, a discovery that came
+back empty): JK Pulse tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not:
+the module itself shows that this program cannot use it as it stands (an `FFE0` service with no
+characteristic `FFE1`, or no `FFE1` to write with or to notify with). JK Pulse then says so in words, with
+the system's own text on hover, stops trying, and the battery shows Disconnected; Connect tries once more.
+A battery that has connected once is always retried. On the command line `jkpulse` stops at such an
+error at once (for its first connect) and prints the system's words.
 
 ## Linux
 
@@ -64,8 +66,8 @@ On the command line `jkpulse` stops at such an error at once and prints the same
   (<https://github.com/thebitrock/jk-pulse/issues>) with what you saw.
 - A module with two `FFE1` characteristics (some newer ones) does not work through the Bluetooth
   library JK Pulse uses on Windows and macOS yet (it says "this module has separate write and notify
-  FFE1 characteristics", the row turns red and JK Pulse stops trying); on Linux it is handled (not
-  seen on such a module yet).
+  FFE1 characteristics", the row turns red with an explanation and JK Pulse stops trying); on Linux it is
+  handled (not seen on such a module yet).
 
 ## macOS
 

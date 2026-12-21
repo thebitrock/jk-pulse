@@ -110,6 +110,28 @@ async fn heard(a: &Adapter) -> io::Result<Vec<Found>> {
     Ok(keep(seen, cfg!(target_os = "linux")))
 }
 
+/// The words of the lasting failure the window says in its own language (`gui::devices`): the
+/// module has FFE1 characteristics, but not one to write and one to notify with, because the
+/// Bluetooth library on Windows and macOS keeps one characteristic per UUID.
+pub const SEPARATE_FFE1: &str = "this module has separate write and notify FFE1 characteristics, \
+                                 which this Bluetooth library cannot use yet";
+
+/// The error of a discovery (btleplug's, Windows and macOS) that gave no FFE1 to write and one to
+/// notify with: `services` seen, `ffe0_chars` characteristics in FFE0, `ffe1` of them FFE1. Lasting
+/// (`link::lasting`) only when the module itself shows it: FFE1s that cannot be used, or an FFE0
+/// with characteristics and none of them FFE1. No FFE0, or one that came back empty, is the OS's
+/// discovery failing (both backends can give it): passing, the next try may find it all.
+pub fn no_ffe1_pair(services: usize, ffe0_chars: usize, ffe1: usize) -> io::Error {
+    if ffe1 > 0 {
+        return crate::link::unsupported(SEPARATE_FFE1);
+    }
+    let e = format!("no characteristic FFE1 in service FFE0 ({services} services seen)");
+    match ffe0_chars {
+        0 => io::Error::new(io::ErrorKind::NotFound, e),
+        _ => crate::link::unsupported(e),
+    }
+}
+
 /// Connects to `f` with notifications on.
 #[cfg(target_os = "linux")]
 pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
@@ -202,16 +224,8 @@ mod other {
         // one FFE1 to write and another to notify shows only one of them and fails here. Fix
         // upstream (key characteristics by handle), then this picks both as it stands.
         let (Some(write), Some(notify)) = (write, notify) else {
-            let e = if ffe1().next().is_none() {
-                let n = p.services().len();
-                format!("no characteristic FFE1 in service FFE0 ({n} services seen)")
-            } else {
-                "this module has separate write and notify FFE1 characteristics, which btleplug \
-                 cannot use yet"
-                    .into()
-            };
-            // Lasting: this transport cannot use the module as it stands (`link::lasting`).
-            return Err(crate::link::unsupported(e));
+            let in_ffe0 = chars.iter().filter(|c| c.service_uuid == FFE0).count();
+            return Err(super::no_ffe1_pair(p.services().len(), in_ffe0, ffe1().count()));
         };
         let kind = if write.properties.contains(CharPropFlags::WRITE_WITHOUT_RESPONSE) {
             WriteType::WithoutResponse
@@ -234,7 +248,7 @@ mod other {
             }
             sleep(Duration::from_millis(200)).await;
         }
-        let e = format!("{id} not seen in {} s", FIND.as_secs());
+        let e = format!("the device was not seen in {} s", FIND.as_secs());
         Err(io::Error::new(io::ErrorKind::NotFound, e))
     }
 
@@ -290,6 +304,27 @@ mod tests {
         let one = keep(vec![("JK".into(), "id-1".into(), Some(-70), true, true)], false);
         let want = Found { name: "JK".into(), id: "id-1".into(), rssi: Some(-70), random: true };
         assert_eq!(one, [want]);
+    }
+
+    /// What a discovery without an FFE1 pair says is lasting only when the module itself shows it:
+    /// FFE1s that cannot be used, or an FFE0 with characteristics and no FFE1. No FFE0, or one that
+    /// came back empty, is the OS's discovery failing (btleplug's Windows and CoreBluetooth
+    /// backends do both): passing, the next try may find it all.
+    #[test]
+    fn a_missing_ffe1_is_lasting_only_when_the_module_shows_it() {
+        use crate::link::lasting;
+        for (services, ffe0_chars) in [(0, 0), (4, 0)] {
+            let e = no_ffe1_pair(services, ffe0_chars, 0);
+            assert!(!lasting(&e), "{services} services, none in FFE0: {e}");
+            let want = format!("no characteristic FFE1 in service FFE0 ({services} services seen)");
+            assert_eq!(e.to_string(), want);
+        }
+        let e = no_ffe1_pair(4, 2, 0);
+        assert!(lasting(&e) && e.to_string().contains("no characteristic FFE1"), "{e}");
+        // FFE1 is there but only one of write and notify is (btleplug keeps one per UUID).
+        let e = no_ffe1_pair(4, 1, 1);
+        assert!(lasting(&e) && e.to_string() == SEPARATE_FFE1, "{e}");
+        assert!(!SEPARATE_FFE1.contains("btleplug"), "the user reads it");
     }
 
     #[test]

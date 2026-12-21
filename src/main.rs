@@ -51,8 +51,8 @@ VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
-several ends any of them at once, and so does a module this program cannot use (no service
-FFE0, no FFE1 to write or to notify with): that is reported at once, with no retry.
+several ends any of them at once, and so does a module this program cannot use (it has FFE0
+but no FFE1 to write and to notify with): that is reported at once, with no retry.
 Exit status 0 only on success; for `set`: the BMS accepted and the value read back is the one
 written; for `cmd`: the BMS accepted, and that answer is sure to be the command's (an answer
 may belong to an earlier request that got none in time). Passcodes stay masked except in
@@ -255,8 +255,11 @@ fn with_retries<T, E: Into<Failed>>(
                 if e.lasting {
                     return Err(e.text);
                 }
-                let of = if n == FOREVER { String::new() } else { format!("/{n}") };
-                eprintln!("connect failed: {}; trying again ({}{of})", e.text, attempt + 1);
+                let count = match n {
+                    FOREVER => String::new(),
+                    _ => format!(" ({}/{n})", attempt + 1),
+                };
+                eprintln!("connect failed: {}; trying again{count}", e.text);
                 std::thread::sleep(pause);
             }
         }
@@ -692,10 +695,19 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// Connects to `name`, however many attempts it takes (Ctrl-C ends it), unless the failure is
-/// a lasting one.
+/// Connects to `name` again after a session that worked, however many attempts it takes (Ctrl-C
+/// ends it).
 fn reconnect(name: &str) -> Result<Dev, String> {
-    with_retries(FOREVER, RETRY, |_| connect(name))
+    reconnect_with(RETRY, || connect(name))
+}
+
+/// `reconnect` over any attempt: the module worked, so no failure is lasting any more (a lasting
+/// kind now is the OS stack failing); only the first connect of `watch` stops on one.
+fn reconnect_with<T>(
+    pause: Duration,
+    mut attempt: impl FnMut() -> Result<T, Failed>,
+) -> Result<T, String> {
+    with_retries(FOREVER, pause, |_| attempt().map_err(|f| f.text))
 }
 
 /// One telemetry frame in a line: pack V / A / W, SOC, cell min / max / delta, temperatures.
@@ -789,6 +801,22 @@ mod tests {
             Err(Failed { text: "no FFE1".into(), lasting: true })
         });
         assert_eq!((r, tries), (Err("no FFE1".to_string()), 1));
+    }
+
+    /// `watch` after a session that worked keeps going whatever the failure: the module worked, so
+    /// a lasting kind now is the OS stack failing. The first connect is another matter (above).
+    #[test]
+    fn watch_keeps_reconnecting_after_a_session_that_worked() {
+        let mut calls = 0;
+        let r = reconnect_with(Duration::ZERO, || {
+            calls += 1;
+            match calls {
+                1 => Err(Failed { text: "no FFE1".into(), lasting: true }),
+                2 => Err(Failed { text: "timed out".into(), lasting: false }),
+                _ => Ok("up"),
+            }
+        });
+        assert_eq!((r, calls), (Ok("up"), 3));
     }
 
     /// The kind decides, the text only says it: an unsupported module is lasting, a timeout or a

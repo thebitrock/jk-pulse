@@ -1,6 +1,6 @@
 [package]
 name = "jkpulse"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Bluetooth client for JK-BMS batteries (JK02 protocol): window, CLI and library."
 license = "MIT"

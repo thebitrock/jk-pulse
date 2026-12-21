@@ -27,7 +27,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-use theme::{Pal, bold, note};
+use theme::{Pal, TabSize, bold, note};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Page {
@@ -198,7 +198,6 @@ impl App {
     /// the bar's own sense is below its widgets, so they keep their clicks.
     fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) {
         let l = self.lang;
-        let need = tabs_need(ui, l);
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
         let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
         let row = |ui: &mut egui::Ui| {
@@ -210,19 +209,23 @@ impl App {
                     frame::buttons(ui, p, l, maximized);
                     ui.add_space(14.0);
                 }
+                let lang = TabSize { text: 13.0, pad: theme::TAB_PAD };
                 for (x, name) in [(Lang::En, "Eng"), (Lang::Uk, "Укр")] {
-                    if bar_tab(ui, p, name, self.lang == x, 13.0, 22.0) {
+                    if bar_tab(ui, p, name, self.lang == x, lang, 22.0) {
                         self.lang = x;
                     }
                 }
-                if let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) {
-                    ui.add_space(10.0);
-                    link(ui, p, l, d, &devices::names(l, &self.hub)[i], need);
-                }
+                let fit = match self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) {
+                    Some((i, d)) => {
+                        ui.add_space(10.0);
+                        link(ui, p, l, d, &devices::names(l, &self.hub)[i])
+                    }
+                    None => tab_fit(ui, l, ui.available_width() - CHIP_GAP),
+                };
                 ui.add_space(CHIP_GAP);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
                 ui.with_layout(left, |ui| {
-                    if let Some(pg) = tab_row(ui, p, l, self.page) {
+                    if let Some(pg) = tab_row(ui, p, l, self.page, fit) {
                         self.page = pg;
                     }
                 });
@@ -473,7 +476,20 @@ fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, state: &LinkState, age: Duration) {
 /// The top bar's tab row: the brand, then the pages. Its sizes and gaps are shared by the drawing
 /// (`top_bar`) and the measure (`tabs_need`).
 const BRAND_SIZE: f32 = 17.0;
-const TAB_SIZE: f32 = 14.5;
+/// The page tabs' sizes, the largest first (`tab_fit`): when the row is short of room (a wider
+/// font, as DejaVu or Noto on Ubuntu; a narrow window) the padding steps down to 4 (at 3 the
+/// selected tab's bold text all but touches its border), then the text by half a point to 12.5
+/// (2 pt below 14.5) before the row wraps.
+const FITS: [TabSize; 8] = [
+    TabSize { text: 14.5, pad: 7.0 },
+    TabSize { text: 14.5, pad: 6.0 },
+    TabSize { text: 14.5, pad: 5.0 },
+    TabSize { text: 14.5, pad: 4.0 },
+    TabSize { text: 14.0, pad: 4.0 },
+    TabSize { text: 13.5, pad: 4.0 },
+    TabSize { text: 13.0, pad: 4.0 },
+    TabSize { text: 12.5, pad: 4.0 },
+];
 /// The row's item spacing, and the gap after the brand: 4 (it was 6). Every tab is as wide as
 /// its bold text now (`theme::tab_width`): the 2 pt less a gap pays for that, so the row is as
 /// wide as it was and the Ukrainian one keeps its one row at 1152 pt
@@ -488,15 +504,16 @@ const DOT: f32 = 10.0;
 const NAME_MIN: f32 = 68.0;
 
 /// A tab of the bar: the page tabs and the language switch.
-fn bar_tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {
-    theme::tab_sensed(ui, p, text, selected, size, h, frame::tab_sense()).clicked()
+fn bar_tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, s: TabSize, h: f32) -> bool {
+    theme::tab_sensed(ui, p, text, selected, s, h, frame::tab_sense()).clicked()
 }
 
 /// The brand and the pages, left to right, wrapping when the room is short (`tabs_need` is its
 /// width on one line): the page clicked. Tight spacing and a slot of the brand's own width: the
 /// Ukrainian tabs (the widest) fit one row at 1152 pt, this screen's clamp of the 1280 pt window
-/// (the shots' width); a fixed slot for "JK Pulse" and the old spacing did not.
-fn tab_row(ui: &mut egui::Ui, p: Pal, l: Lang, page: Page) -> Option<Page> {
+/// (the shots' width); a fixed slot for "JK Pulse" and the old spacing did not. The tabs are
+/// `fit` in size (`tab_fit`).
+fn tab_row(ui: &mut egui::Ui, p: Pal, l: Lang, page: Page, fit: TabSize) -> Option<Page> {
     ui.spacing_mut().item_spacing.x = TAB_GAP;
     let name = RichText::new("JK Pulse").size(BRAND_SIZE).family(bold()).color(p.text);
     // The title is the bar's: a drag on it moves the window, not selects it.
@@ -505,7 +522,7 @@ fn tab_row(ui: &mut egui::Ui, p: Pal, l: Lang, page: Page) -> Option<Page> {
     ui.add_space(BRAND_GAP);
     let mut clicked = None;
     for pg in Page::ALL {
-        if bar_tab(ui, p, pg.title(l), page == pg, TAB_SIZE, 34.0) {
+        if bar_tab(ui, p, pg.title(l), page == pg, fit, 34.0) {
             clicked = Some(pg);
         }
     }
@@ -517,13 +534,20 @@ fn brand_width(ui: &egui::Ui) -> f32 {
     theme::text_width(ui, "JK Pulse", BRAND_SIZE, bold()).ceil()
 }
 
-/// The tab row's width on one line, as `tab_row` draws it, with a point over for rounding. A
-/// tab is as wide whichever page is selected (`theme::tab_width`).
-fn tabs_need(ui: &egui::Ui, l: Lang) -> f32 {
-    let tab = |pg: Page| theme::tab_width(ui, pg.title(l), TAB_SIZE);
+/// The tab row's width on one line, as `tab_row` draws it with tabs `fit` in size, with a point
+/// over for rounding. A tab is as wide whichever page is selected (`theme::tab_width`).
+fn tabs_need(ui: &egui::Ui, l: Lang, fit: TabSize) -> f32 {
+    let tab = |pg: Page| theme::tab_width(ui, pg.title(l), fit);
     let tabs: f32 = Page::ALL.into_iter().map(tab).sum();
     let gaps = TAB_GAP * Page::ALL.len() as f32; // after the brand and between the pages
     brand_width(ui) + BRAND_GAP + tabs + gaps + 1.0
+}
+
+/// The largest of `FITS` whose tab row fits in `room`; the smallest when none does (the row
+/// wraps then).
+fn tab_fit(ui: &egui::Ui, l: Lang, room: f32) -> TabSize {
+    let fits = FITS.into_iter().find(|&f| tabs_need(ui, l, f) <= room);
+    fits.unwrap_or(FITS[FITS.len() - 1])
 }
 
 /// The device name's width: all the bar has free, but `NAME_MIN` at least.
@@ -572,19 +596,22 @@ fn signal(ui: &mut egui::Ui, p: Pal, l: Lang, r: i16) {
 
 /// The current device in the top bar, added right to left: RSSI (the search's), `name` (with a
 /// tail when another device has its name: `devices::names`), the link's dot (its state in words
-/// on hover). The name gets what is left of the row once the dot, the gap and the tab row
-/// (`tabs`, its width) are paid for, so the tabs keep their one row whatever the name.
-fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str, tabs: f32) {
+/// on hover); the tab row's size. The tabs are sized to fit beside the dot, the gap and the
+/// name's least (`tab_fit`); the name gets what is left of the row then, so the tabs keep their
+/// one row whatever the name.
+fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str) -> TabSize {
     if let Some(r) = d.found.rssi {
         signal(ui, p, l, r);
     }
     let spacing = ui.spacing().item_spacing.x;
-    let free = ui.available_width() - tabs - (spacing + DOT + spacing + CHIP_GAP);
-    name_chip(ui, p, name, name_cap(free));
+    let room = ui.available_width() - (spacing + DOT + spacing + CHIP_GAP);
+    let fit = tab_fit(ui, l, room - NAME_MIN);
+    name_chip(ui, p, name, name_cap(room - tabs_need(ui, l, fit)));
     let (dot, words) = link_words(p, l, &d.state);
     let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
     resp.on_hover_text(words);
+    fit
 }
 
 impl eframe::App for App {
@@ -2454,29 +2481,51 @@ mod tests {
     }
 
     /// `tabs_need` is the row `tab_row` draws, to the point kept for rounding, whichever page is
-    /// selected: the name's room is computed from it. Both languages, a page of each width.
+    /// selected and at every size of `FITS`: the tabs' size and the name's room are computed from
+    /// it. Both languages, a page of each width.
     #[test]
     fn tabs_need_is_the_row_drawn() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         let p = theme::pal(&ctx);
-        for l in [Lang::Uk, Lang::En] {
+        for (l, fit) in [Lang::Uk, Lang::En].into_iter().flat_map(|l| FITS.map(|f| (l, f))) {
             for page in [Page::Devices, Page::Settings, Page::Charts] {
                 let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(2000.0, 100.0));
                 let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
                 let (mut need, mut drawn) = (0.0, 0.0);
                 let left = Layout::left_to_right(Align::Center);
                 let mut out = ctx.run_ui(input, |ui| {
-                    need = tabs_need(ui, l);
+                    need = tabs_need(ui, l, fit);
                     ui.with_layout(left, |ui| {
-                        tab_row(ui, p, l, page);
+                        tab_row(ui, p, l, page, fit);
                         drawn = ui.min_rect().width();
                     });
                 });
                 out.textures_delta.clear(); // no painter takes them
-                assert!((need - 1.0 - drawn).abs() < 0.01, "{l:?} {page:?}: {need} for {drawn}");
+                let at = format!("{l:?} {page:?} {fit:?}");
+                assert!((need - 1.0 - drawn).abs() < 0.01, "{at}: {need} for {drawn}");
             }
         }
+    }
+
+    /// The tabs step down only when the room is short: the largest size of `FITS` that fits,
+    /// the padding first, then the text; the smallest when none does.
+    #[test]
+    fn tab_fit_steps_down_only_when_short() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let need = |f| tabs_need(ui, Lang::Uk, f);
+            for w in FITS.windows(2) {
+                assert!(need(w[1]) < need(w[0]), "{w:?}: a step narrower");
+                assert!(w[1].pad < w[0].pad || w[1].text < w[0].text, "{w:?}: a step down");
+            }
+            assert_eq!(tab_fit(ui, Lang::Uk, need(FITS[0])), FITS[0]);
+            assert_eq!(tab_fit(ui, Lang::Uk, need(FITS[0]) - 0.5), FITS[1]);
+            assert_eq!(tab_fit(ui, Lang::Uk, need(FITS[5])), FITS[5]);
+            assert_eq!(tab_fit(ui, Lang::Uk, 0.0), FITS[FITS.len() - 1]);
+        });
+        out.textures_delta.clear(); // no painter takes them
     }
 
     /// A device name too long for the bar leaves the tabs their one row: the name takes what
@@ -2489,32 +2538,67 @@ mod tests {
         hub.devices[0].found.name = "JK-TEST-LONGNAME".repeat(12);
         hub.devices[0].found.rssi = Some(-100);
         let mut app = App::with(Lang::Uk, Page::Overview, hub, Some(0));
-        one_row(&bar_texts(&ctx, &mut app, 1500.0));
+        one_row(&bar_texts(&ctx, &mut app, 1500.0), Lang::Uk, "this PC's");
     }
 
-    /// The Ukrainian tabs (the widest) keep their one row in a 1152 pt window, this screen's
-    /// clamp of the 1280 pt one, beside the demo device's chip, in the window's own style: tabs
-    /// as wide as their bold text (2026-12-21) cost the row no room.
+    /// The fonts the top bar must fit with, each picked by its files, not by `system_font` (one
+    /// not installed is left out): this PC's Adwaita Sans; the wider DejaVu Sans and Noto Sans
+    /// (Ubuntu 22.04's runners had one of them, CI on 2026-12-21); Ubuntu's own; egui's built-in
+    /// one, always there.
+    fn bar_fonts() -> Vec<(&'static str, Option<(egui::FontData, egui::FontData)>)> {
+        // Under /usr/share/fonts (Debian's and Fedora's places); no bold file: a variable font.
+        let files = [
+            ("Adwaita Sans", "adwaita-sans-fonts/AdwaitaSans-Regular.ttf", ""),
+            (
+                "DejaVu Sans",
+                "truetype/dejavu/DejaVuSans.ttf",
+                "truetype/dejavu/DejaVuSans-Bold.ttf",
+            ),
+            (
+                "DejaVu Sans",
+                "dejavu-sans-fonts/DejaVuSans.ttf",
+                "dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            ),
+            ("Noto Sans", "truetype/noto/NotoSans-Regular.ttf", "truetype/noto/NotoSans-Bold.ttf"),
+            ("Noto Sans", "google-noto-vf/NotoSans[wght].ttf", ""),
+            ("Ubuntu Sans", "truetype/ubuntu/UbuntuSans[wdth,wght].ttf", ""),
+            ("Ubuntu", "truetype/ubuntu/Ubuntu-R.ttf", "truetype/ubuntu/Ubuntu-B.ttf"),
+        ];
+        let found = files.into_iter().filter_map(|(name, r, b)| {
+            let at = |f: &str| format!("/usr/share/fonts/{f}");
+            let font = theme::load_font(&at(r), &at(if b.is_empty() { r } else { b }))?;
+            Some((name, Some(font)))
+        });
+        std::iter::once(("egui's built-in", None)).chain(found).collect()
+    }
+
+    /// The tabs keep their one row in a 1152 pt window, this screen's clamp of the 1280 pt one,
+    /// beside the demo device's chip, in the window's own style, with each font of `bar_fonts`:
+    /// a wider font makes them smaller (`tab_fit`), never two rows. Both languages, every page
+    /// selected.
     #[test]
     fn tabs_keep_one_row_at_1152() {
-        let ctx = egui::Context::default();
-        theme::setup_fonts(&ctx);
-        theme::setup_style(&ctx);
-        for page in Page::ALL {
-            let mut app = App::with(Lang::Uk, page, demo_hub(), Some(0));
-            app.hub.devices[0].found = demo_found();
-            one_row(&bar_texts(&ctx, &mut app, 1152.0));
+        for (font, data) in bar_fonts() {
+            let ctx = egui::Context::default();
+            theme::setup_fonts_with(&ctx, data);
+            theme::setup_style(&ctx);
+            let all = [Lang::Uk, Lang::En].into_iter().flat_map(|l| Page::ALL.map(|p| (l, p)));
+            for (l, page) in all {
+                let mut app = App::with(l, page, demo_hub(), Some(0));
+                app.hub.devices[0].found = demo_found();
+                one_row(&bar_texts(&ctx, &mut app, 1152.0), l, font);
+            }
         }
     }
 
-    /// The bar's Ukrainian tabs are on one row (`bar_texts`).
-    fn one_row(texts: &[(String, egui::Pos2)]) {
+    /// The bar's tabs in `l` are on one row (`bar_texts`), with `font`.
+    fn one_row(texts: &[(String, egui::Pos2)], l: Lang, font: &str) {
         let tab = |pg: &Page| {
             // A tab on a second row is lower than the bar's texts taken.
-            texts.iter().find(|t| t.0 == pg.title(Lang::Uk)).expect("a tab in the bar").1.y
+            texts.iter().find(|t| t.0 == pg.title(l)).expect("a tab in the bar").1.y
         };
         let ys: Vec<f32> = Page::ALL.iter().map(tab).collect();
         let (lo, hi) = ys.iter().fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
-        assert!(hi - lo < 4.0, "the tabs are on more than one row: {ys:?}");
+        assert!(hi - lo < 4.0, "{font}, {l:?}: the tabs are on more than one row: {ys:?}");
     }
 }

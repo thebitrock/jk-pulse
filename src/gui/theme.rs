@@ -104,7 +104,8 @@ pub fn bold() -> FontFamily {
 }
 
 /// The platform UI font (regular, bold) from well-known paths; None keeps egui's built-in one.
-/// A variable font is listed twice and gets its weight here: 400 and 650.
+/// A variable font is listed twice and gets its weight in `load_font`. Ubuntu's (Ubuntu Sans
+/// since 24.04, Ubuntu before) comes before Noto and DejaVu, which Ubuntu also has.
 fn system_font() -> Option<(egui::FontData, egui::FontData)> {
     let win = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let segoe = format!(r"{win}\Fonts\segoeui.ttf");
@@ -113,13 +114,20 @@ fn system_font() -> Option<(egui::FontData, egui::FontData)> {
     let adwaita_deb = "/usr/share/fonts/truetype/adwaita-sans/AdwaitaSans-Regular.ttf";
     let cantarell = "/usr/share/fonts/abattis-cantarell-vf-fonts/Cantarell-VF.otf";
     let cantarell_deb = "/usr/share/fonts/cantarell/Cantarell-VF.otf";
-    let candidates: [(&str, &str); 9] = [
+    let ubuntu_sans = "/usr/share/fonts/truetype/ubuntu/UbuntuSans[wdth,wght].ttf";
+    let ubuntu = "/usr/share/fonts/truetype/ubuntu/Ubuntu[wdth,wght].ttf";
+    let ubuntu_r = "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf";
+    let ubuntu_b = "/usr/share/fonts/truetype/ubuntu/Ubuntu-B.ttf";
+    let candidates: [(&str, &str); 12] = [
         (&segoe, &segoe_b),
         ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/SFNS.ttf"),
         (adwaita, adwaita),
         (adwaita_deb, adwaita_deb),
         (cantarell, cantarell),
         (cantarell_deb, cantarell_deb),
+        (ubuntu_sans, ubuntu_sans),
+        (ubuntu, ubuntu),
+        (ubuntu_r, ubuntu_b),
         (
             "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
             "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
@@ -130,6 +138,12 @@ fn system_font() -> Option<(egui::FontData, egui::FontData)> {
             "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
         ),
     ];
+    candidates.iter().find_map(|(r, b)| load_font(r, b))
+}
+
+/// A font's regular and bold from their files (the regular's file again when the bold's is
+/// missing); None without the regular's. A variable font gets its weight: 400 and 650.
+pub fn load_font(regular: &str, bold: &str) -> Option<(egui::FontData, egui::FontData)> {
     let with_weight = |d: egui::FontData, w: f32| {
         let Some(axis) = d.variation_axes().into_iter().find(|a| a.tag == *b"wght") else {
             return d;
@@ -141,19 +155,23 @@ fn system_font() -> Option<(egui::FontData, egui::FontData)> {
         )]);
         d.tweak(t)
     };
-    candidates.iter().find_map(|(r, b)| {
-        let reg = egui::FontData::from_owned(std::fs::read(r).ok()?);
-        let bold = std::fs::read(b).map(egui::FontData::from_owned);
-        let bold = bold.unwrap_or_else(|_| reg.clone());
-        Some((with_weight(reg, 400.0), with_weight(bold, 650.0)))
-    })
+    let reg = egui::FontData::from_owned(std::fs::read(regular).ok()?);
+    let b = std::fs::read(bold).map(egui::FontData::from_owned);
+    let b = b.unwrap_or_else(|_| reg.clone());
+    Some((with_weight(reg, 400.0), with_weight(b, 650.0)))
 }
 
 /// The platform UI font as the proportional family, and its bold as the `bold` family.
 pub fn setup_fonts(ctx: &egui::Context) {
+    setup_fonts_with(ctx, system_font());
+}
+
+/// `font` (regular, bold) as the proportional and `bold` families; None keeps egui's built-in
+/// font for both.
+pub fn setup_fonts_with(ctx: &egui::Context, font: Option<(egui::FontData, egui::FontData)>) {
     let mut fonts = egui::FontDefinitions::default();
     let mut boldf = fonts.families[&FontFamily::Proportional].clone();
-    if let Some((reg, b)) = system_font() {
+    if let Some((reg, b)) = font {
         fonts.font_data.insert("ui".into(), Arc::new(reg));
         fonts.font_data.insert("ui-bold".into(), Arc::new(b));
         fonts.families.get_mut(&FontFamily::Proportional).unwrap().insert(0, "ui".into());
@@ -379,17 +397,26 @@ pub fn text_width(ui: &egui::Ui, text: &str, size: f32, family: FontFamily) -> f
     ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.into(), font, Color32::PLACEHOLDER).size().x)
 }
 
-/// A tab's padding, each side: 7, as the unselected tabs had (the selected one had 8).
-const TAB_PAD: f32 = 7.0;
-
-/// A tab's width, selected or not: its bold text and the padding, whole points.
-pub fn tab_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
-    (text_width(ui, text, size, bold()) + 2.0 * TAB_PAD).ceil()
+/// A tab's text size and its padding each side.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TabSize {
+    pub text: f32,
+    pub pad: f32,
 }
 
-/// A tab `h` px high (34 in the top bar, 30 for the Settings groups); true when clicked.
+/// A tab's padding, each side: 7, as the unselected tabs had (the selected one had 8); the top
+/// bar's steps down when its row is short of room (`FITS` in `gui`).
+pub const TAB_PAD: f32 = 7.0;
+
+/// A tab's width, selected or not: its bold text and the padding, whole points.
+pub fn tab_width(ui: &egui::Ui, text: &str, s: TabSize) -> f32 {
+    (text_width(ui, text, s.text, bold()) + 2.0 * s.pad).ceil()
+}
+
+/// A tab `h` px high (30 for the Settings groups); true when clicked.
 pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {
-    tab_sensed(ui, p, text, selected, size, h, Sense::click()).clicked()
+    let s = TabSize { text: size, pad: TAB_PAD };
+    tab_sensed(ui, p, text, selected, s, h, Sense::click()).clicked()
 }
 
 /// `tab` with its own sense (the top bar's, `frame::tab_sense`). Nothing of it moves when it
@@ -403,11 +430,11 @@ pub fn tab_sensed(
     p: Pal,
     text: &str,
     selected: bool,
-    size: f32,
+    s: TabSize,
     h: f32,
     sense: Sense,
 ) -> egui::Response {
-    let (rect, r) = ui.allocate_exact_size(vec2(tab_width(ui, text, size), h), sense);
+    let (rect, r) = ui.allocate_exact_size(vec2(tab_width(ui, text, s), h), sense);
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
     let radius = if h < 30.0 { R_SMALL } else { R_BUTTON };
     let pointer = r.hovered() || r.is_pointer_button_down_on();
@@ -427,7 +454,7 @@ pub fn tab_sensed(
     g.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     let family = if selected { bold() } else { FontFamily::Proportional };
     let fg = if selected || r.hovered() || r.has_focus() { p.text } else { p.muted };
-    g.text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(size, family), fg);
+    g.text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(s.text, family), fg);
     r
 }
 

@@ -124,24 +124,26 @@ pub fn notification(pdu: &[u8], notify: u16) -> Option<&[u8]> {
 /// Finds FFE0, its FFE1 and the CCCD. `ask` sends one request PDU and returns its answer: the
 /// response or an Error Response to it.
 pub fn discover(mut ask: impl FnMut(&[u8]) -> io::Result<Vec<u8>>) -> io::Result<Handles> {
-    // What the module lacks it will always lack: a lasting failure, not worth a retry.
+    // What an FFE0 with characteristics lacks it will always lack: a lasting failure, not worth
+    // a retry. No FFE0, or an empty one, contradicts the scan (it lists only modules that
+    // advertise FFE0): a GATT server not ready yet, passing as on Windows and macOS.
     let missing = |what| unsupported(format!("discovery: {what}"));
+    let absent = |what| io::Error::new(io::ErrorKind::NotFound, format!("discovery: {what}"));
     let services = walk(&mut ask, "services", (1, 0xFFFF), |s, _| group_type_req(s), |r| {
         parse_group_type(r).into_iter().map(|e| (e.1, e)).collect()
     })?;
     let (first, last, _) = services
         .into_iter()
         .find(|e| e.2 == Some(UUID_FFE0))
-        .ok_or_else(|| missing("no service FFE0"))?;
+        .ok_or_else(|| absent("no service FFE0"))?;
     let chars = walk(&mut ask, "characteristics", (first, last), by_type_req, |r| {
         parse_by_type(r).into_iter().map(|c| (c.decl, c)).collect()
     })?;
-    let (write, write_cmd, notify) = pick_ffe1(&chars).map_err(|e| {
-        missing(match e {
-            PickError::NoFfe1 => "service FFE0 has no characteristic FFE1",
-            PickError::NoWrite => "FFE1 has no write property",
-            PickError::NoNotify => "FFE1 has no notify property",
-        })
+    let (write, write_cmd, notify) = pick_ffe1(&chars).map_err(|e| match e {
+        PickError::NoFfe1 if chars.is_empty() => absent("service FFE0 is empty"),
+        PickError::NoFfe1 => missing("service FFE0 has no characteristic FFE1"),
+        PickError::NoWrite => missing("FFE1 has no write property"),
+        PickError::NoNotify => missing("FFE1 has no notify property"),
     })?;
     // The CCCD sits after the notify value, before the next declaration (or the service's end).
     let end = chars.iter().map(|c| c.decl).filter(|&d| d > notify).min().map_or(last, |d| d - 1);
@@ -735,14 +737,24 @@ mod tests {
         // A user description (0x2901) and no 0x2902.
         no_cccd.push(("04 0B 00 11 00", "05 01  0B 00 01 29"));
         no_cccd.push(("04 0C 00 11 00", "01 04 0C 00 0A"));
+        // No FFE0, or one with nothing in it, contradicts the scan (it lists only modules that
+        // advertise FFE0): a GATT server not ready yet, passing as on Windows and macOS.
+        let no_ffe0 = [
+            ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18"),
+            ("10 08 00 FF FF 00 28", "01 10 08 00 0A"),
+        ];
+        let empty_ffe0 = [
+            ("10 01 00 FF FF 00 28", "11 06  08 00 11 00 E0 FF"),
+            ("10 12 00 FF FF 00 28", "01 10 12 00 0A"),
+            ("08 08 00 11 00 03 28", "01 08 08 00 0A"),
+        ];
+        for (script, what) in [(&no_ffe0[..], "no service FFE0"), (&empty_ffe0, "FFE0 is empty")] {
+            let e = discover(server(script)).unwrap_err();
+            assert!(e.to_string().contains(what) && !lasting(&e), "{what}: {e:?}");
+            assert_eq!(e.kind(), io::ErrorKind::NotFound, "{what}");
+        }
+        // What an FFE0 with characteristics lacks it will always lack: lasting.
         let cases = [
-            (
-                vec![
-                    ("10 01 00 FF FF 00 28", "11 06  01 00 07 00 00 18"),
-                    ("10 08 00 FF FF 00 28", "01 10 08 00 0A"),
-                ],
-                "no service FFE0",
-            ),
             (with_chars("09 07  09 00 14 0A 00 E2 FF"), "no characteristic FFE1"),
             (with_chars("09 07  09 00 10 0A 00 E1 FF"), "FFE1 has no write property"),
             (with_chars("09 07  09 00 04 0A 00 E1 FF"), "FFE1 has no notify property"),

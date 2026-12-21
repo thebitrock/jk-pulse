@@ -526,7 +526,7 @@ mod tests {
         for (l, head) in heads {
             let (c, text, hover) = said(l, os, false);
             assert_eq!((c, text, hover), (p.muted, format!("{head} {os}"), None));
-            let lasting = [SEPARATE_FFE1, "discovery: no service FFE0", "FFE1 has no notify"];
+            let lasting = [SEPARATE_FFE1, "discovery: FFE1 has no CCCD", "FFE1 has no notify"];
             for why in lasting {
                 let (c, text, hover) = said(l, why, true);
                 assert!(c == p.danger && text.starts_with(head), "{text}");

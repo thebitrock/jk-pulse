@@ -128,7 +128,8 @@ pub fn no_ffe1_pair(services: usize, ffe0_chars: usize, ffe1: usize) -> io::Erro
     if ffe1 > 0 {
         return crate::link::unsupported(SEPARATE_FFE1);
     }
-    let e = format!("no characteristic FFE1 in service FFE0 ({services} services seen)");
+    let s = if services == 1 { "" } else { "s" };
+    let e = format!("no characteristic FFE1 in service FFE0 ({services} service{s} seen)");
     match ffe0_chars {
         0 => io::Error::new(io::ErrorKind::NotFound, e),
         _ => crate::link::unsupported(e),
@@ -359,6 +360,9 @@ mod tests {
         }
         let e = no_ffe1_pair(4, 2, 0);
         assert!(lasting(&e) && e.to_string().contains("no characteristic FFE1"), "{e}");
+        // One service (Windows asks for FFE0 only): said in the singular.
+        let e = no_ffe1_pair(1, 0, 0);
+        assert_eq!(e.to_string(), "no characteristic FFE1 in service FFE0 (1 service seen)");
         // FFE1 is there but only one of write and notify is (btleplug keeps one per UUID).
         let e = no_ffe1_pair(4, 1, 1);
         assert!(lasting(&e) && e.to_string() == SEPARATE_FFE1, "{e}");

@@ -311,9 +311,25 @@ fn connect_with<F, T, E: Into<Failed>>(
 /// frame of each block in `need`. The handshake reads go out, but no user request is queued
 /// before this returns, so an attempt repeated can never repeat a write.
 fn connect_ready(name: &str, need: &[Block], writes: bool) -> Result<Dev, String> {
-    connect_with(|| find(name, writes), ATTEMPTS, RETRY, |f| -> Result<Dev, Failed> {
-        let mut d = start(f)?;
-        d.wait_ready(need)?;
+    let ready = |d: &mut Dev| d.wait_ready(need);
+    connect_with_ready(|| find(name, writes), ATTEMPTS, RETRY, start, ready)
+}
+
+/// `connect_with` over two steps: `open` the link, then wait until it is `ready`. Once a link has
+/// opened in this command, a lasting kind on a later try is passing, as in the hub
+/// (`Device::opened`): the module worked, so it is the OS stack failing.
+fn connect_with_ready<F, D>(
+    find: impl FnOnce() -> Result<F, String>,
+    n: usize,
+    pause: Duration,
+    mut open: impl FnMut(&F) -> Result<D, Failed>,
+    mut ready: impl FnMut(&mut D) -> Result<(), String>,
+) -> Result<D, String> {
+    let mut opened = false;
+    connect_with(find, n, pause, |f| -> Result<D, Failed> {
+        let mut d = open(f).map_err(|e| Failed { lasting: e.lasting && !opened, ..e })?;
+        opened = true;
+        ready(&mut d)?;
         Ok(d)
     })
 }
@@ -801,6 +817,31 @@ mod tests {
             Err(Failed { text: "no FFE1".into(), lasting: true })
         });
         assert_eq!((r, tries), (Err("no FFE1".to_string()), 1));
+    }
+
+    /// A command's tries: once a link has opened for the device (and its wait failed), a lasting
+    /// kind on a later try is passing, as in the hub (`Device::opened`): the module worked. A
+    /// lasting kind on the first open still ends the command at once.
+    #[test]
+    fn a_command_retries_a_lasting_failure_after_an_open() {
+        let (mut opens, mut waits) = (0, 0);
+        let r = connect_with_ready(|| Ok(()), ATTEMPTS, Duration::ZERO, |_| {
+            opens += 1;
+            match opens {
+                2 => Err(Failed { text: "no FFE1".into(), lasting: true }),
+                _ => Ok(opens),
+            }
+        }, |&mut d| {
+            waits += 1;
+            if d == 1 { Err("no handshake".to_string()) } else { Ok(()) }
+        });
+        assert_eq!((r, opens, waits), (Ok(3), 3, 2));
+        let mut opens = 0;
+        let r: Result<(), String> = connect_with_ready(|| Ok(()), ATTEMPTS, Duration::ZERO, |_| {
+            opens += 1;
+            Err(Failed { text: "no FFE1".into(), lasting: true })
+        }, |_| Ok(()));
+        assert_eq!((r, opens), (Err("no FFE1".to_string()), 1));
     }
 
     /// `watch` after a session that worked keeps going whatever the failure: the module worked, so

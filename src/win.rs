@@ -71,12 +71,14 @@ pub fn wait_or_cancel<T>(
     })
 }
 
-/// Whether an open may give its link back: not when the link dropped on the way (`lost`, or the
-/// device no longer `connected`). Passing: the hub tries again, with no Ready then Lost.
-pub fn still_up(lost: bool, connected: bool) -> io::Result<()> {
-    match !lost && connected {
-        true => Ok(()),
-        false => {
+/// Whether an open may give its link back: not when the link dropped on the way (`lost`, set by
+/// the connection-status handler). Passing: the hub tries again, with no Ready then Lost. The
+/// device's `ConnectionStatus` is not read here: a stale Disconnected after a CCCD write that
+/// worked would fail every open, and a real drop is caught by the flag or the 20 s silence.
+pub fn still_up(lost: bool) -> io::Result<()> {
+    match lost {
+        false => Ok(()),
+        true => {
             let e = "the link dropped while opening";
             Err(io::Error::new(io::ErrorKind::ConnectionAborted, e))
         }
@@ -325,7 +327,7 @@ mod winrt {
             let op = link.notify.WriteClientCharacteristicConfigurationDescriptorAsync(cccd);
             status(finish(op, until, what)?.0, what)?;
             // A link that dropped on the way is not given back as open.
-            still_up(link.dev.lost.load(Relaxed), connected(&link.dev.device))?;
+            still_up(link.dev.lost.load(Relaxed))?;
             Ok(link)
         }
     }
@@ -454,16 +456,14 @@ mod tests {
         assert_eq!(e.to_string(), "writing: Access is denied. (0x80070005)");
     }
 
-    /// An open whose link dropped on the way (the lost flag, or the device no longer connected)
-    /// is not given back as open: passing, so the hub tries again with no Ready then Lost.
+    /// An open whose link dropped on the way (the lost flag) is not given back as open: passing,
+    /// so the hub tries again with no Ready then Lost.
     #[test]
     fn an_open_that_lost_its_link_is_not_returned() {
-        assert!(still_up(false, true).is_ok());
-        for (lost, connected) in [(true, true), (false, false), (true, false)] {
-            let e = still_up(lost, connected).unwrap_err();
-            assert!(e.kind() == ConnectionAborted && !lasting(&e), "{lost} {connected}: {e}");
-            assert_eq!(e.to_string(), "the link dropped while opening");
-        }
+        assert!(still_up(false).is_ok());
+        let e = still_up(true).unwrap_err();
+        assert!(e.kind() == ConnectionAborted && !lasting(&e), "{e}");
+        assert_eq!(e.to_string(), "the link dropped while opening");
     }
 
     /// `recv` over the handler's channel and the lost flag: what came is given first (also after

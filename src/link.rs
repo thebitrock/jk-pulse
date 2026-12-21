@@ -27,7 +27,7 @@ pub trait Link: Send {
 }
 
 /// A connect error that trying again will not change: this transport can never use the module as
-/// it stands (no service FFE0, no FFE1, none to write or none to notify with). Marked by its
+/// it stands (an FFE0 with no FFE1, none to write or none to notify with). Marked by its
 /// kind, never by its text; every other error (a timeout, a device not heard, a link lost) is
 /// passing.
 pub fn unsupported(why: impl Into<String>) -> io::Error {

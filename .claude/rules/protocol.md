@@ -73,17 +73,19 @@ history.
   every FFE1 (the Windows GATT link), says what the module lacks ("FFE1 has no write / notify
   property", lasting) and never blames the library.
 - A connect error that retrying cannot change is made with `link::unsupported` (`ErrorKind::Unsupported`)
-  and told by `link::lasting`, never by its text. Lasting: on Linux no FFE0, no FFE1, none to write or to
-  notify with, no CCCD (a complete ATT answer); on Windows FFE1s with none to write or none to notify
+  and told by `link::lasting`, never by its text. Lasting: on Linux an FFE0 with characteristics and no
+  FFE1, none to write or to notify with, no CCCD (a complete ATT answer); on Windows FFE1s with none to
+  write or none to notify
   with, or an FFE0 with characteristics and no FFE1 (`bt::pick_complete`); on macOS only what btleplug's
   discovery shows of the module itself (`bt::no_ffe1_pair`: FFE1s of which not one writes and one
   notifies, or an FFE0 with characteristics and no FFE1). Passing: timeouts, "not seen", a lost link, an
-  ATT error, "no Bluetooth adapter", a discovery with no FFE0 or an empty one (WinRT and CoreBluetooth
-  give that when the OS stack fails), and every WinRT GATT status (Unreachable, AccessDenied,
-  ProtocolError). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as lasting too: the window's
+  ATT error, "no Bluetooth adapter", a discovery with no FFE0 or an empty one, on every system (it
+  contradicts the scan, which lists only FFE0 advertisers: a GATT server not ready yet on Linux; WinRT
+  and CoreBluetooth give it when the OS stack fails), and every WinRT GATT status (Unreachable,
+  AccessDenied, ProtocolError). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as lasting too: the window's
   sentence for them blames neither the module nor the adapter. The hub stops reconnecting on a lasting
   error and the CLI stops trying, but neither for a device a link has opened for before (the module
-  worked: `hub.md`, `cli.md`).
+  worked: the hub within a run, a CLI command within its tries; `hub.md`, `cli.md`).
 
 ## Windows: an own GATT link (`win.rs`)
 
@@ -109,12 +111,14 @@ btleplug pulls in) only calls them.
   `GetCharacteristicsForUuid…(FFE1)` was dropped for it (review M-5).
 - Notifications: the `ValueChanged` handler is registered before the CCCD write (Notify) and sends each
   value into an mpsc channel (it runs on a WinRT thread). `recv`: what came first, then lost; the
-  channel with the timeout. A link that dropped during the open is not returned (`still_up`: the flag,
-  or the device no longer Connected): "the link dropped while opening", passing.
+  channel with the timeout. A link that dropped during the open is not returned (`still_up`, the flag
+  only: a stale `ConnectionStatus` after a CCCD write that worked would fail every open): "the link
+  dropped while opening", passing.
 - Every async call is waited with `when` + a channel until a deadline, then `Cancel` (`wait_or_cancel`):
   windows-future 0.3's blocking `join()` (there is no `.get()`) waits forever, and some drivers never
-  answer an uncached query (btleplug issue 325). The whole open shares one 45 s deadline (the scan
-  for an unknown device included); a write has 5 s. Past it: "Windows did not answer in time", passing.
+  answer an uncached query (btleplug issue 325). The open's WinRT calls and the scan's listening share
+  one deadline of about 45 s; the scan's adapter setup (btleplug's manager, `start_scan`) is not
+  bounded. A write has 5 s. Past it: "Windows did not answer in time", passing.
   No cached fallback for a query that hangs (btleplug has one); add it if a driver needs it.
 - Drop: both handlers removed, then the service, the session and the device closed (Windows keeps the
   link while any of them lives).

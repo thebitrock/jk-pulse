@@ -158,8 +158,9 @@ and sends nothing. `jkpulse --help` has the rest.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
   kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
   device or several ends any of them at once, and so does a module this program cannot use (it
-  has `FFE0` but no `FFE1` to write and to notify with): it is reported at once, with no retry. A
-  write is never sent before the link is up, so a retry cannot repeat one.
+  has `FFE0` but no `FFE1` to write and to notify with): it is reported at once, with no retry,
+  unless a link to it opened in an earlier try. A write is never sent before the link is up, so a
+  retry cannot repeat one.
 - The exit status is 0 only on success; for `set`: the BMS accepted the write and the value read
   back is the one written; for `cmd`: the BMS accepted it, and that answer is sure to be the
   command's (an acknowledgement carries no code, so after a request that got no answer in time
@@ -332,8 +333,11 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - Паролі приховано скрізь, крім `info --show-passcodes`.
 - `info`, `get`, `set` і `cmd` пробують невдале з'єднання до 4 разів з інтервалом 2 с (слабкий
   сигнал часто обриває перші секунди зв'язку); `watch` пробує до Ctrl-C. `NAME`, якому не
-  відповідає жоден пристрій або відповідають кілька, завершує будь-яку з них одразу. Запис не
-  надсилається, доки зв'язок не встановлено, тож повторна спроба не може його повторити.
+  відповідає жоден пристрій або відповідають кілька, завершує будь-яку з них одразу, як і модуль,
+  яким ця програма не може користуватися (у ньому є `FFE0`, але немає `FFE1` для запису й
+  сповіщень): про це кажуть одразу, без повторних спроб, хіба що зв'язок із ним уже відкривався в
+  попередній спробі. Запис не надсилається, доки зв'язок не встановлено, тож повторна спроба не
+  може його повторити.
 - Код виходу 0 лише в разі успіху; для `set`: BMS прийняла запис, і перечитане значення —
   записане; для `cmd`: BMS прийняла команду, і ця відповідь напевно саме її (підтвердження не
   містить коду, тож після запиту, що не дістав відповіді вчасно, наступна може бути на той запит:

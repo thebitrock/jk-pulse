@@ -2019,7 +2019,8 @@ mod tests {
     }
 
     /// The reference has every key once (a numbered family at its first and last key), every
-    /// link of its contents leads to a section, and it links nothing but the protocol docs.
+    /// link of its contents leads to a section and every section is in the contents, and it
+    /// links nothing but the protocol docs.
     #[test]
     fn reference_is_complete_and_linked() {
         for uk in [false, true] {
@@ -2037,6 +2038,11 @@ mod tests {
             for link in md.split("](#").skip(1) {
                 let id = link.split(')').next().unwrap();
                 assert!(md.contains(&format!("<a id=\"{id}\"></a>")), "no section {id}");
+            }
+            // And every section is in the contents: a new group without its line fails here.
+            for anchor in sections.split("<a id=\"").skip(1) {
+                let id = anchor.split('"').next().unwrap();
+                assert!(md.contains(&format!("](#{id})")), "section {id} is not in the contents");
             }
             assert!(!md.to_lowercase().contains("solar"));
             let ours = md.matches("https://github.com/thebitrock/jkbms").count();

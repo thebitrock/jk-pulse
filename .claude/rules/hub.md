@@ -1,0 +1,31 @@
+---
+paths:
+  - "src/hub.rs"
+  - "src/csv.rs"
+---
+
+# The hub and the CSV
+
+## `hub.rs`
+
+- The window's devices. Each connected device has a thread that opens its link through the `Opener`
+  (the real one: `bt::open`; tests and the shot mode: a fake), runs `link::drive` on a second thread and
+  reconnects when the link drops. `poll` takes in what came and never waits; `send` queues one request for
+  the session (one in flight).
+- A device's slot is never removed: `disconnect` keeps it (`LinkState::Off`), `reconnect(i)` reuses it, so
+  an index held by the window stays valid (an earlier index shift sent a write to the wrong device).
+- Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`), the counters
+  `frame_no` and `answer_no` that match a read-back to its write, the write's state, and a history of the
+  `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
+- The advertised name: after a Bluetooth-name write the next Info frame renames the device, keeping a
+  `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back, and a
+  scan with no name keeps the stored one. Not yet seen on a device (rename on the bench needs the user's yes).
+- `Hub::demo` (tests and debug shots only) builds a hub from the vectors.
+
+## `csv.rs` and recording
+
+- One row per telemetry frame: `time`, then every telemetry field. Nothing from the settings or the Info
+  frame, so never a passcode, serial or name. A new file only: an existing one is refused, never overwritten.
+- Each row is formatted first and written with one `write_all`. The window's recording picks the file with
+  rfd's save dialog (parented to the window; no portal and no zenity → a note under the button), shows the
+  file and Stop, and a recording of an Off / Lost device shows that state and can still be stopped.

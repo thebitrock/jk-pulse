@@ -1,0 +1,58 @@
+---
+paths:
+  - "src/gui/edit.rs"
+  - "src/gui/settings.rs"
+  - "src/gui/device.rs"
+  - "src/gui/service.rs"
+  - "src/guard.rs"
+---
+
+# The window's write path
+
+This is the code that changes the user's battery. Every rule here came out of a review; keep the tests
+that pin them.
+
+## One edit, one gate
+
+- The window has one `Edit` (`gui/edit.rs`): a field write or a Service command. Stages: Editing → Sent →
+  Accepted / Unsure (an answer that may be another request's) / Refused / NoAnswer / Unknown → Done (the
+  value read back; final, later frames do not change it).
+- Every write and command, on every page (Settings, Device, Service), reaches `Hub::send` through
+  `settings::write`, which calls `Edit::check` with the device's current frames at send time. That check is
+  the real gate: the button's state lags one frame. Never add a second send path; the Device and Service
+  pages build an `Act` and call `settings::apply`.
+- The guards come from the library (`guard.rs`), never a copy: Careful and any warning need the tick;
+  Service needs the advertised name typed exactly; a command needs `command_ok` and, for 0x6B,
+  `toggle_ok`. A switch or an enumeration is chosen from `Field::choices`, never typed, and the choice
+  still goes through the same check.
+- The lock: while the edit is past Editing, no other row can start one, and Close appears only at a result
+  (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back.
+- A link drop while Sent → Unknown; the Write button is never re-armed for that edit (the user reads
+  back). A device switch is refused while Sent (a few seconds) and cancels the edit otherwise. Closing the
+  window while Sent is held until the answer or NoAnswer; a second close closes at once.
+- The read-back is matched by the hub's counters (`frame_no`, `answer_no`, `settings_at`): only a frame
+  after the answer counts. Read back is offered in Accepted, Unsure, NoAnswer, Unknown and a sure Refused;
+  it is always the user's press (each 0x96 makes the BMS beep). Opening Settings re-reads once when the
+  settings frame is older than 10 s and nothing is pending.
+
+## Passcodes (`gui/device.rs`)
+
+- Masked "••••••" by default; Show / Hide per passcode (`Reveal`, pure and tested). Masked again on a page
+  change, a device switch, a link drop, and when the passcode's edit opens or closes; Show is off while the
+  link is not Ready. The edit input is a password field unless that passcode's Show is on.
+- `Edit` / `Stage` have hand-written `Debug` that masks a secret field's text, `before` and `read_back`.
+  A test draws the Device page and checks no passcode text appears unless shown. Never in a log or a CSV.
+
+## Device and Service pages
+
+- The clock's Sync on the Device page always sends the PC's time now (no input there); the Service page's
+  own `clock` row takes a chosen time. The drift is shown against the PC's clock on the UTC+8 base
+  (`fields.md`).
+- The emergency start: On and Off side by side with the time left from telemetry; each enabled only in
+  its direction (`toggle_ok`), both off without fresh telemetry, the reason on hover; after any answer the
+  outcome says to check «Залишилось».
+- Every command shows "not verified" until verified on a device, and "not listed by this BMS" when the
+  command map lacks it (a warning, never a refusal). 0x6D and 0x70 stay offered (the user's decision,
+  2026-12-21), behind the name and the tick; V19.30 answered "not supported" to both.
+- Calibration rows show the present reading beside the input (pack voltage mV, current mA, SOC, SOH,
+  cycle capacity mAh).

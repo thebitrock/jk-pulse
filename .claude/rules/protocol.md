@@ -1,0 +1,74 @@
+---
+paths:
+  - "src/lib.rs"
+  - "src/frame.rs"
+  - "src/session.rs"
+  - "src/link.rs"
+  - "src/att.rs"
+  - "src/bt.rs"
+  - "tests/vectors/**"
+---
+
+# JK02 over Bluetooth: frames, the session, the transports
+
+The facts below were found on the bench (a JK-PB2A16S20P, hardware 19A, firmware V19.30) or in the
+jkbms docs (`~/Projects/jkbms/docs/bluetooth-jk02.md`, `register-map.md`); the design's section 5 has the
+history.
+
+## Frames (`frame.rs`)
+
+- A request is 20 bytes: `AA 55 90 EB`, the code at byte 4, the length at byte 5, the value from byte 6,
+  zero padding, sum8 at byte 19. `Request` is opaque; only `frame.rs` builds one, and `build` refuses a
+  code that is not in the field / command table and the codes in `NEVER` (0xFF, 0xA3, 0xC4, 0xFE). The
+  bulk frames 0x07 / 0x04 are never sent either.
+- A frame is 300 bytes: `55 AA EB 90`, the type at byte 4 (1 settings from 0x1000, 2 telemetry from
+  0x1200, 3 info from 0x1400), a counter at byte 5, sum8 at byte 299. A field's byte is 6 + address − base.
+  A frame arrives in two notifications; `Reassembler` joins them and drops the BMS's own `AT\r\n`.
+- An ack is `AA 55 90 EB C8 01 <status>`: 1 accepted, 0 out of range, 2 not supported (`C8 02 00` is also
+  "not supported"). An ack carries no code: which request it answers is the session's inference, and an
+  answer that may belong to an earlier request is marked `certain: false` and said so to the user.
+- The command-support map at 0x1490–0x14AF (bit `code % 8` of byte `code / 8`) is not a refusal list:
+  0xC0 is absent from it yet works. An unlisted code gets a warning, never a refusal.
+
+## The session (`session.rs`)
+
+- Exactly one request in flight. The handshake: wait 300 ms after connecting, send 0x97 (answers with frame
+  3 and an ack), and 0x96 only after 0x97's ack (frames 1 and 3, then an ack); a 0x96 sent before that ack
+  was dropped on the bench. Telemetry then streams about every 0.37 s.
+- 3 s without an answer is NoAnswer; 20 s of silence is a lost link. Only 0x97 and 0x96 are ever resent;
+  a write is never resent (its fate after a drop is "unknown, read back").
+- The session has no I/O and no clock: the driver feeds it what came and `Instant`s, and sends what it
+  returns. Test it that way, with the vectors.
+
+## Linux: an own ATT client (`att.rs`, the Linux half of `bt.rs`)
+
+- BlueZ 5.88's D-Bus GATT client (so btleplug and bluer) shows no services of this module. JK Pulse opens
+  an L2CAP socket on CID 4 as a normal user (`bluetoothd` must run) and speaks ATT itself: discovery,
+  the FFE1 characteristic, notifications.
+- Never answer the BMS's own ATT requests: it asks for MTU 512 twice right after connecting, nobody answers
+  (the btmon trace showed `bluetoothd` does not either) and the link is fine; an answer from us killed the
+  link in about 1.3 s.
+- A parser never panics: an error response or a short PDU gives what parsed cleanly.
+
+## Scanning and opening (`bt.rs`)
+
+- A scan lasts up to 12 s and stops early once the wanted name is heard; an error from `stop_scan` is
+  ignored. The first connect often fails on a weak signal: the CLI tries 4 times, 2 s apart.
+- One central at a time: while the JK phone app (or another client) holds the module, it stops advertising
+  and a search finds nothing. Seen on the bench 2026-12-21.
+- btleplug keeps one characteristic per UUID in every backend (0.13.7 too): a module with two FFE1
+  characteristics can only be reached on Linux.
+
+## Radio
+
+Drops in the first seconds were radio, not protocol (btmon, 2026-12-20): the kernel's LE default is a
+45 ms interval with a 420 ms supervision timeout until the BMS itself asks for 10 ms / 5 s about 2.9 s after
+connecting. At −65 dBm a 75 s run had no drop; at −86 dBm there were many. Ask the user to bring the PC
+closer before suspecting code.
+
+## Test vectors (`tests/vectors/`)
+
+`v19.30-{info,settings,telemetry}.bin` are real V19.30 frames with every identifier replaced by a dummy
+(Bluetooth name `JK-TEST`, passcode `1111`, serial `TESTSERIAL0`, setup passcode `222222`, user data
+`JK-BMS`); `notifications.raw` is 583 raw notifications (148 telemetry frames) for the reassembler. Never
+add a frame with a real identifier: redact it the same way first.

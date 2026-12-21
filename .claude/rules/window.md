@@ -1,0 +1,76 @@
+---
+paths:
+  - "src/gui/**"
+---
+
+# The window (`src/gui/`)
+
+## Structure
+
+- `mod.rs`: the app, the top bar, the pages, `App::logic` (polls the hub and feeds the edit, before
+  any page draws), the shot mode. Pages: Пристрої / Devices (`devices.rs`), Огляд / Overview
+  (`overview.rs`), Комірки / Cells (`cells.rs`), Стан / Status (`status.rs`), Налаштування / Settings
+  (`settings.rs`), Пристрій / Device (`device.rs`), Сервіс / Service (`service.rs`), Графіки / Charts
+  (`charts.rs`). The write path is `writes.md`.
+- `model.rs`: what Overview, Cells and Status show, as plain data with no egui, tested on the V19.30
+  vectors. Keep page logic there and the page files thin.
+- The window never waits on Bluetooth: the search runs on its own thread, connections on the hub's; the
+  window repaints at least every 250 ms while a device is connected. It starts on Devices when nothing is
+  connected. A stale frame is shown as stale, never as live.
+
+## The look
+
+- The approved mock-up (`~/Projects/rea/docs/jkble-mockup/`, FlatJack's style): the light and dark palettes
+  of `theme.rs` (exact RGB), page content 48 px from the sides and at most 1180 px wide, two columns 58 / 42
+  with a 14 px gap, rows 34 px with a 1 px separator, the SOC numeral 86 px. Window 1280 × 860, minimum
+  900 × 600 (tabs may wrap there).
+- Corner radii, nested (the user, 2026-12-21): cards 12, tabs and buttons 8, pills / chips / small buttons
+  6; the own frame's window buttons stay round.
+- A tab never changes size or text position when selected, hovered, pressed or focused: every tab reserves
+  the width of its bold text, the text is centred, every tab has the same stroke width (transparent when not
+  selected). The selected tab has the card fill and a 1 px border; hover a subtle fill; focus a ring inside.
+- `tabs_need` is the exact measure of the top bar's tab row; the device name in the chip gets the space left
+  (68 pt floor), truncated with "…" and the full name on hover. The Ukrainian bar must stay on one row at the
+  1152 pt this screen gives the default window. When the row does not fit, it steps its padding down
+  (7 → 4), then its text (14.5 → 12.5 pt), before it wraps. The test loads egui's font, Adwaita, DejaVu,
+  Noto and Ubuntu by path (skipping absent ones): CI's Ubuntu runners have DejaVu, which once wrapped the
+  bar and kept CI red for three pushes.
+- The font is the platform's UI font (`system_font()`: Segoe UI, SF, Adwaita Sans, Cantarell, Ubuntu,
+  Noto, DejaVu; a variable font gets weight 400 and 650). Light or dark follows the system: on Linux from the XDG
+  portal (`color-scheme` 1 → dark, 0 or 2 → light).
+- Row values that may be long are truncated with "…" (the whole text on hover); bitmask values wrap.
+
+## Own window frame on Linux (`frame.rs`)
+
+The user's choice (2026-12-20; winit's client-side title bar looks foreign on GNOME): no system decorations,
+the top bar is the title bar (a drag on its empty area moves the window, a double-click maximizes), GNOME's
+round minimize / maximize / close buttons, resize bands along the edges (none while maximized) kept clear of
+the scroll bar. Windows and macOS keep the system frame. The user tried it: "everything works".
+
+## Language (`i18n.rs`)
+
+- Every visible text is an `(en, uk)` pair through `Lang::t`; the field table carries both labels. The
+  language: `LC_ALL` / `LC_MESSAGES` / `LANG`, else the OS locale (`sys-locale`; Windows and macOS);
+  `uk` or `ru` → Ukrainian, else English; «Укр» / «Eng» in the top bar switches it for the session.
+- The Ukrainian must read as a Ukrainian writes it, in the window's own terms (Підключити, Записати,
+  «Я розумію», «не перевірено», балансувальний дріт). The user approved the settings group names
+  (Коротке замикання; Тривоги, аварійний пуск; Заводські; Опір дротів) and the Overview's texts.
+
+## Devices page
+
+The search lasts up to 12 s; Connect or Reconnect stops it. An empty search explains, first, that the module
+takes one connection at a time (close the JK phone app), then distance and `bluetoothd` (`scan_message`).
+Several devices can be connected; Show makes one current. Two devices with the same name get a
+distinguishing tail (their `device_name`, else the end of the id). The RSSI shown is the search's, greyed
+with "at the search" on hover.
+
+## Screenshots (shot mode, debug builds only)
+
+- `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
+  (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
+  theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stage-…` the edit's stages, `svc-…` the
+  Service states, `show-…` the README's fault-free showcase). Clicks are ignored during a shot run.
+- After a change to a page, take its shots, convert (`magick X.ppm -resize 50% X.png`) and look at them
+  before saying it is done: cut text, wrapped tabs and overlaps are only seen there.
+- Tests that drive the UI build an `egui::Context`, run frames with synthetic input and read the shapes
+  (e.g. the passcode draw test, the tab width tests).

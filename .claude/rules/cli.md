@@ -1,0 +1,25 @@
+---
+paths:
+  - "src/main.rs"
+---
+
+# The CLI (`main.rs`)
+
+- `jkpulse` with no arguments opens the window; otherwise `scan | keys [KEY] | info NAME [--show-passcodes] |
+  watch NAME [--csv FILE] | get NAME KEY... | set NAME KEY VALUE [--confirm KEY] [--service NAME] |
+  cmd NAME KEY [VALUE] [--confirm KEY] --service NAME`. `--help` prints the usage; keep it, README and this
+  file in step when a command changes.
+- NAME is the advertised name or the id `scan` shows; exactly one device must match (`set` and `cmd` listen
+  the whole 20 s and refuse a name heard twice). A failing connect is tried 4 times, 2 s apart; `watch`
+  retries until Ctrl-C.
+- Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing. The guards are the
+  window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code
+  and a protocol the port does not offer), `--service NAME` for Service fields and every command;
+  `emergency_on` / `emergency_off` read the time left first and refuse the wrong direction.
+- Output: `key = value (name)` for a coded value; a script takes the first word after `= `. Passcodes are
+  masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
+- Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the
+  one written; for `cmd`, the BMS accepted and that answer is sure to be the command's.
+- Windows: started with no arguments by a double click (the console belongs only to this process), the
+  program lets go of the console (`FreeConsole`); from a terminal the CLI keeps its output. Not yet seen on
+  Windows.

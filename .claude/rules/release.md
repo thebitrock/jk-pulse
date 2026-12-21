@@ -1,0 +1,52 @@
+---
+paths:
+  - ".github/**"
+  - "tools/**"
+  - "README.md"
+  - "docs/img/**"
+  - "Cargo.toml"
+  - "Cargo.lock"
+  - "LICENSE"
+  - ".gitignore"
+---
+
+# CI, releases, notices, the README
+
+## CI (`.github/workflows/build.yml`)
+
+- Every push runs `cargo test --locked` and builds on four runners: Ubuntu 22.04 x86_64 and arm64 (glibc
+  2.35 floor; libdbus built from the vendored source, nothing from apt), Windows x86_64, and one macOS job
+  for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
+  binary, README, LICENSE and `THIRD-PARTY-NOTICES.txt`.
+- A tag `v*` publishes a GitHub pre-release after every target succeeded, with SHA256SUMS. Releases come only
+  from CI; a tag needs the user's yes. The release notes say what is verified (seven writes on V19.30, no
+  command): keep them, the README and `fields.rs`'s pinning test in step.
+- After a push, check the run (`gh run list --repo thebitrock/jk-pulse`); the Ubuntu runners' fonts differ
+  from this machine's, which once broke a layout test for three pushes before anyone looked.
+
+## Licences (`tools/notices.py`)
+
+Python 3 standard library only (`python3`, on the Windows runner `python`): `cargo metadata` for the target,
+each dependency's licence expression and licence / notice files from the cargo registry, the fonts egui
+embeds (OFL, Ubuntu Font Licence, …) and, on Linux, the vendored libdbus (AFL-2.1 / GPL-2.0+). It fails when a
+package has no licence text. The output is git-ignored. The project itself is MIT (`LICENSE`).
+
+## Dependencies
+
+Newest versions (the user's wish; `cargo update` within range, a new major with a look at its changelog).
+eframe is built without default features (`default_fonts`, `glow`, `wayland`, `x11`, `accesskit`, as
+jkflash); `dbus` is vendored on Linux; `windows-sys` only for the console call. btleplug still keys
+characteristics by UUID (see `protocol.md`).
+
+## README and its pictures
+
+- `README.md`: English, then Ukrainian, with the same parts: the unofficial note, the hero, badges, six
+  feature cards, the GIF, light / dark shots, install (Releases; `cargo build --release`), the CLI in brief,
+  "Safe by design", Contributing, MIT, links to `docs/`. Every claim must be true of the code (commands and
+  flags as `--help` prints them; the guards as `guard.rs` has them).
+- `docs/img/readme/` comes from `tools/readme/render.sh` (see `tools/readme/README.md`): only the `show-…`
+  shots (the demo device charging with no fault), the hero from `hero.html` with headless Chrome at
+  1600 × 870, the GIF with an ffmpeg palette. Dummies only, metadata stripped; look at every picture; replace
+  pictures in one commit so the public history stays lean.
+- Nothing personal in the public repository: no real serial, MAC, Bluetooth name, passcode, LAN address,
+  home path or e-mail, in text, pictures or commit messages.

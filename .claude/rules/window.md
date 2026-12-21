@@ -65,9 +65,10 @@ distinguishing tail (their `device_name`, else the end of the id). The RSSI show
 with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
 підключитися: …»): a passing failure muted with the transport's own English text; a lasting one (the hub
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
-(`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, says to use Linux; any other
-says the module lacks FFE0 / FFE1), the transport's text on hover. Never the library's name. Shots
-`connect-…`.
+(`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it
+should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
+module or adapter as it is, blaming neither: a raw OS error can be lasting too), the transport's text on
+hover. Never the library's name. Shots `connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 

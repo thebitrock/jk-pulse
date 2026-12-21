@@ -1,5 +1,6 @@
 //! Scanning (btleplug on every system) and opening a link to a BMS: Linux's own ATT socket
-//! (BlueZ's D-Bus GATT client shows no services of this BMS, spec 5), btleplug elsewhere.
+//! (BlueZ's D-Bus GATT client shows no services of this BMS, spec 5), Windows' own GATT link over
+//! WinRT (`win.rs`: btleplug keeps one FFE1 of two), btleplug on macOS.
 
 use crate::gatt::{self, PickError, WriteKind};
 use crate::link::Link;
@@ -113,15 +114,16 @@ async fn heard(a: &Adapter) -> io::Result<Vec<Found>> {
 
 /// The words of the lasting failure the window says in its own language (`gui::devices`): the
 /// module has FFE1 characteristics, but not one to write and one to notify with, because the
-/// Bluetooth library on Windows and macOS keeps one characteristic per UUID.
+/// Bluetooth library on macOS (btleplug) keeps one characteristic per UUID.
 pub const SEPARATE_FFE1: &str = "this module has separate write and notify FFE1 characteristics, \
                                  which this Bluetooth library cannot use yet";
 
-/// The error of a discovery (btleplug's, Windows and macOS) that gave no FFE1 to write and one to
-/// notify with: `services` seen, `ffe0_chars` characteristics in FFE0, `ffe1` of them FFE1. Lasting
-/// (`link::lasting`) only when the module itself shows it: FFE1s that cannot be used, or an FFE0
-/// with characteristics and none of them FFE1. No FFE0, or one that came back empty, is the OS's
-/// discovery failing (both backends can give it): passing, the next try may find it all.
+/// The error of a discovery (btleplug's on macOS; Windows' for no FFE1) that gave no FFE1 to write
+/// and one to notify with: `services` seen, `ffe0_chars` characteristics in FFE0, `ffe1` of them
+/// FFE1. Lasting (`link::lasting`) only when the module itself shows it: FFE1s that cannot be
+/// used, or an FFE0 with characteristics and none of them FFE1. No FFE0, or one that came back
+/// empty, is the OS's discovery failing (WinRT and CoreBluetooth can give it): passing, the next
+/// try may find it all.
 pub fn no_ffe1_pair(services: usize, ffe0_chars: usize, ffe1: usize) -> io::Error {
     if ffe1 > 0 {
         return crate::link::unsupported(SEPARATE_FFE1);
@@ -172,13 +174,19 @@ pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
 }
 
 /// Connects to `f` with notifications on.
-#[cfg(not(target_os = "linux"))]
+#[cfg(windows)]
+pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
+    Ok(Box::new(crate::win::WinLink::open(f)?))
+}
+
+/// Connects to `f` with notifications on.
+#[cfg(not(any(target_os = "linux", windows)))]
 pub fn open(f: &Found) -> io::Result<Box<dyn Link>> {
     Ok(Box::new(other::BtLink::open(f)?))
 }
 
-/// The link on Windows and macOS: btleplug's GATT client.
-#[cfg(not(target_os = "linux"))]
+/// The link on macOS: btleplug's GATT client.
+#[cfg(not(any(target_os = "linux", windows)))]
 mod other {
     use super::{FFE0, Found, WriteKind, adapter, gatt, io_err, runtime};
     use crate::frame::Request;

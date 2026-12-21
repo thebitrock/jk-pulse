@@ -267,8 +267,8 @@ impl Device {
 
     /// Stops the device's thread without waiting for it (the window never waits). Nothing more is
     /// written to the BMS; the link closes once `drive` next reads it (Linux: within 100 ms;
-    /// btleplug on Windows / macOS: a second or so more, then its disconnect), or once an open in
-    /// progress returns.
+    /// Windows: the same, or up to 5 s after a write in flight, not measured; btleplug on macOS: a
+    /// second or so more, then its disconnect), or once an open in progress returns.
     fn stop(&mut self) {
         if let Some((stop, thread)) = self.worker.take() {
             stop.store(true, Relaxed);

@@ -1484,6 +1484,8 @@ dependencies = [
  "sys-locale",
  "tokio",
  "uuid",
+ "windows",
+ "windows-future",
  "windows-sys 0.101.0",
 ]
 

@@ -7,6 +7,7 @@ paths:
   - "src/att.rs"
   - "src/gatt.rs"
   - "src/bt.rs"
+  - "src/win.rs"
   - "tests/vectors/**"
 ---
 
@@ -57,8 +58,9 @@ history.
   ignored. The first connect often fails on a weak signal: the CLI tries 4 times, 2 s apart.
 - One central at a time: while the JK phone app (or another client) holds the module, it stops advertising
   and a search finds nothing. Seen on the bench 2026-12-21.
-- btleplug keeps one characteristic per UUID in every backend (0.13.7 too): a module with two FFE1
-  characteristics can only be reached on Linux.
+- btleplug keeps one characteristic per UUID in every backend (0.13.7 too), so it opens no link
+  where that matters: Linux has its own ATT client, Windows its own GATT link (`win.rs`, below).
+  Only macOS still opens through btleplug: a module with two FFE1 cannot be reached there yet.
 - One pick for every transport (`gatt::pick_ffe1`, pure): over the FFE1 characteristics of FFE0 as
   property bits (write without response 0x04, write 0x08, notify 0x10; read and indicate are not
   used), it returns the indices of the one to write to (the first that writes without response, else
@@ -72,13 +74,44 @@ history.
   property", lasting) and never blames the library.
 - A connect error that retrying cannot change is made with `link::unsupported` (`ErrorKind::Unsupported`)
   and told by `link::lasting`, never by its text. Lasting: on Linux no FFE0, no FFE1, none to write or to
-  notify with, no CCCD (a complete ATT answer); on Windows / macOS only what btleplug's discovery shows of
-  the module itself (`bt::no_ffe1_pair`: FFE1s of which not one writes and one notifies, or an FFE0 with
-  characteristics and no FFE1). Passing: timeouts, "not seen", a lost link, an ATT error, "no Bluetooth
-  adapter", and a btleplug discovery with no FFE0 or an empty one (btleplug's Windows and CoreBluetooth
-  backends give that when the OS stack fails). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as
-  lasting too. The hub stops reconnecting on a lasting error and the CLI stops trying, but neither for a
+  notify with, no CCCD (a complete ATT answer); on Windows FFE1s with none to write or none to notify
+  with, or an FFE0 with characteristics and no FFE1 (`bt::pick_complete`); on macOS only what btleplug's
+  discovery shows of the module itself (`bt::no_ffe1_pair`: FFE1s of which not one writes and one
+  notifies, or an FFE0 with characteristics and no FFE1). Passing: timeouts, "not seen", a lost link, an
+  ATT error, "no Bluetooth adapter", a discovery with no FFE0 or an empty one (WinRT and CoreBluetooth
+  give that when the OS stack fails), and every WinRT GATT status (Unreachable, AccessDenied,
+  ProtocolError). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as lasting too: the window's
+  sentence for them blames neither the module nor the adapter. The hub stops reconnecting on a lasting error and the CLI stops trying, but neither for a
   device a link has opened for before (the module worked: `hub.md`, `cli.md`).
+
+## Windows: an own GATT link (`win.rs`)
+
+Written 2026-12-22 for a tester's JK-B2A8S20P on Windows (found, never connected); compiled, not yet run
+on Windows. Every decision is a pure function tested on Linux (`address`, `char_of`, `status`, `next`);
+the WinRT glue (`win::winrt`, `windows` 0.62 = the copy btleplug pulls in) only calls them.
+
+- The address: btleplug's Windows id is the address as text; WinRT takes a u64, first byte highest.
+  `BluetoothLEDevice::FromBluetoothAddressAsync` (the overload with `BluetoothAddressType::Random` when
+  the scan saw a random one). A null result (Windows may know an unpaired address only once it has
+  heard it lately, e.g. a reconnect minutes later; not verified): a 10 s scan for it, as the btleplug
+  link did before every open, then once more; still null is "nothing found", passing.
+- A `GattSession` with `MaintainConnection` (ignored if the adapter cannot); FFE0 by UUID, uncached
+  (that connects); `OpenAsync(SharedReadAndWrite)` on it, outcome ignored (btleplug: some services
+  refuse discovery until opened); every FFE1 by UUID, uncached, picked by `pick_complete` over the low
+  byte of `GattCharacteristicProperties` (ATT's bits). No FFE1: the unfiltered list counts FFE0's
+  characteristics, so an empty FFE0 is passing and one with others is lasting.
+- Notifications: the `ValueChanged` handler is registered before the CCCD write (Notify) and sends each
+  value into an mpsc channel (it runs on a WinRT thread); `ConnectionStatusChanged` to anything but
+  Connected sets a lost flag that is never cleared (MaintainConnection may bring the link back, but the
+  BMS's session starts over). `recv`: what came first, then lost; the channel with the timeout.
+- Every async call is waited with `when` + a channel + a limit (30 s for an open step, 5 s for a write),
+  then `Cancel`: windows-future 0.3's blocking `join()` (there is no `.get()`) waits forever, and some
+  drivers never answer an uncached query (btleplug issue 325).
+- Drop: both handlers removed, then the service, the session and the device closed (Windows keeps the
+  link while any of them lives).
+- A risk not yet seen: the BMS asks for MTU 512 right after connecting and an answer from us killed the
+  link on Linux (above); Windows' stack answers it by itself and JK Pulse cannot stop that. A Windows
+  link that drops about a second after connecting: look there first.
 
 ## Radio
 

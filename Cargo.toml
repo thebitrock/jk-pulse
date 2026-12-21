@@ -19,6 +19,14 @@ sys-locale = "0.3.2"
 [target.'cfg(windows)'.dependencies]
 # A double-clicked jkpulse.exe lets go of the console Windows opened for it (main.rs).
 windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
+# The own GATT link (src/win.rs). The versions btleplug 0.13 pulls in, so the binary has one copy.
+windows = { version = "0.62", features = [
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Foundation",
+    "Storage_Streams",
+] }
+windows-future = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"

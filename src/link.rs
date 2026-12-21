@@ -1,5 +1,5 @@
-//! One connected BMS: the `Link` a transport gives (Linux's ATT socket, btleplug elsewhere) and
-//! the blocking driver that runs a `Session` over it on its own thread.
+//! One connected BMS: the `Link` a transport gives (Linux's ATT socket, Windows' WinRT GATT link,
+//! btleplug on macOS) and the blocking driver that runs a `Session` over it on its own thread.
 
 use crate::frame::{Reassembler, Request};
 use crate::session::{Action, Event, Session};

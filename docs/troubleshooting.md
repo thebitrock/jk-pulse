@@ -28,8 +28,9 @@ The Devices page says why the last connect failed under the battery's row, in th
 words (English). Grey: a failure that may pass (not found in time, a timeout, a dropped link, a discovery that came
 back empty): JK Pulse tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not:
 the module itself shows that this program cannot use it as it stands (an `FFE0` service with no
-characteristic `FFE1`, or no `FFE1` to write with or to notify with). JK Pulse then says so in words, with
-the system's own text on hover, stops trying, and the battery shows Disconnected; Connect tries once more.
+characteristic `FFE1`, or no `FFE1` to write with or to notify with), or the system says the adapter
+does not support what is asked. JK Pulse then says so in words, with the system's own text on hover,
+stops trying, and the battery shows Disconnected; Connect tries once more.
 A battery that has connected once is always retried. On the command line `jkpulse` stops at such an
 error at once (for its first connect) and prints the system's words.
 
@@ -64,10 +65,9 @@ error at once (for its first connect) and prints the system's words.
 - Bluetooth must be on in the system settings.
 - The Windows build has not been run against a BMS yet. If scanning or connecting fails, open an issue
   (<https://github.com/thebitrock/jk-pulse/issues>) with what you saw.
-- A module with two `FFE1` characteristics (some newer ones) does not work through the Bluetooth
-  library JK Pulse uses on Windows and macOS yet (it says "this module has separate write and notify
-  FFE1 characteristics", the row turns red with an explanation and JK Pulse stops trying); on Linux it is
-  handled (not seen on such a module yet).
+- JK Pulse talks to the module through Windows' own Bluetooth GATT interface, so a module with two
+  `FFE1` characteristics (some newer ones: one to write to, one to notify with) should work as on
+  Linux. Neither has been seen on such a module yet.
 
 ## macOS
 
@@ -75,7 +75,11 @@ error at once (for its first connect) and prints the system's words.
   Bluetooth).
 - The program is not signed or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
 - The id `scan` shows is a CoreBluetooth UUID, not an address.
-- The macOS build has not been run against a BMS yet; see the Windows note on `FFE1`.
+- The macOS build has not been run against a BMS yet.
+- A module with two `FFE1` characteristics (some newer ones) does not work on macOS yet: the
+  Bluetooth library JK Pulse uses there keeps one characteristic per UUID. It says "this module has
+  separate write and notify FFE1 characteristics", the row turns red with an explanation and JK
+  Pulse stops trying. On Linux and Windows such a module should work (not seen yet).
 
 ## Still stuck
 

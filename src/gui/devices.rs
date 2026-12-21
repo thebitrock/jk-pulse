@@ -310,20 +310,21 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
     if !e.lasting {
         return (p.muted, format!("{head} {}", e.reason), None);
     }
-    // The one case known by heart (`bt::no_ffe1_pair`, matched as `LOST` is); any other lasting
-    // failure is a module without the service or characteristic JK Pulse talks through.
+    // The one case known by heart (`bt::no_ffe1_pair`, btleplug on macOS, matched as `LOST` is);
+    // any other lasting failure is the module's or the adapter's (a raw OS error of that kind
+    // counts too): said without blaming either, the system's words on hover.
     let why = match e.reason == SEPARATE_FFE1 {
         true => l.t(
             "This Bluetooth module has separate write and notify characteristics, which JK Pulse \
-             does not support on Windows and macOS yet. It works on Linux.",
-            "Цей Bluetooth-модуль має окремі характеристики для запису й сповіщень; на Windows і \
-             macOS їх ще не підтримано. На Linux працює.",
+             does not support on macOS yet. It should work on Linux and Windows (not yet seen on \
+             such a module).",
+            "Цей Bluetooth-модуль має окремі характеристики для запису й сповіщень; на macOS їх \
+             ще не підтримано. На Linux і Windows має працювати (на такому модулі ще не бачили).",
         ),
         false => l.t(
-            "JK Pulse cannot use this Bluetooth module: it lacks a service or characteristic \
-             JK Pulse needs (FFE0, FFE1).",
-            "JK Pulse не може користуватися цим Bluetooth-модулем: у ньому немає сервісу чи \
-             характеристики, потрібних для зв'язку (FFE0, FFE1).",
+            "JK Pulse cannot use this Bluetooth module or adapter as it is.",
+            "JK Pulse не може працювати з цим Bluetooth-модулем чи адаптером у теперішньому \
+             вигляді.",
         ),
     };
     (p.danger, format!("{head} {why}"), Some(e.reason.clone()))
@@ -533,14 +534,23 @@ mod tests {
                 assert_eq!(hover, Some(why.to_string()), "the transport's words on hover");
             }
         }
-        // The one case known by heart says what to do: another system.
+        // The one case known by heart (btleplug, macOS only now) says what to do: another
+        // system, where it should work, not yet seen on such a module.
         let (_, en, _) = said(Lang::En, SEPARATE_FFE1, true);
-        assert!(en.contains("Windows and macOS") && en.contains("Linux"), "{en}");
+        assert!(en.contains("on macOS yet") && !en.contains("Windows and macOS"), "{en}");
+        assert!(en.contains("should work on Linux and Windows (not yet seen"), "{en}");
         let (_, uk, _) = said(Lang::Uk, SEPARATE_FFE1, true);
-        assert!(uk.contains("Windows і macOS") && uk.contains("Linux"), "{uk}");
-        // Any other lasting one: the module lacks what JK Pulse talks through.
-        let (_, other, _) = said(Lang::En, "FFE1 has no notify property", true);
-        assert!(other.contains("FFE1") && !other.contains("Linux"), "{other}");
+        assert!(uk.contains("на macOS") && !uk.contains("Windows і macOS"), "{uk}");
+        assert!(uk.contains("На Linux і Windows має працювати (на такому"), "{uk}");
+        // Any other lasting one: the module or the adapter (a raw OS error can be lasting too),
+        // blaming neither and naming no characteristic; the system's words are on hover.
+        for why in ["FFE1 has no notify property", "Operation not supported"] {
+            let (_, en, _) = said(Lang::En, why, true);
+            assert!(en.contains("this Bluetooth module or adapter as it is"), "{en}");
+            assert!(!en.contains("FFE1") && !en.contains("Linux"), "{en}");
+            let (_, uk, _) = said(Lang::Uk, why, true);
+            assert!(uk.contains("модулем чи адаптером") && !uk.contains("FFE1"), "{uk}");
+        }
         assert_ne!(said(Lang::En, os, true).1, said(Lang::En, SEPARATE_FFE1, true).1);
         assert_ne!(p.danger, p.muted);
     }

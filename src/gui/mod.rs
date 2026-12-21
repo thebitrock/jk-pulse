@@ -2540,7 +2540,8 @@ mod tests {
             d.state = LinkState::Off;
             let got = said(&mut app);
             assert!(got.len() == 1 && got[0].1 == p.danger, "{lang:?}: {got:?}");
-            let sentence = lang.t("It works on Linux.", "На Linux працює.");
+            let uk = "(на такому модулі ще не бачили).";
+            let sentence = lang.t("(not yet seen on such a module).", uk);
             assert!(got[0].0.ends_with(sentence), "{}", got[0].0);
             assert!(!got[0].0.contains("btleplug") && !got[0].0.contains(separate));
             // Under the failed device's row only: the other device (Ready) has none.

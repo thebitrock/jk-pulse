@@ -90,7 +90,8 @@ pub fn dark() -> Pal {
     }
 }
 
-/// The palette of the theme shown now: the system's (`ThemePreference::System`).
+/// The palette of the theme shown now: the desktop's as `setup_style` set it (on Linux the
+/// portal's answer, else eframe's detection of the system's).
 pub fn pal(ctx: &egui::Context) -> Pal {
     match ctx.theme() {
         Theme::Dark => dark(),
@@ -198,9 +199,10 @@ fn theme_from_portal(v: Option<u32>) -> Option<Theme> {
 }
 
 /// The XDG desktop portal's `org.freedesktop.appearance` `color-scheme` over the session bus,
-/// read once at start: winit reports no system theme on GNOME / Wayland. Gives up within
-/// 500 ms in all (a missing or hung portal); `ReadOne` first, else the older `Read`, whose
-/// value is wrapped in one more variant (`as_u64` unwraps both).
+/// read once at start: winit reports no system theme on GNOME / Wayland. Its calls give up
+/// within 500 ms in all (a missing or hung portal); opening the session bus is not bounded.
+/// `ReadOne` first, else the older `Read`, whose value is wrapped in one more variant
+/// (`as_u64` unwraps both).
 #[cfg(target_os = "linux")]
 fn portal_color_scheme() -> Option<u32> {
     use dbus::arg::{RefArg, Variant};

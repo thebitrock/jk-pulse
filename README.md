@@ -24,14 +24,16 @@ JK Pulse читає й налаштовує батареї <b>JK-PB</b> (про�
 
 > [!IMPORTANT]
 > **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's
-> settings. Seven writes have been tried on a JK-PB2A16S20P with firmware 19.30; most writes and
-> every command have not been tried on a device yet (the window marks them "not verified").
-> Start by reading. No warranty (MIT licence).
+> settings. Seven writes are verified on a JK-PB2A16S20P with firmware 19.30; the other writes
+> are not, and no command is verified yet (0x6D, 0x6E, 0x6F and 0x70 answered "not supported" on
+> that firmware). The window marks them "not verified". Start by reading. No warranty (MIT
+> licence).
 >
 > **Неофіційний:** не пов'язаний з JK BMS / Jikong. **Попередня версія:** програма може змінювати
-> налаштування батареї. Сім записів випробувано на JK-PB2A16S20P з прошивкою 19.30; більшість
-> записів і всі команди ще не пробували на пристрої (вікно позначає їх «не перевірено»). Почніть
-> із читання. Без гарантій (ліцензія MIT).
+> налаштування батареї. Сім записів перевірено на JK-PB2A16S20P з прошивкою 19.30; решту
+> записів — ні, і жодної команди ще не перевірено (на 0x6D, 0x6E, 0x6F і 0x70 ця прошивка
+> відповіла «не підтримується»). Вікно позначає їх «не перевірено». Почніть із читання. Без
+> гарантій (ліцензія MIT).
 
 ---
 
@@ -92,6 +94,9 @@ source.
   `xattr -d com.apple.quarantine jkpulse`. The id `scan` shows is a CoreBluetooth UUID, not an
   address.
 - **Windows:** the binary is not signed, so SmartScreen warns.
+- **One connection:** a BMS takes one Bluetooth connection at a time. Close the JK app (or another
+  client) before you search: while it is connected the BMS does not show up. While JK Pulse is
+  connected, the app cannot connect.
 
 The Windows and macOS builds have not been run against a BMS yet.
 
@@ -249,6 +254,9 @@ x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actio
   `xattr -d com.apple.quarantine jkpulse`. Ідентифікатор, який показує `scan`, — це UUID
   CoreBluetooth, а не адреса.
 - **Windows:** програма не підписана, тож SmartScreen попереджає.
+- **Одне з'єднання:** BMS приймає лише одне з'єднання Bluetooth. Закрийте застосунок JK (чи інший
+  клієнт), перш ніж шукати: поки він під'єднаний, BMS не видно. Поки під'єднаний JK Pulse,
+  застосунок під'єднатися не може.
 
 Збірки для Windows і macOS з BMS ще не запускали.
 

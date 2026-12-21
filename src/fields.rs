@@ -1955,7 +1955,10 @@ mod tests {
         for f in FIELDS.iter().filter(|f| f.key.starts_with("wire_resistance_")) {
             assert!(f.write.as_ref().is_some_and(|w| w.verified), "{}", f.key);
         }
-        assert!(COMMANDS.iter().all(|c| !c.verified), "no command has been tried");
+        // 0x6D, 0x6E, 0x6F and 0x70 were sent (2026-12-20, -21): V19.30 answered "not
+        // supported", which exercises no encoding.
+        let none = "no command is verified yet: 0x6D, 0x6E, 0x6F and 0x70 answered not supported";
+        assert!(COMMANDS.iter().all(|c| !c.verified), "{none}");
     }
 
     /// Typos in the hand-typed table: the codes follow the docs' numbering, the encoding fits

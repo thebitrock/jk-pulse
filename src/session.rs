@@ -115,8 +115,9 @@ impl Session {
                 out.push(Action::Emit(Event::Frame(f)));
             }
             // The ack carries no code: it is taken as the request in flight's. With none in
-            // flight, or before a read's answer frame, it is a late one of an earlier request
-            // and means nothing.
+            // flight it is a late one of an earlier request (it pays one owed ack). Before a
+            // read's answer frame it is the read's own when nothing is owed (its frame lost:
+            // `acked`), else a late one of an earlier request; either way no event.
             // ponytail: a firmware that acks a read before its frame would never be Ready (a
             // reconnect, not a wrong write); a late ack between a read's frame and its own ack
             // still completes the read (the hold below then catches the read's own ack).

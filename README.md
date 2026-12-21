@@ -119,15 +119,16 @@ jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects unt
 jkpulse get NAME KEY...               the fields named, as `info` shows them
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       write one setting, then read it back
-jkpulse cmd NAME KEY [VALUE] --service NAME
+jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
                                       send a command (`clock` with no VALUE: now)
 ```
 
-The guards are the window's, with one difference: `cmd` only notes a code the BMS does not list
-(the window asks for "I understand" then). A Careful field, and any write with a warning, needs `--confirm KEY`
-(the field's key again); a Service field and every command need `--service NAME`, the device's
-advertised name. Without the flag it needs, `set` or `cmd` shows what it would do and sends
-nothing. `jkpulse --help` has the rest.
+The guards are the window's. A Careful field, any write with a warning and a command the BMS
+does not list need `--confirm KEY` (the key again); a Service field and every command need
+`--service NAME`, the device's advertised name. `emergency_on` and `emergency_off` print the time
+left first and go only while it is 0 (On) or above 0 (Off): 0x6B may toggle, so a second one
+could cancel a running start. Without the flag it needs, `set` or `cmd` shows what it would do
+and sends nothing. `jkpulse --help` has the rest.
 
 <details>
 <summary>The details</summary>
@@ -273,15 +274,17 @@ jkpulse watch NAME [--csv FILE]       рядок на кадр телеметр�
 jkpulse get NAME KEY...               названі поля
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       записати одне налаштування й перечитати його
-jkpulse cmd NAME KEY [VALUE] --service NAME
+jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
                                       надіслати команду (`clock` без VALUE: зараз)
 ```
 
-Захист той самий, що й у вікні, з однією відмінністю: `cmd` лише зазначає код, якого немає у списку
-BMS (вікно тоді питає «Я розумію»). Полю «Обережно» й будь-якому запису з попередженням потрібен
-`--confirm KEY` (ще раз ключ поля); службовому полю й кожній команді — `--service NAME`, назва,
-яку пристрій оголошує. Без потрібного прапорця `set` чи `cmd` показує, що зробив би, і нічого не
-надсилає. Решта в `jkpulse --help` (англійською).
+Захист той самий, що й у вікні. Полю «Обережно», будь-якому запису з попередженням і команді,
+якої немає у списку BMS, потрібен `--confirm KEY` (ще раз ключ); службовому полю й кожній
+команді — `--service NAME`, назва, яку пристрій оголошує. `emergency_on` і `emergency_off` спершу
+друкують залишок часу й ідуть, лише коли він 0 (увімкнення) або більший за 0 (вимкнення): 0x6B
+може перемикати, тож друга команда могла б скасувати аварійний пуск, що вже діє. Без потрібного
+прапорця `set` чи `cmd` показує, що зробив би, і нічого не надсилає. Решта в `jkpulse --help`
+(англійською).
 
 <details>
 <summary>Подробиці</summary>

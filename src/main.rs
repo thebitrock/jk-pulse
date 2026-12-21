@@ -7,9 +7,11 @@ mod gui;
 
 use jkpulse::bt::{self, Found};
 use jkpulse::csv;
-use jkpulse::fields::{self, Block, COMMANDS, FIELDS, Field, Guard, Value, command_request, field};
+use jkpulse::fields::{
+    self, Block, COMMANDS, Command, FIELDS, Field, Guard, Value, command_request, field,
+};
 use jkpulse::frame::{AckStatus, Frame, Request};
-use jkpulse::guard::{Missing, guard_ok, list, named, pick, service_ok};
+use jkpulse::guard::{Missing, Toggle, command_ok, guard_ok, list, named, pick};
 use jkpulse::help::{facts, help};
 use jkpulse::link::{DeviceEvent, drive};
 use jkpulse::session::Event;
@@ -33,14 +35,18 @@ const USAGE: &str = "usage:
   jkpulse get NAME KEY...               the fields named, as `info` shows them
   jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                         write one setting, then read it back
-  jkpulse cmd NAME KEY [VALUE] --service NAME
-                                        send a command (`clock` with no VALUE: now)
+  jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
+                                        send a command (`clock` with no VALUE: now);
+                                        emergency_on / emergency_off print the time left
+                                        first and go only while it is 0 / above 0 (0x6B may
+                                        toggle: a second one may cancel a running start)
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --csv FILE      a new file: an existing one is refused, never overwritten
---confirm KEY   needed by a Careful field and by any write with a warning
+--confirm KEY   needed by a Careful field, by any write with a warning and by a command this
+                BMS does not list
 --service NAME  the device's advertised name: needed by a Service field and by every command
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
@@ -128,8 +134,10 @@ fn main() {
         ["watch", name] => watch(name, opt("--csv")),
         ["get", name, keys @ ..] if !keys.is_empty() => get(name, keys),
         ["set", name, key, value] => set(name, key, value, opt("--confirm"), opt("--service")),
-        ["cmd", name, key] => cmd(name, key, None, opt("--service")),
-        ["cmd", name, key, value] => cmd(name, key, Some(value), opt("--service")),
+        ["cmd", name, key] => cmd(name, key, None, opt("--confirm"), opt("--service")),
+        ["cmd", name, key, value] => {
+            cmd(name, key, Some(value), opt("--confirm"), opt("--service"))
+        }
         _ => die(USAGE),
     };
     if let Err(e) = r {
@@ -360,7 +368,8 @@ impl Dev {
         };
         // An answer that may be another request's decides nothing: the read-back does.
         if answer.is_some() && !accepted && certain {
-            return Err(format!("not written: the BMS answered: {said}"));
+            let get = format!("jkpulse get NAME {}", f.key);
+            return Err(format!("not written: the BMS answered: {said} (read it back: {get})"));
         }
         // Only a frame that came after the answer counts: the session asks for one (0x96) after
         // an accepted write and after no answer.
@@ -377,7 +386,8 @@ impl Dev {
                 Some(_) => {}
             }
         };
-        let same = f.read(&back) == *v;
+        // In whole steps, as it was sent.
+        let same = f.same(&f.read(&back), v);
         let how = if same { "as written" } else { "NOT as written" };
         println!("read back: {} ({how})", worded(f, &f.read(&back), f.show(&back, false)));
         let back = "the value read back is";
@@ -412,6 +422,17 @@ fn needs(m: Missing, key: &str, name: &str) -> String {
         Missing::Name => format!("not sent: a Service action needs the name: --service {name:?}"),
         Missing::NoName => {
             "not sent: this device advertises no name to confirm a Service action".into()
+        }
+        Missing::Toggle(Toggle::Running) => {
+            let why = "a second 0x6B may cancel it (emergency_off ends it)";
+            format!("not sent: the emergency start is running: {why}")
+        }
+        Missing::Toggle(Toggle::Stopped) => {
+            let why = "0x6B may start it (emergency_on starts it)";
+            format!("not sent: the emergency start is not running: {why}")
+        }
+        Missing::Toggle(Toggle::Unknown) => {
+            "not sent: no telemetry: the emergency start's time left is unknown".into()
         }
     }
 }
@@ -501,7 +522,7 @@ fn before_set(
     let warnings = f.warnings(v, settings, info);
     let mut lines = vec![format!("{}: {was} → {}", f.key, worded(f, v, shown(f, v)))];
     if !w.verified {
-        lines.push(format!("note: write 0x{:02X} has not been tried on a device yet", w.code));
+        lines.push(format!("note: write 0x{:02X} is not verified on a device yet", w.code));
     }
     lines.extend(consequence(w.guard));
     lines.extend(warnings.iter().map(|x| format!("warning: {}", x.text(false))));
@@ -521,7 +542,13 @@ fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
-fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Result<(), String> {
+fn cmd(
+    name: &str,
+    key: &str,
+    value: Option<&str>,
+    confirm: Option<&str>,
+    service: Option<&str>,
+) -> Result<(), String> {
     let c = COMMANDS.iter().find(|c| c.key == key);
     let c = c.ok_or_else(|| format!("unknown command {key:?} (`jkpulse keys` lists them)"))?;
     let v = value.map(number).transpose()?;
@@ -531,18 +558,63 @@ fn cmd(name: &str, key: &str, value: Option<&str>, service: Option<&str>) -> Res
         _ => command_request(c, v.as_ref()),
     };
     request()?;
-    let mut d = connect_ready(name, &[Block::Info], true)?;
-    println!("{key}: {}", c.label.0);
-    if !fields::listed(d.frame(Block::Info).expect("waited for"), c.code) {
+    // 0x6B may toggle: its time left first, from this link's telemetry.
+    let need: &[Block] = match c.code {
+        0x6B => &[Block::Info, Block::Telemetry],
+        _ => &[Block::Info],
+    };
+    let mut d = connect_ready(name, need, true)?;
+    let info = *d.frame(Block::Info).expect("waited for");
+    let left = d.frame(Block::Telemetry).and_then(|t| match field("emergency_time_left")?.read(t) {
+        Value::Num(n) => Some(n),
+        Value::Text(_) => None,
+    });
+    let name = d.found.name.clone();
+    let (lines, ok) = before_cmd(c, &info, left, confirm, service, &name);
+    for l in lines {
+        println!("{l}");
+    }
+    ok?;
+    d.send(request()?, None)
+}
+
+/// What `cmd` prints before it sends `c`, judged with the info frame and, for the emergency
+/// start, its time left (`left`): the label, the time left, the warning and note; and whether
+/// it may send: the window's rules (`command_ok`), `Err` with the flag that is missing or why
+/// it cannot go.
+fn before_cmd(
+    c: &Command,
+    info: &[u8; 300],
+    left: Option<f64>,
+    confirm: Option<&str>,
+    service: Option<&str>,
+    name: &str,
+) -> (Vec<String>, Result<(), String>) {
+    let mut lines = vec![format!("{}: {}", c.key, c.label.0)];
+    if c.code == 0x6B {
+        let left = match left {
+            None => "unknown".into(),
+            Some(s) if s > 0.0 => format!("{s} s"),
+            Some(_) => "0 s (not running)".into(),
+        };
+        lines.push(format!("time left: {left}"));
+    }
+    if !fields::listed(info, c.code) {
         let code = c.code;
-        println!("note: code 0x{code:02X} is not listed by this BMS: it may answer not supported");
+        lines.push(format!(
+            "warning: code 0x{code:02X} is not listed by this BMS: it may answer not supported"
+        ));
     }
     if !c.verified {
-        println!("note: this command has not been tried on a device yet");
+        lines.push("note: this command is not verified on a device yet".into());
     }
-    let name = &d.found.name;
-    service_ok(service, name).map_err(|m| needs(m, key, name))?;
-    d.send(request()?, None)
+    let ok = command_ok(c, info, left, confirm, service, name).map_err(|m| match m {
+        Missing::Confirm { .. } => {
+            format!("not sent: a command this BMS does not list needs --confirm {}", c.key)
+        }
+        m => needs(m, c.key, name),
+    });
+    (lines, ok)
 }
 
 fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
@@ -855,6 +927,44 @@ mod tests {
         assert_eq!(ok, Err(warned.into()));
     }
 
+    /// `cmd` follows the window's rules (`guard::command_ok`): the emergency start only the way
+    /// its time left says, the time left printed first; `--confirm KEY` for a code this BMS does
+    /// not list; the name.
+    #[test]
+    fn cmd_follows_the_windows_guards() {
+        let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        let c = |k| fields::command(k).unwrap();
+        let name = Some("JK-TEST");
+        let before = |k, left, confirm| before_cmd(c(k), &info, left, confirm, name, "JK-TEST");
+        let (lines, ok) = before("emergency_on", Some(754.0), None);
+        assert_eq!(lines[1], "time left: 754 s", "{lines:?}");
+        let e = ok.unwrap_err();
+        assert!(e.starts_with("not sent: the emergency start is running"), "{e}");
+        assert!(e.contains("emergency_off"), "{e}");
+        let (lines, ok) = before("emergency_off", Some(0.0), Some("emergency_off"));
+        assert_eq!(lines[1], "time left: 0 s (not running)", "{lines:?}");
+        assert!(ok.unwrap_err().starts_with("not sent: the emergency start is not running"));
+        let (lines, ok) = before("emergency_on", None, None);
+        assert_eq!(lines[1], "time left: unknown", "{lines:?}");
+        assert!(ok.unwrap_err().contains("time left is unknown"));
+        assert_eq!(before("emergency_on", Some(0.0), None).1, Ok(()));
+        assert_eq!(before("emergency_off", Some(754.0), None).1, Ok(()));
+        // 0x66 is not listed on V19.30: a warning, then `--confirm restart`.
+        let (lines, ok) = before("restart", None, None);
+        let warned = "warning: code 0x66 is not listed by this BMS: it may answer not supported";
+        assert!(lines.iter().any(|l| l == warned), "{lines:?}");
+        assert!(lines.iter().all(|l| !l.starts_with("time left")), "{lines:?}");
+        let need = "not sent: a command this BMS does not list needs --confirm restart";
+        assert_eq!(ok, Err(need.into()));
+        assert_eq!(before("restart", None, Some("cell_ovp")).1, Err(need.into()));
+        assert_eq!(before("restart", None, Some("restart")).1, Ok(()));
+        // The name, as before.
+        let c = c("restart");
+        let ok = before_cmd(c, &info, None, Some("restart"), None, "JK-TEST").1;
+        let need = "not sent: a Service action needs the name: --service \"JK-TEST\"";
+        assert_eq!(ok, Err(need.into()));
+    }
+
     /// Settings frame with `balance_trigger_delta` (0x1014, u32 mV) = `mv`.
     fn settings(mv: u32) -> DeviceEvent {
         let mut f = *include_bytes!("../tests/vectors/v19.30-settings.bin");
@@ -886,9 +996,14 @@ mod tests {
 
     /// Writes balance_trigger_delta = 0.010 V to a device whose events are `events`.
     fn write_010(events: Vec<DeviceEvent>) -> Result<(), String> {
+        write(events, "0,010 V")
+    }
+
+    /// Writes balance_trigger_delta = `typed` to a device whose events are `events`.
+    fn write(events: Vec<DeviceEvent>, typed: &str) -> Result<(), String> {
         let (mut d, req_rx) = device(events);
         let f = field("balance_trigger_delta").unwrap();
-        let v = f.parse("0,010 V").unwrap();
+        let v = f.parse(typed).unwrap();
         let req = f.request(&v).unwrap();
         let r = d.send(req, Some((f, &v)));
         assert_eq!(req_rx.try_recv(), Ok(req), "the write was sent once");
@@ -921,6 +1036,11 @@ mod tests {
         assert!(write_010(vec![maybe_ack(0x06, ok), settings(5)]).is_err());
         let e = write_010(vec![maybe_ack(0x06, AckStatus::OutOfRange), settings(5)]).unwrap_err();
         assert!(e.starts_with("out of range, and the value read back"), "{e}");
+        // Compared in whole steps (M3): typed within float noise of 10 mV, sent as 10.
+        assert_eq!(write(vec![ack(0x06, ok), settings(10)], "0.0100000001"), Ok(()));
+        // A sure refusal reads nothing back by itself: the message says how to.
+        let e = write_010(vec![ack(0x06, AckStatus::OutOfRange)]).unwrap_err();
+        assert!(e.ends_with("(read it back: jkpulse get NAME balance_trigger_delta)"), "{e}");
     }
 
     /// `restart` sent to a device whose events are `events`.

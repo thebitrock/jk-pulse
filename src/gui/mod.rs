@@ -834,7 +834,7 @@ fn demo_cmd(key: &str, text: &str, typed: &str) -> Edit {
     let c = jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"));
     let mut e = Edit::new_command(0, c);
     (e.text, e.typed_name) = (text.into(), typed.into());
-    let shown = e.check(SETTINGS, INFO, typed).warnings;
+    let shown = e.check(SETTINGS, INFO, typed, None).warnings;
     e.understand(true, &shown);
     e
 }
@@ -998,7 +998,7 @@ fn shot_list() -> Vec<Shot> {
         v.push(settings("edit-", theme, lang, demo_edit("cell_rcv", "3.620")));
     }
     let mut ticked = demo_edit("cell_rcv", "3.620");
-    let shown = ticked.check(SETTINGS, INFO, "").warnings;
+    let shown = ticked.check(SETTINGS, INFO, "", None).warnings;
     ticked.understand(true, &shown);
     v.push(settings("ticked-", Dark, Lang::En, ticked));
     for lang in [Lang::Uk, Lang::En] {
@@ -1021,7 +1021,7 @@ fn shot_list() -> Vec<Shot> {
         }
         v.push(settings("switch-", Light, lang, demo_edit("heating", "1")));
         let mut mos = demo_edit("charge_mos_enable", "0");
-        let shown = mos.check(SETTINGS, INFO, "").warnings;
+        let shown = mos.check(SETTINGS, INFO, "", None).warnings;
         mos.understand(true, &shown);
         v.push(settings("switch-ticked-", Light, lang, mos));
         // The value chosen: another protocol, the one read (21), another source.
@@ -1571,7 +1571,8 @@ mod tests {
     }
 
     /// A command goes through the same send gate as a write: nothing without the tick (a code
-    /// this BMS does not list) or with a wrong name, then exactly its request, once; nothing
+    /// this BMS does not list) or with a wrong name, then exactly its request, once; the
+    /// emergency start only the way its fresh time left says (`guard::toggle_ok`); nothing
     /// after the link dropped while it waited (Unknown, never re-armed).
     #[test]
     fn commands_go_once_through_the_guards() {
@@ -1587,7 +1588,7 @@ mod tests {
         let mut e = Edit::new_command(0, command("restart")); // 0x66, not listed
         e.typed_name = name.clone();
         assert_eq!(sent(&mut e, &mut hub), None, "unticked");
-        let shown = e.check(SETTINGS, INFO, &name).warnings;
+        let shown = e.check(SETTINGS, INFO, &name, None).warnings;
         e.understand(true, &shown);
         e.typed_name = "JK-TES".into();
         assert_eq!(sent(&mut e, &mut hub), None, "a wrong name");
@@ -1595,16 +1596,25 @@ mod tests {
         let restart = command_request(command("restart"), None).unwrap();
         assert_eq!(sent(&mut e, &mut hub), Some(restart));
         assert_eq!(sent(&mut e, &mut hub), None, "once");
-        // On and off: one code, two requests, each its own.
-        let mut go = |key| sent(&mut demo_cmd(key, "", &name), &mut hub);
-        let (on, off) = (go("emergency_on").unwrap(), go("emergency_off").unwrap());
+        // On and off: one code, two requests, each its own, each only the way the time left
+        // says (the vector's: 0 s, not running), and not by telemetry older than 5 s.
+        let go = |key, hub: &mut Hub| sent(&mut demo_cmd(key, "", &name), hub);
+        assert_eq!(go("emergency_off", &mut hub), None, "not running: Off may start it");
+        let on = go("emergency_on", &mut hub).unwrap();
+        let mut running = *TELEMETRY;
+        poke(&mut running, "emergency_time_left", &754u16.to_le_bytes());
+        hub.devices[0].telemetry = Some(running.into());
+        assert_eq!(go("emergency_on", &mut hub), None, "running: On may cancel it");
+        let off = go("emergency_off", &mut hub).unwrap();
+        hub.devices[0].telemetry_at = Instant::now().checked_sub(Duration::from_secs(6));
+        assert_eq!(go("emergency_off", &mut hub), None, "stale telemetry");
         assert_eq!((on.code(), off.code()), (0x6B, 0x6B));
         assert_eq!(Some(on), command_request(command("emergency_on"), None).ok());
         assert_eq!(Some(off), command_request(command("emergency_off"), None).ok());
         assert_ne!(on, off);
         // Lost while waiting: Unknown, and Run does nothing more.
         let mut app = App::with(Lang::En, Page::Service, demo_hub(), Some(0));
-        let mut e = demo_cmd("emergency_off", "", &name);
+        let mut e = demo_cmd("emergency_on", "", &name);
         settings::write(&mut app.hub, &mut e);
         app.edit = Some(e);
         let d = &mut app.hub.devices[0];
@@ -1866,6 +1876,32 @@ mod tests {
         }
     }
 
+    /// M4: after a sure refusal nothing is read back by itself, not even a frame that comes
+    /// anyway (the page's own re-read); the user's Read back sends one 0x96 and the frame after
+    /// it is the read-back.
+    #[test]
+    fn read_back_after_a_sure_refusal_only_when_pressed() {
+        use jkpulse::frame::AckStatus::OutOfRange;
+        use jkpulse::hub::WriteState::Answered;
+        let refused = Answered { code: 0x06, status: OutOfRange, certain: true };
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        app.edit = Some(written(Some(refused), None));
+        let d = &mut app.hub.devices[0];
+        (d.write, d.answer_no, d.frame_no[0]) = (Some(refused), 7, 7);
+        app.feed();
+        app.hub.devices[0].frame_no[0] = 8; // a settings frame after the answer
+        app.feed();
+        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Refused(OutOfRange));
+        settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::ReadBack));
+        let sent = app.hub.devices[0].last_sent.take();
+        assert_eq!(sent, Some(jkpulse::frame::read_settings()), "one 0x96");
+        app.hub.devices[0].frame_no[0] = 9;
+        app.feed();
+        let back = jkpulse::fields::Value::Num(0.010);
+        let done = Stage::Done { read_back: back, matches: false };
+        assert_eq!(app.edit.as_ref().unwrap().stage, done);
+    }
+
     /// Review Focus 1: an edit whose write was sent is never sent again, whatever its answer;
     /// a new edit is.
     #[test]
@@ -1976,7 +2012,7 @@ mod tests {
             assert_eq!(went, e.stage != before, "{}", e.key);
             went
         };
-        let warnings = |e: &Edit| e.check(SETTINGS, INFO, "JK-TEST").warnings;
+        let warnings = |e: &Edit| e.check(SETTINGS, INFO, "JK-TEST", None).warnings;
         // Careful (cell count) and a warning (RCV above OVP; a Normal field out of range):
         // nothing without the tick, one request with it.
         let guarded = [("cell_count", "17"), ("cell_rcv", "3.7"), ("balance_trigger_delta", "1.5")];

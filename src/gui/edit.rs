@@ -5,7 +5,7 @@
 
 use jkpulse::fields::{Command, Field, Value, Warning, command_request, listed};
 use jkpulse::frame::{AckStatus, Request};
-use jkpulse::guard::{Missing, guard_ok, service_ok};
+use jkpulse::guard::{Missing, command_ok, guard_ok};
 use jkpulse::hub::WriteState;
 use std::fmt;
 
@@ -26,7 +26,8 @@ pub enum Stage {
     /// The value read back after the answer; `matches`: it is the value written. Final: a
     /// later frame (a change made elsewhere) does not change what this write read back.
     Done { read_back: Value, matches: bool },
-    /// The BMS refused, and the answer is surely this write's: nothing is read back.
+    /// The BMS refused, and the answer is surely this write's: nothing is read back unless the
+    /// user asks (`Edit::ask_read_back`).
     Refused(AckStatus),
     /// No answer in 3 s: the session reads the value back.
     NoAnswer,
@@ -60,6 +61,8 @@ pub struct Edit {
     t: Target,
     /// The warnings shown when the tick was given.
     ticked: Vec<Warning>,
+    /// The user pressed Read back: a sure refusal takes a frame after it too.
+    asked: bool,
 }
 
 /// A value in a `Debug`: a number as it is, a text masked (it may be a passcode).
@@ -155,7 +158,8 @@ impl Edit {
 
     fn of(device: usize, key: &'static str, text: String, t: Target) -> Edit {
         let (understood, typed_name, stage) = (false, String::new(), Stage::Editing);
-        Edit { device, key, text, understood, typed_name, stage, answer: None, t, ticked: vec![] }
+        let (answer, ticked, asked) = (None, vec![], false);
+        Edit { device, key, text, understood, typed_name, stage, answer, t, ticked, asked }
     }
 
     /// The field edited; `None` for a command.
@@ -187,13 +191,21 @@ impl Edit {
         }
     }
 
-    /// The typed value judged against the frames last read and the device's advertised name.
-    /// The needs are the library's guard rules (`guard_ok`), asked once with the name given
-    /// (does it want the tick?) and once with the tick given (does it want the name?).
-    pub fn check(&self, settings: &[u8; 300], info: &[u8; 300], device_name: &str) -> Check {
+    /// The typed value judged against the frames last read, the device's advertised name and
+    /// the emergency start's time left from fresh telemetry (`left`; `None`: none fresh; only
+    /// the 0x6B commands read it). The needs are the library's guard rules (`guard_ok`), asked
+    /// once with the name given (does it want the tick?) and once with the tick given (does it
+    /// want the name?); a command's are `command_ok`.
+    pub fn check(
+        &self,
+        settings: &[u8; 300],
+        info: &[u8; 300],
+        device_name: &str,
+        left: Option<f64>,
+    ) -> Check {
         let f = match self.t {
             Target::Field(f) => f,
-            Target::Command(c) => return self.check_command(c, info, device_name),
+            Target::Command(c) => return self.check_command(c, info, device_name, left),
         };
         // A value the request cannot carry is no value: never rounded, never cut to fit.
         let value = f.parse(&self.text).and_then(|v| f.request(&v).map(|_| v));
@@ -212,9 +224,16 @@ impl Edit {
         Check { value, warnings, need_understood, understood, need_name, can_write, missing }
     }
 
-    /// A command: Service level (the name typed), and the tick when this BMS does not list its
-    /// code (a warning, not a refusal: the map is what the app shows).
-    fn check_command(&self, c: &Command, info: &[u8; 300], device_name: &str) -> Check {
+    /// A command (`command_ok`, the CLI's rule): the emergency start's direction by `left`, the
+    /// tick when this BMS does not list its code (a warning, not a refusal: the map is what the
+    /// app shows), Service level (the name typed).
+    fn check_command(
+        &self,
+        c: &'static Command,
+        info: &[u8; 300],
+        device_name: &str,
+        left: Option<f64>,
+    ) -> Check {
         let typed = self.text.trim();
         let value = match c.enc {
             None => Ok(None),
@@ -227,10 +246,8 @@ impl Edit {
             if listed(info, c.code) { vec![] } else { vec![Warning::NotListed { code: c.code }] };
         let need_understood = !warnings.is_empty();
         let understood = self.understood && self.ticked == warnings;
-        let missing = match need_understood && !understood {
-            true => Some(Missing::Confirm { careful: false }),
-            false => service_ok(Some(&self.typed_name), device_name).err(),
-        };
+        let confirm = understood.then_some(c.key);
+        let missing = command_ok(c, info, left, confirm, Some(&self.typed_name), device_name).err();
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
         let need_name = true;
         Check { value, warnings, need_understood, understood, need_name, can_write, missing }
@@ -279,20 +296,28 @@ impl Edit {
         self.answer = Some(*w);
     }
 
+    /// The user pressed Read back: from now on a sure refusal takes the value read back too.
+    pub fn ask_read_back(&mut self) {
+        self.asked = true;
+    }
+
     /// A frame that came after the answer (the window's to tell): of this field's block, it
-    /// holds the value read back.
+    /// holds the value read back. After a sure refusal only once the user asked for it.
     pub fn on_frame(&mut self, frame: &[u8; 300]) {
         let Target::Field(f) = self.t else { return };
-        let waits = matches!(
-            self.stage,
-            Stage::Accepted { .. } | Stage::Unsure { .. } | Stage::NoAnswer | Stage::Unknown
-        );
+        let waits = match self.stage {
+            Stage::Accepted { .. } | Stage::Unsure { .. } => true,
+            Stage::NoAnswer | Stage::Unknown => true,
+            Stage::Refused(_) => self.asked,
+            Stage::Editing | Stage::Sent { .. } | Stage::Done { .. } => false,
+        };
         if !waits || frame[4] != f.block as u8 {
             return;
         }
         let read_back = f.read(frame);
-        // The input is locked once sent: what it holds is what was written.
-        let matches = f.parse(&self.text).is_ok_and(|v| v == read_back);
+        // The input is locked once sent: what it holds is what was written; compared in whole
+        // steps, as it was sent.
+        let matches = f.parse(&self.text).is_ok_and(|v| f.same(&v, &read_back));
         self.stage = Stage::Done { read_back, matches };
     }
 
@@ -324,8 +349,9 @@ mod tests {
         e
     }
 
+    /// Judged with the vectors and the emergency start not running (0 s left).
     fn check(e: &Edit) -> Check {
-        e.check(SETTINGS, INFO, NAME)
+        e.check(SETTINGS, INFO, NAME, Some(0.0))
     }
 
     fn can(e: &Edit) -> bool {
@@ -407,7 +433,7 @@ mod tests {
         e.typed_name = NAME.into();
         assert!(can(&e));
         // A device that advertises no name cannot confirm a Service write.
-        let c = e.check(SETTINGS, INFO, "");
+        let c = e.check(SETTINGS, INFO, "", Some(0.0));
         assert_eq!((c.can_write, c.missing), (false, Some(Missing::NoName)));
     }
 
@@ -444,10 +470,56 @@ mod tests {
         let refused = WriteState::Answered { code, status: OutOfRange, certain: true };
         e.on_write(&refused);
         assert_eq!((&e.stage, e.answer), (&Stage::Refused(OutOfRange), Some(refused)));
-        // Nothing is read back after a sure refusal.
+        // Nothing is read back after a sure refusal, unless the user asks (M4: a late ack can
+        // make a refusal look sure).
         e.on_frame(&settings_with(DELTA, 11));
         assert_eq!(e.stage, Stage::Refused(OutOfRange));
         assert!(!can(&e));
+        e.ask_read_back();
+        e.on_frame(INFO);
+        assert_eq!(e.stage, Stage::Refused(OutOfRange), "another block's frame");
+        e.on_frame(&settings_with(DELTA, 11));
+        assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
+        assert!(!can(&e) && e.result());
+    }
+
+    /// The value read back is compared in whole steps (M3): "0.0110000001" is sent as 11 mV, so
+    /// 0.011 V read back is as written.
+    #[test]
+    fn read_back_is_compared_in_whole_steps() {
+        let (mut e, code) = written("0.0110000001");
+        e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
+        e.on_frame(&settings_with(DELTA, 11));
+        assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
+    }
+
+    /// The emergency start goes only the way its fresh time left says (`guard::toggle_ok`, the
+    /// CLI's rule too): On while it does not run, Off while it does, neither without one.
+    #[test]
+    fn emergency_goes_only_the_way_the_time_left_says() {
+        use jkpulse::guard::Toggle;
+        let named = |key| {
+            let mut e = cmd(key);
+            e.typed_name = NAME.into();
+            e
+        };
+        let (on, off) = (named("emergency_on"), named("emergency_off"));
+        let go = |e: &Edit, left| e.check(SETTINGS, INFO, NAME, left);
+        assert!(go(&on, Some(0.0)).can_write && go(&off, Some(754.0)).can_write);
+        for (e, left, why) in [
+            (&on, Some(754.0), Toggle::Running),
+            (&off, Some(0.0), Toggle::Stopped),
+            (&on, None, Toggle::Unknown),
+            (&off, None, Toggle::Unknown),
+        ] {
+            let c = go(e, left);
+            assert_eq!((c.can_write, c.missing), (false, Some(Missing::Toggle(why))), "{left:?}");
+        }
+        // Any other command: the time left plays no part.
+        let mut restart = named("restart");
+        let w = go(&restart, None).warnings;
+        restart.understand(true, &w);
+        assert!(go(&restart, None).can_write);
     }
 
     /// An answer that may be an earlier request's decides nothing: the read-back does. No answer
@@ -497,10 +569,10 @@ mod tests {
         assert!(can(&e) && check(&e).understood);
         // OVP now 3.4 V: RCV < OVP is broken; the tick was not given for that.
         let lower = settings_with("cell_ovp", 3400);
-        let c = e.check(&lower, INFO, NAME);
+        let c = e.check(&lower, INFO, NAME, None);
         assert!(!c.warnings.is_empty() && !c.understood && !c.can_write);
         e.understand(true, &c.warnings);
-        assert!(e.check(&lower, INFO, NAME).can_write);
+        assert!(e.check(&lower, INFO, NAME, None).can_write);
         assert!(!can(&e), "back to the first frames: other warnings again");
         // Set straight, without its warnings, the tick counts only where there are none.
         let mut far = edit(DELTA, "1.5");
@@ -534,7 +606,7 @@ mod tests {
         }
         e.typed_name = NAME.into();
         assert!(can(&e));
-        assert_eq!(e.check(SETTINGS, INFO, "").missing, Some(Missing::NoName));
+        assert_eq!(e.check(SETTINGS, INFO, "", Some(0.0)).missing, Some(Missing::NoName));
         let mut e = cmd("restart"); // 0x66: not listed
         e.typed_name = NAME.into();
         let c = check(&e);
@@ -604,7 +676,7 @@ mod tests {
             e.on_frame(SETTINGS);
             assert_eq!(e.stage, stage, "no read-back");
         }
-        let mut e = sent("emergency_off");
+        let mut e = sent("emergency_on");
         e.on_write(&WriteState::Lost { code: 0x6B });
         assert_eq!(e.stage, Stage::Unknown);
         e.sent(0x6B, None);

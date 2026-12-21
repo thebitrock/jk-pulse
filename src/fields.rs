@@ -392,6 +392,17 @@ impl Field {
         Ok(())
     }
 
+    /// Whether `a` and `b` are one value of this field: numbers in whole steps (what a write
+    /// sends, `encode`), texts exactly. The read-back's "as written".
+    pub fn same(&self, a: &Value, b: &Value) -> bool {
+        match (a, b) {
+            (&Value::Num(x), &Value::Num(y)) => {
+                to_raw(x, self.scale).round() == to_raw(y, self.scale).round()
+            }
+            _ => a == b,
+        }
+    }
+
     /// The write request for `v` (in shown units). Never clamps: a value outside the range is
     /// sent as typed (see `warnings`); a value no step or switch can hold is refused.
     pub fn request(&self, v: &Value) -> Result<Request, String> {
@@ -1708,6 +1719,20 @@ mod tests {
         for s in ["", "3.6 A", "nan", "inf", "3.6.1"] {
             assert!(f.parse(s).is_err(), "{s}");
         }
+    }
+
+    /// A value read back is compared with the one typed in whole steps: "3.4500000001" is sent
+    /// as 3450 mV (`parse` takes it, within float noise of a step), so 3.450 V read back is it.
+    #[test]
+    fn same_is_in_whole_steps() {
+        let f = field("cell_rcv").unwrap();
+        let typed = f.parse("3.4500000001").unwrap();
+        assert!(f.same(&typed, &Value::Num(3.45)), "{typed:?}");
+        assert!(!f.same(&typed, &Value::Num(3.451)));
+        let t = |s: &str| Value::Text(s.into());
+        let name = field("device_name").unwrap();
+        assert!(name.same(&t("pack 1"), &t("pack 1")) && !name.same(&t("pack 1"), &t("pack 2")));
+        assert!(!name.same(&t("1"), &Value::Num(1.0)));
     }
 
     #[test]

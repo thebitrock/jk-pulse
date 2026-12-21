@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// Settings younger than this are not read again when the page opens.
 const FRESH: Duration = Duration::from_secs(10);
+/// Telemetry older than this is not fresh: the emergency start's commands do not go by it.
+const FRESH_TELEMETRY: Duration = Duration::from_secs(5);
 
 /// Whether opening the page reads the settings again (spec 4: once when the user opens it):
 /// the device Ready, no request of the window waiting for its answer, its last settings
@@ -91,7 +93,10 @@ pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Optio
         }
         Some(Act::ReadBack) => {
             // A read, not a write: the frames it brings come after the answer, so the edit
-            // takes them as its read-back.
+            // takes them as its read-back (after a sure refusal too, now that it was asked).
+            if let Some(e) = edit {
+                e.ask_read_back();
+            }
             let _ = hub.send(i, read_settings());
         }
         Some(Act::Start(_)) | None => {}
@@ -106,6 +111,19 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
         }
         (LinkState::Ready, _) => None,
         _ => Some(l.t("The device is not connected", "Пристрій не підключено")),
+    }
+}
+
+/// The emergency start's time left from `d`'s telemetry while it is fresh (the link up, the
+/// frame younger than 5 s); `None` otherwise: 0x6B's direction then cannot be told
+/// (`guard::toggle_ok`).
+pub(super) fn time_left(d: &Device) -> Option<f64> {
+    let fresh = d.state == LinkState::Ready
+        && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH_TELEMETRY);
+    let t = d.telemetry.as_deref().filter(|_| fresh)?;
+    match field("emergency_time_left")?.read(t) {
+        Value::Num(n) => Some(n),
+        Value::Text(_) => None,
     }
 }
 
@@ -166,7 +184,7 @@ fn listed(f: &Field, settings: &[u8; 300]) -> bool {
 pub fn write(hub: &mut Hub, e: &mut Edit) {
     let Some(d) = hub.devices.get(e.device) else { return };
     let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else { return };
-    let c = e.check(s, info, &d.found.name);
+    let c = e.check(s, info, &d.found.name, time_left(d));
     let (true, Ok(v)) = (c.can_write, &c.value) else { return };
     let Ok(req) = e.request(v.as_ref()) else { return };
     let before = e.field().map(|f| f.read(frame_of(f, s, info)));
@@ -285,7 +303,8 @@ pub(super) fn editing(
     act: &mut Option<Act>,
 ) {
     let Some(f) = e.field() else { return };
-    let c = e.check(s, info, name);
+    // A field's check reads no time left.
+    let c = e.check(s, info, name, None);
     let was = f.read(frame_of(f, s, info));
     // A switch or a list is chosen, never typed. The value chosen stays in the list when a
     // newer info frame no longer offers it (its warning says so), so it is never unselected.
@@ -614,9 +633,11 @@ fn outcome(
             if e.result() && button(ui, p, l.t("Close", "Закрити")) {
                 *act = Some(Act::Close);
             }
-            // Also after an answer: the session's own read may go unanswered.
+            // Also after an answer: the session's own read may go unanswered; and after a sure
+            // refusal, which a late ack may have made look sure (the user's press only).
             let unread = |s: &Stage| matches!(s, Stage::Accepted { .. } | Stage::Unsure { .. });
-            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) || unread(&e.stage) {
+            let refused = matches!(e.stage, Stage::Refused(_));
+            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) || unread(&e.stage) || refused {
                 let t = RichText::new(l.t("Read back", "Прочитати")).size(14.5).color(p.text);
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
@@ -646,21 +667,22 @@ mod tests {
         pick(&mut e, f, 0);
         let mut typed = Edit::new(0, f, &f.read(SETTINGS));
         typed.text = "0".into();
-        let (c, t) = (e.check(SETTINGS, INFO, "JK-TEST"), typed.check(SETTINGS, INFO, "JK-TEST"));
+        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
+        let t = typed.check(SETTINGS, INFO, "JK-TEST", None);
         assert_eq!((&c.value, &c.warnings), (&t.value, &t.warnings));
         assert_eq!(c.value, Ok(Some(Value::Num(0.0))));
         assert!(c.need_understood && !c.can_write, "Careful: the tick first");
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, INFO, "JK-TEST").can_write);
+        assert!(e.check(SETTINGS, INFO, "JK-TEST", None).can_write);
         pick(&mut e, f, 1);
-        let c = e.check(SETTINGS, INFO, "JK-TEST");
+        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
         assert!(!c.understood && !c.can_write, "another value: the tick again");
         // A protocol from its list: the request is the typed one's.
         let f = field("uart1_protocol").unwrap();
         let mut e = Edit::new(0, f, &f.read(INFO));
         pick(&mut e, f, 4);
         assert_eq!(e.text, "4");
-        let v = e.check(SETTINGS, INFO, "JK-TEST").value.unwrap().unwrap();
+        let v = e.check(SETTINGS, INFO, "JK-TEST", None).value.unwrap().unwrap();
         assert_eq!(f.request(&v), f.request(&f.parse("4").unwrap()));
     }
 
@@ -671,18 +693,18 @@ mod tests {
         let f = field("uart1_protocol").unwrap();
         let mut e = Edit::new(0, f, &f.read(INFO));
         pick(&mut e, f, 4);
-        let c = e.check(SETTINGS, INFO, "JK-TEST");
+        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, INFO, "JK-TEST").can_write);
+        assert!(e.check(SETTINGS, INFO, "JK-TEST", None).can_write);
         let mut newer = *INFO;
         let b = jkpulse::fields::byte(Block::Info, 0x14B4);
         newer[b..b + 4].copy_from_slice(&0b11u32.to_le_bytes()); // 0 and 1 only
-        let c = e.check(SETTINGS, &newer, "JK-TEST");
+        let c = e.check(SETTINGS, &newer, "JK-TEST", None);
         assert!(c.warnings.contains(&jkpulse::fields::Warning::NotOffered { value: 4 }));
         assert!(!c.understood && !c.can_write, "{:?}", c.warnings);
         // Ticked again for what is shown now: it may go.
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, &newer, "JK-TEST").can_write);
+        assert!(e.check(SETTINGS, &newer, "JK-TEST", None).can_write);
     }
 
     /// The bitmaps are read for the protocol lists, never rows of the Data group.

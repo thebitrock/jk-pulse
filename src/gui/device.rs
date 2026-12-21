@@ -305,7 +305,8 @@ fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
     let sync = command("clock").expect("in the table");
     match cx.edit.as_mut().filter(|e| e.key == sync.key && e.device == i) {
         Some(e) => {
-            let frames = (cx.s, cx.info, cx.name);
+            // The clock reads no time left.
+            let frames = (cx.s, cx.info, cx.name, None);
             service::command(ui, p, l, e, frames, cx.busy, service::Input::Now, &mut cx.act)
         }
         None => {

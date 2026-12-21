@@ -13,13 +13,12 @@ use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
-use jkpulse::hub::{Hub, LinkState};
+use jkpulse::guard::{Toggle, toggle_ok};
+use jkpulse::hub::Hub;
 use std::time::Duration;
 
 /// The emergency start's two commands, side by side.
 const EMERGENCY: [&str; 2] = ["emergency_on", "emergency_off"];
-/// Telemetry older than this is not fresh: the emergency buttons do not go by it.
-const FRESH: Duration = Duration::from_secs(5);
 
 fn command_of(key: &str) -> &'static Command {
     jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"))
@@ -33,29 +32,25 @@ pub(super) enum Input {
     Now,
 }
 
-/// Why the emergency command `key` cannot be started now; `None`: it can (and for any other
-/// command). 0x6B may toggle (a second command cancels it), so On only while the time left
-/// (`left`, from fresh telemetry) is 0, Off only while it is above 0, neither while unknown.
-fn emergency_off(l: Lang, key: &str, left: Option<f64>) -> Option<&'static str> {
-    let running = match (EMERGENCY.contains(&key), left) {
-        (false, _) => return None,
-        (true, None) => {
-            let en = "No fresh readings: the time left is unknown";
-            return Some(l.t(en, "Немає свіжих даних: залишок невідомий"));
-        }
-        (true, Some(s)) => s > 0.0,
-    };
-    match (key == EMERGENCY[0], running) {
-        (true, true) => Some(l.t(
+/// Why the emergency command `key` cannot go now, in words; `None`: it can (and for any other
+/// command). The rule is the library's (`guard::toggle_ok`, the CLI's too): 0x6B may toggle,
+/// so On only while the time left (`left`, from fresh telemetry) is 0, Off only while it is
+/// above 0, neither while unknown.
+fn toggle_why(l: Lang, key: &str, left: Option<f64>) -> Option<&'static str> {
+    Some(match toggle_ok(key, left).err()? {
+        Toggle::Unknown => l.t(
+            "No fresh readings: the time left is unknown",
+            "Немає свіжих даних: залишок невідомий",
+        ),
+        Toggle::Running => l.t(
             "It is running already: a second 0x6B may cancel it",
             "Аварійний пуск уже діє: друга команда 0x6B може його скасувати",
-        )),
-        (false, false) => Some(l.t(
+        ),
+        Toggle::Stopped => l.t(
             "It is not running: 0x6B may start it",
             "Аварійний пуск не діє: команда 0x6B може його увімкнути",
-        )),
-        _ => None,
-    }
+        ),
+    })
 }
 
 /// The present reading a calibration replaces, in the unit its value is typed in ("—" with no
@@ -86,13 +81,13 @@ pub fn show(
     let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
         return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
     };
-    let frames = (s, info, d.found.name.as_str());
+    let fresh = settings::time_left(d);
+    let frames = (s, info, d.found.name.as_str(), fresh);
     let busy = busy(l, d);
     let t = d.telemetry.as_deref();
     let left = t.and_then(|t| num("emergency_time_left", t));
-    let fresh = d.state == LinkState::Ready && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH);
     // Why each emergency button cannot go now (0x6B may toggle).
-    let gate = |key| emergency_off(l, key, left.filter(|_| fresh));
+    let gate = |key| toggle_why(l, key, fresh);
     let lock = locked(edit, i).map(|e| lock_text(l, e));
     let mut act = None;
     card(ui, p, |ui| {
@@ -240,14 +235,15 @@ fn hint(l: Lang, c: &Command) -> &'static str {
 
 /// The row of a command being confirmed (here and the Device page's Sync), in the page's
 /// background colour: its value (`input`), marks, the warning, the name to type, Cancel / Run;
-/// after Run, the BMS's answer in words.
+/// after Run, the BMS's answer in words. The frames come with the device's name and its
+/// emergency time left (`settings::time_left`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn command(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
     e: &mut Edit,
-    (s, info, name): (&[u8; 300], &[u8; 300], &str),
+    (s, info, name, left): (&[u8; 300], &[u8; 300], &str, Option<f64>),
     busy: Option<&str>,
     input: Input,
     act: &mut Option<Act>,
@@ -262,7 +258,7 @@ pub(super) fn command(
         }
         Input::Now => None,
     };
-    let c = e.check(s, info, name);
+    let c = e.check(s, info, name, left);
     let clock = cmd.key == "clock";
     let panel = Frame::new().fill(p.bg).corner_radius(theme::R_BUTTON);
     panel.inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -397,19 +393,19 @@ mod tests {
     use super::*;
 
     /// 0x6B may toggle (a second command cancels): Off only while it runs, On only while it
-    /// does not, neither without fresh readings.
+    /// does not, neither without fresh readings; each reason in words.
     #[test]
     fn emergency_buttons_follow_the_time_left() {
         let (on, off) = ("emergency_on", "emergency_off");
         for l in [Lang::En, Lang::Uk] {
-            assert_eq!(emergency_off(l, on, Some(0.0)), None);
-            assert_eq!(emergency_off(l, off, Some(754.0)), None);
+            assert_eq!(toggle_why(l, on, Some(0.0)), None);
+            assert_eq!(toggle_why(l, off, Some(754.0)), None);
             for (key, left) in [(on, Some(1.0)), (off, Some(0.0)), (on, None), (off, None)] {
-                let why = emergency_off(l, key, left);
+                let why = toggle_why(l, key, left);
                 assert!(why.is_some_and(|w| !w.is_empty()), "{key} {left:?}");
             }
         }
-        assert_eq!(emergency_off(Lang::En, "restart", Some(0.0)), None, "not 0x6B");
+        assert_eq!(toggle_why(Lang::En, "restart", None), None, "not 0x6B");
     }
 
     /// The reading a calibration replaces, in the unit its value is typed in.

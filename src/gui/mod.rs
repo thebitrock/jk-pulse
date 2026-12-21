@@ -804,6 +804,8 @@ struct Shot {
     small: bool,
     /// The Settings page's edit (its group shown).
     edit: Option<Edit>,
+    /// The Settings group shown, when no edit says.
+    group: Option<&'static str>,
     /// Drawn as maximized (the restore button, no border).
     max: bool,
     /// The device chip's widest case: a 16-character dummy name at -100 dBm.
@@ -928,10 +930,12 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the
 /// Service page with the name typed wrong or right (`svc-wrong-…`, `svc-right-…`), the tick not
 /// given (`svc-unticked-…`), a value it cannot take (`svc-value-…`) and each answer of a
-/// command (`svc-<stage>-…`); the window drawn as maximized (`max-…`); the README's pictures,
-/// with the showcase telemetry (`show-…`); most pages at the minimum size (`min-…`, the
-/// Status page also at its middle and end, the top bar also dark, the Device and Service pages
-/// also with an edit).
+/// command (`svc-<stage>-…`); every Settings group (`group-…`), a switch's and lists' edits
+/// (`switch-…`, `list-…`) and the Status page's middle (`words-…`), the values in words; the
+/// window drawn as maximized (`max-…`); the README's pictures, with the showcase telemetry
+/// (`show-…`); most pages at the minimum size (`min-…`, the Status page also at its middle and
+/// end, the top bar also dark, the Device and Service pages also with an edit, the Settings
+/// page's Data group and a protocol's list).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -952,6 +956,7 @@ fn shot_list() -> Vec<Shot> {
             at,
             small,
             edit,
+            group: None,
             max,
             long_name,
             wide,
@@ -1005,6 +1010,36 @@ fn shot_list() -> Vec<Shot> {
         for (name, w, back) in stages() {
             v.push(settings(&format!("stage-{name}-"), Light, lang, written(w, back)));
         }
+    }
+    // Every Settings group, its values in words (`group-<group>-…`); a switch's edit (On / Off
+    // to choose: `switch-…`, a Careful one ticked: `switch-ticked-…`) and lists' (`list-…`: the
+    // first serial port's protocols as this BMS allows them, the second's 21 that it allows
+    // alone, the buzzer's sources).
+    for lang in [Lang::Uk, Lang::En] {
+        for g in settings::groups() {
+            let slug = format!("group-{}-", g.to_lowercase().replace(' ', "-"));
+            let s = shot(&slug, Page::Settings, Light, lang, Vector, Align::Min, false);
+            v.push(Shot { group: Some(g), ..s });
+        }
+        v.push(settings("switch-", Light, lang, demo_edit("heating", "1")));
+        let mut mos = demo_edit("charge_mos_enable", "0");
+        let shown = mos.check(SETTINGS, INFO, "").warnings;
+        mos.understand(true, &shown);
+        v.push(settings("switch-ticked-", Light, lang, mos));
+        // The value chosen: another protocol, the one read (21), another source.
+        for (key, text, at) in [
+            ("uart1_protocol", "4", Align::Max),
+            ("uart2_protocol", "21", Align::Max),
+            ("buzzer_source", "4", Align::Min),
+        ] {
+            let s = settings(&format!("list-{key}-"), Light, lang, demo_edit(key, text));
+            v.push(Shot { at, ..s });
+        }
+    }
+    v.push(settings("list-uart1_protocol-", Dark, Lang::Uk, demo_edit("uart1_protocol", "4")));
+    for lang in [Lang::Uk, Lang::En] {
+        // The Status page's middle: the alarms, the sensors present, the 0/1 flags in words.
+        v.push(shot("words-", Page::Status, Light, lang, Busy, Align::Center, false));
     }
     // The Device and Service pages: edits, the Service confirmation, the answers. Passcodes are
     // never shown (no shot presses Show): the input is a password field.
@@ -1119,12 +1154,18 @@ fn shot_list() -> Vec<Shot> {
         let lost = shot("min-lost-", Page::Devices, Light, lang, Data::Stale, Align::Min, true);
         v.push(Shot { devices: 2, scan: Scan::Found, rec: true, long_name: true, ..lost });
         v.push(shot("min-", Page::Charts, Light, lang, Vector, Align::Min, true));
+        let data = shot("min-group-data-", Page::Settings, Light, lang, Vector, Align::Max, true);
+        v.push(Shot { group: Some("Data and Communication"), ..data });
+        let e = demo_edit("uart1_protocol", "4");
+        let list = on("min-list-uart1_protocol-", Page::Settings, Light, lang, e, true);
+        v.push(Shot { at: Align::Max, ..list });
     }
     v
 }
 
 /// Debug builds only: `JKPULSE_SHOTS=<dir>` takes the shots of `shot_list` (a PPM each), then
-/// closes.
+/// closes. `JKPULSE_SHOTS_ONLY=<a>,<b>` takes only those whose names contain `a` or `b` (all of
+/// them take half an hour).
 #[cfg(debug_assertions)]
 impl App {
     fn shots(&mut self, ctx: &egui::Context) {
@@ -1139,7 +1180,9 @@ impl App {
             eprintln!("theme at start: {:?}", ctx.options(|o| o.theme_preference));
         }
         let csv = dir.join("jkpulse-demo.csv");
-        let Some(s) = shot_list().into_iter().nth(k) else {
+        let only = std::env::var("JKPULSE_SHOTS_ONLY").unwrap_or_default();
+        let wanted = |s: &Shot| only.is_empty() || only.split(',').any(|o| s.name.contains(o));
+        let Some(s) = shot_list().into_iter().filter(wanted).nth(k) else {
             let _ = self.hub.record(0, None);
             let _ = std::fs::remove_file(&csv);
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -1148,7 +1191,7 @@ impl App {
         if t == 0 {
             (self.page, self.lang, self.cur) = (s.page, s.lang, s.device.then_some(0));
             let first = settings::groups().next().unwrap_or_default();
-            self.group = s.edit.as_ref().and_then(group_of).unwrap_or(first);
+            self.group = s.group.or(s.edit.as_ref().and_then(group_of)).unwrap_or(first);
             self.edit = s.edit;
             self.scroll = Some(s.at);
             self.shot_max = s.max;

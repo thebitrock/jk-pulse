@@ -8,12 +8,14 @@
 
 use super::edit::{Check, Edit, Stage, plain};
 use super::i18n::Lang;
+use super::model::value_of;
 use super::theme::{Pal, bold, card, note, primary, row, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
 use jkpulse::guard::Missing;
 use jkpulse::hub::{Device, Hub, LinkState, WriteState};
+use jkpulse::values::Words;
 use std::time::{Duration, Instant};
 
 /// Settings younger than this are not read again when the page opens.
@@ -123,20 +125,34 @@ pub(super) fn label(l: Lang, f: &Field) -> String {
     }
 }
 
-/// `v` with the field's decimals and unit, in this language; a passcode masked.
+/// `v` with the field's decimals and unit, in this language; a code in words (`Field::text`); a
+/// passcode masked.
 pub(super) fn shown(l: Lang, f: &Field, v: &Value) -> String {
     match v {
         _ if f.secret => "••••••".into(),
         Value::Text(s) => s.clone(),
+        &Value::Num(n) if f.words().is_some() => f.text(n, l == Lang::Uk).unwrap_or_default(),
         Value::Num(_) if f.unit.is_empty() => l.shown(&plain(f, v), ""),
         Value::Num(_) => l.shown(&format!("{} {}", plain(f, v), f.unit), f.unit),
     }
 }
 
+/// A bitmap of the protocols a port allows: read for its protocol's list (`Field::choices`),
+/// no row of its own.
+fn bitmap(f: &Field) -> bool {
+    let reads = |g: &Field| match g.coded {
+        Some(Words::Names { enabled: Some(k), .. }) => k == f.key,
+        _ => false,
+    };
+    FIELDS.iter().any(reads)
+}
+
 /// Wire resistances only of the cells there are: past them a write once switched both MOS off.
+/// The protocol bitmaps not at all.
 fn listed(f: &Field, settings: &[u8; 300]) -> bool {
     let cells = field("cell_count").map(|c| c.read(settings));
     match (f.key.strip_prefix("wire_resistance_"), cells) {
+        _ if bitmap(f) => false,
         (None, _) => true,
         (Some(n), Some(Value::Num(c))) => n.parse::<f64>().is_ok_and(|n| n <= c),
         _ => false,
@@ -210,8 +226,7 @@ pub fn show(
                     if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
                         act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
-                    let v = f.show(frame_of(f, s, info), false);
-                    value(ui, p, if let Kind::Text(_) = f.kind { v } else { l.shown(&v, f.unit) });
+                    value(ui, p, value_of(l, f, frame_of(f, s, info)));
                 }),
             }
         }
@@ -261,6 +276,13 @@ pub(super) fn editing(
 ) {
     let Some(f) = e.field() else { return };
     let c = e.check(s, info, name);
+    let was = f.read(frame_of(f, s, info));
+    // A switch or a list is chosen, never typed.
+    let choices = match was {
+        Value::Num(n) => f.choices(info, n),
+        Value::Text(_) => vec![],
+    };
+    let switch = matches!(f.words(), Some(Words::Switch | Words::YesNo));
     Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -272,6 +294,13 @@ pub(super) fn editing(
                 return;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !choices.is_empty() {
+                    if switch {
+                        // Right to left: the last first, so they read Off, On.
+                        choose(ui, p, l, e, f, choices.iter().rev());
+                    }
+                    return;
+                }
                 ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
                 let mut masked = f.secret;
                 if let Some((on, off)) = reveal.filter(|_| f.secret) {
@@ -292,12 +321,53 @@ pub(super) fn editing(
             });
         });
         if e.stage == Stage::Editing {
-            let was = f.read(frame_of(f, s, info));
+            if !switch && !choices.is_empty() {
+                choose(ui, p, l, e, f, choices.iter());
+                if choices.iter().all(|c| !c.1) {
+                    let none = l.t(
+                        "This BMS allows no other value here",
+                        "Інших значень ця BMS тут не дозволяє",
+                    );
+                    note(ui, p, none, 13.5);
+                }
+                ui.add_space(4.0);
+            }
             input(ui, p, l, e, &c, &was, name, busy, act);
         } else {
             outcome(ui, p, l, e, busy, act);
         }
     });
+}
+
+/// The value `n` chosen for `e` (a switch's or a list's): its text, as if typed, and the tick
+/// taken back (it was given for another value). `Edit::check` and the send gate judge it then,
+/// as any typed value.
+pub(super) fn pick(e: &mut Edit, f: &Field, n: u32) {
+    e.text = plain(f, &Value::Num(n as f64));
+    e.understand(false, &[]);
+}
+
+/// The radio buttons of a switch or a list (`Field::choices`), in `ui`'s layout; a value read
+/// that this BMS does not offer is marked so.
+fn choose<'a>(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    e: &mut Edit,
+    f: &Field,
+    choices: impl Iterator<Item = &'a (u32, bool)>,
+) {
+    let now = f.parse(&e.text).ok();
+    for &(n, offered) in choices {
+        let mut t = f.text(n as f64, l == Lang::Uk).unwrap_or_else(|| n.to_string());
+        if !offered {
+            t += &format!(" ({})", l.t("not offered by this BMS", "ця BMS цього не пропонує"));
+        }
+        let on = now == Some(Value::Num(n as f64));
+        if ui.radio(on, RichText::new(t).size(14.0).color(p.text)).clicked() && !on {
+            pick(e, f, n);
+        }
+    }
 }
 
 /// A passcode's Show / Hide button text: Hide while `shown`.
@@ -325,7 +395,8 @@ fn input(
     if let Ok(Some(v)) = &c.value {
         line += &format!("  →  {} {}", l.t("becomes", "стане"), shown(l, f, v));
     }
-    if let Some((lo, hi)) = w.range {
+    // A switch's or a list's range is its choices.
+    if let Some((lo, hi)) = w.range.filter(|_| f.words().is_none()) {
         let range = format!("{}…{}", plain(f, &Value::Num(lo)), shown(l, f, &Value::Num(hi)));
         let firmware = l.t("firmware range", "межа прошивки");
         line += &format!("{dot}{firmware} {}", l.shown(&range, ""));
@@ -538,6 +609,50 @@ fn outcome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
+    const SETTINGS: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings.bin");
+
+    /// A choice is the typed value: the same check, every guard. A Careful switch still needs
+    /// the tick, and a new choice takes the tick back.
+    #[test]
+    fn a_choice_goes_through_the_same_check() {
+        let f = field("charge_mos_enable").unwrap();
+        let mut e = Edit::new(0, f, &f.read(SETTINGS));
+        assert_eq!(e.text, "1");
+        pick(&mut e, f, 0);
+        let mut typed = Edit::new(0, f, &f.read(SETTINGS));
+        typed.text = "0".into();
+        let (c, t) = (e.check(SETTINGS, INFO, "JK-TEST"), typed.check(SETTINGS, INFO, "JK-TEST"));
+        assert_eq!((&c.value, &c.warnings), (&t.value, &t.warnings));
+        assert_eq!(c.value, Ok(Some(Value::Num(0.0))));
+        assert!(c.need_understood && !c.can_write, "Careful: the tick first");
+        e.understand(true, &c.warnings);
+        assert!(e.check(SETTINGS, INFO, "JK-TEST").can_write);
+        pick(&mut e, f, 1);
+        let c = e.check(SETTINGS, INFO, "JK-TEST");
+        assert!(!c.understood && !c.can_write, "another value: the tick again");
+        // A protocol from its list: the request is the typed one's.
+        let f = field("uart1_protocol").unwrap();
+        let mut e = Edit::new(0, f, &f.read(INFO));
+        pick(&mut e, f, 4);
+        assert_eq!(e.text, "4");
+        let v = e.check(SETTINGS, INFO, "JK-TEST").value.unwrap().unwrap();
+        assert_eq!(f.request(&v), f.request(&f.parse("4").unwrap()));
+    }
+
+    /// The bitmaps are read for the protocol lists, never rows of the Data group.
+    #[test]
+    fn protocol_bitmaps_are_no_rows() {
+        let data: Vec<_> = FIELDS
+            .iter()
+            .filter(|f| f.group == "Data and Communication" && listed(f, SETTINGS))
+            .map(|f| f.key)
+            .collect();
+        assert!(data.contains(&"uart2_protocol"));
+        assert!(data.iter().all(|k| !k.ends_with("_protocols")), "{data:?}");
+        assert!(field("uart2_protocols").is_some());
+    }
 
     #[test]
     fn reread_on_open_only_when_ready_idle_and_old() {

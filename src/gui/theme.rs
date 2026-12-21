@@ -270,9 +270,11 @@ pub fn separator(ui: &mut egui::Ui, p: Pal) {
     ui.add_space(5.0);
 }
 
-/// A row's value: bold, the text colour.
+/// A row's value: bold, the text colour; cut to the room beside the label ("…"), the whole of
+/// it on hover (a protocol's name can be longer than the row).
 pub fn value(ui: &mut egui::Ui, p: Pal, text: impl Into<String>) -> egui::Response {
-    ui.label(RichText::new(text).size(14.5).family(bold()).color(p.text))
+    let t = RichText::new(text).size(14.5).family(bold()).color(p.text);
+    ui.add(egui::Label::new(t).truncate())
 }
 
 /// A muted line of text `size` px high (a note, an explanation).

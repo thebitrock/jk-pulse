@@ -11,6 +11,10 @@
 //! app's. A range or a rule only warns: the BMS is the judge (status 0).
 
 use crate::frame::{Request, build};
+use crate::values::{
+    ALARMS, BALANCE_STATES, CAN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL, SHARED_PORT,
+    SOURCES, USER_ALARMS_2, Words,
+};
 use Kind::*;
 
 /// A frame type and the data block it carries; the value is the frame type (byte 4).
@@ -310,7 +314,7 @@ fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> 
 /// use jkpulse::fields::{Block, Field, Kind};
 /// let _ = Field {
 ///     key: "mine", block: Block::Settings, addr: 0x1000, kind: Kind::U32, scale: 1.0, unit: "",
-///     label: ("", ""), group: "", secret: false, write: None,
+///     label: ("", ""), group: "", secret: false, write: None, coded: None,
 /// };
 /// ```
 #[derive(Debug)]
@@ -330,6 +334,8 @@ pub struct Field {
     pub secret: bool,
     /// How it is written; `None` = read only.
     pub write: Option<Write>,
+    /// How its values read in words, when the table says (`Field::words` adds the switches).
+    pub coded: Option<Words>,
 }
 
 impl Field {
@@ -647,6 +653,7 @@ const SET: Field = Field {
     group: "",
     secret: false,
     write: None,
+    coded: None,
 };
 const TEL: Field = Field { block: Block::Telemetry, addr: 0x1200, ..SET };
 const INF: Field = Field { block: Block::Info, addr: 0x1400, ..SET };
@@ -659,6 +666,17 @@ const W: Write = Write {
     chain: None,
     verified: false,
 };
+
+/// Values named by `names` (`values.rs`).
+const fn named(names: &'static [Name]) -> Option<Words> {
+    Some(Words::Names { names, enabled: None })
+}
+/// A protocol: named by `names`, offered as the bitmap field `enabled` allows.
+const fn protocol(names: &'static [Name], enabled: &'static str) -> Option<Words> {
+    Some(Words::Names { names, enabled: Some(enabled) })
+}
+const SWITCH: Option<Words> = Some(Words::Switch);
+const YES_NO: Option<Words> = Some(Words::YesNo);
 
 /// A u32 setting.
 const fn w(code: u8, lo: f64, hi: f64) -> Write {
@@ -699,16 +717,16 @@ const VOLTS: Guard = Guard::Careful { why: (
     "Поріг напруги комірки: хибне значення може зупинити заряд або розряд",
 ) };
 const CHARGE_MOS: Guard = Guard::Careful { why: (
-    "0 turns the charge MOS off at once: charging stops",
-    "0 одразу вимикає MOS заряду: заряд зупиняється",
+    "Off turns the charge MOS off at once: charging stops",
+    "«Вимкнено» одразу вимикає MOS заряду: заряд зупиняється",
 ) };
 const DISCHARGE_MOS: Guard = Guard::Careful { why: (
-    "0 turns the discharge MOS off at once: the load loses power",
-    "0 одразу вимикає MOS розряду: навантаження знеструмлюється",
+    "Off turns the discharge MOS off at once: the load loses power",
+    "«Вимкнено» одразу вимикає MOS розряду: навантаження знеструмлюється",
 ) };
 const BALANCER_OFF: Guard = Guard::Careful { why: (
-    "0 stops cell balancing",
-    "0 зупиняє балансування комірок",
+    "Off stops cell balancing",
+    "«Вимкнено» зупиняє балансування комірок",
 ) };
 const CAPACITY: Guard = Guard::Careful { why: (
     "A write resets SOC, even with the same value",
@@ -751,20 +769,21 @@ const MADE_ON: Guard = Guard::Careful { why: (
     "Записується один раз: BMS приймає дату, лише поки там 000000, тож змінити її потім не можна",
 ) };
 const TEMP_SENSORS: Guard = Guard::Careful { why: (
-    "1 turns the battery temperature protection off",
-    "1 вимикає захист за температурою батареї",
+    "Yes turns the battery temperature protection off",
+    "«Так» вимикає захист за температурою батареї",
 ) };
 const MOS_TEMP: Guard = Guard::Careful { why: (
-    "1 turns the MOS over-temperature protection off",
-    "1 вимикає захист MOS від перегріву",
+    "Yes turns the MOS over-temperature protection off",
+    "«Так» вимикає захист MOS від перегріву",
 ) };
 const GPS_CHARGE: Guard = Guard::Careful { why: (
-    "1 lets the GPS remote lock stop charging",
-    "1 дозволяє віддаленому блокуванню через GPS зупиняти заряд",
+    "On lets the GPS remote lock stop charging",
+    "«Увімкнено» дозволяє віддаленому блокуванню через GPS зупиняти заряд",
 ) };
 const GPS_DISCHARGE: Guard = Guard::Careful { why: (
-    "1 lets the GPS remote lock stop discharging: the load can lose power",
-    "1 дозволяє віддаленому блокуванню через GPS зупиняти розряд: навантаження може знеструмитися",
+    "On lets the GPS remote lock stop discharging: the load can lose power",
+    "«Увімкнено» дозволяє віддаленому блокуванню через GPS зупиняти розряд: навантаження може \
+     знеструмитися",
 ) };
 // The Service guards' consequences.
 const EMERGENCY: Guard = Guard::Service { why: (
@@ -822,7 +841,8 @@ pub static FIELDS: &[Field] = &[
     cell("cell_28", 0x1236), cell("cell_29", 0x1238), cell("cell_30", 0x123A),
     cell("cell_31", 0x123C), cell("cell_32", 0x123E),
     Field { key: "cell_mask", addr: 0x1240, kind: U32,
-        label: ("Cells present (bitmask)", "Наявні комірки (бітова маска)"), group: CELLS, ..TEL },
+        label: ("Cells present", "Наявні комірки"), group: CELLS,
+        coded: Some(Words::Indexes { from: 1 }), ..TEL },
     Field { key: "cell_average", addr: 0x1244, kind: U16, scale: 0.001, unit: "V",
         label: ("Average cell voltage", "Середня напруга комірки"), group: CELLS, ..TEL },
     Field { key: "cell_delta", addr: 0x1246, kind: U16, scale: 0.001, unit: "V",
@@ -850,11 +870,11 @@ pub static FIELDS: &[Field] = &[
     lead("lead_resistance_29", 0x1282), lead("lead_resistance_30", 0x1284),
     lead("lead_resistance_31", 0x1286), lead("lead_resistance_32", 0x1288),
     Field { key: "lead_resistance_alarms", addr: 0x128C, kind: U32,
-        label: ("Balance lead resistance alarms (bitmask)",
-            "Тривоги опору балансувальних дротів (бітова маска)"), group: CELLS, ..TEL },
+        label: ("Balance lead resistance alarms", "Тривоги опору балансувальних дротів"),
+        group: CELLS, coded: Some(Words::Indexes { from: 1 }), ..TEL },
     Field { key: "balance_state", addr: 0x12A6, kind: U8,
-        label: ("Balancing (0 off, 1 charging cells, 2 discharging cells)",
-            "Балансування (0 вимк., 1 заряд комірок, 2 розряд комірок)"), group: CELLS, ..TEL },
+        label: ("Balancing", "Балансування"), group: CELLS, coded: named(BALANCE_STATES),
+        ..TEL },
     Field { key: "balance_current", addr: 0x12A4, kind: I16, scale: 0.001, unit: "A",
         label: ("Balance current", "Струм балансування"), group: CELLS, ..TEL },
 
@@ -878,11 +898,11 @@ pub static FIELDS: &[Field] = &[
     Field { key: "soh", addr: 0x12B8, kind: U8, unit: "%",
         label: ("State of health", "Стан батареї (SOH)"), group: STATUS, ..TEL },
     Field { key: "precharge_on", addr: 0x12B9, kind: U8,
-        label: ("Pre-charge active", "Передзаряд активний"), group: STATUS, ..TEL },
+        label: ("Pre-charge", "Передзаряд"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "charge_mos_on", addr: 0x12C0, kind: U8,
-        label: ("Charge MOS on", "MOS заряду увімкнено"), group: STATUS, ..TEL },
+        label: ("Charge MOS", "MOS заряду"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "discharge_mos_on", addr: 0x12C1, kind: U8,
-        label: ("Discharge MOS on", "MOS розряду увімкнено"), group: STATUS, ..TEL },
+        label: ("Discharge MOS", "MOS розряду"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "mos_temperature", addr: 0x128A, kind: I16, scale: 0.1, unit: "°C",
         label: ("MOS temperature", "Температура MOS"), group: STATUS, ..TEL },
     Field { key: "temperature_1", addr: 0x129C, kind: I16, scale: 0.1, unit: "°C",
@@ -896,18 +916,19 @@ pub static FIELDS: &[Field] = &[
     Field { key: "temperature_5", addr: 0x12FC, kind: I16, scale: 0.1, unit: "°C",
         label: ("Battery temperature 5", "Температура батареї 5"), group: STATUS, ..TEL },
     Field { key: "temperature_sensors", addr: 0x12D0, kind: U8,
-        label: ("Temperature sensors present (bitmask)",
-            "Наявні датчики температури (бітова маска)"), group: STATUS, ..TEL },
+        label: ("Temperature sensors present", "Наявні датчики температури"), group: STATUS,
+        coded: Some(Words::Bits(SENSORS)), ..TEL },
     Field { key: "heating_on", addr: 0x12D1, kind: U8,
-        label: ("Heating on", "Підігрів увімкнено"), group: STATUS, ..TEL },
+        label: ("Heating", "Підігрів"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "heater_current", addr: 0x12E6, kind: I16, scale: 0.001, unit: "A",
         label: ("Heater current", "Струм підігріву"), group: STATUS, ..TEL },
     Field { key: "alarms", addr: 0x12A0, kind: U32,
-        label: ("Alarms (bitmask)", "Тривоги (бітова маска)"), group: STATUS, ..TEL },
+        label: ("Alarms", "Тривоги"), group: STATUS, coded: Some(Words::Bits(ALARMS)), ..TEL },
     Field { key: "user_alarms_1", addr: 0x12BA, kind: U16,
         label: ("User alarm word 1", "Слово тривог користувача 1"), group: STATUS, ..TEL },
     Field { key: "user_alarms_2", addr: 0x12C2, kind: U16,
-        label: ("User alarm word 2", "Слово тривог користувача 2"), group: STATUS, ..TEL },
+        label: ("User alarm word 2", "Слово тривог користувача 2"), group: STATUS,
+        coded: Some(Words::Bits(USER_ALARMS_2)), ..TEL },
     Field { key: "discharge_ocp_release", addr: 0x12C4, kind: U16, unit: "s",
         label: ("Discharge over-current protection ends in",
             "Захист від струму розряду знімається через"), group: STATUS, ..TEL },
@@ -929,8 +950,8 @@ pub static FIELDS: &[Field] = &[
     Field { key: "emergency_time_left", addr: 0x12D4, kind: U16, unit: "s",
         label: ("Emergency start time left", "Залишок аварійного пуску"), group: STATUS, ..TEL },
     Field { key: "charge_stage", addr: 0x1312, kind: U8,
-        label: ("Charge stage (0 bulk, 1 absorption, 2 float)",
-            "Етап заряду (0 основний, 1 насичення, 2 підтримка)"), group: STATUS, ..TEL },
+        label: ("Charge stage", "Етап заряду"), group: STATUS, coded: named(CHARGE_STAGES),
+        ..TEL },
     Field { key: "charge_stage_time", addr: 0x1310, kind: U16, unit: "s",
         label: ("Time in the charge stage", "Час на етапі заряду"), group: STATUS, ..TEL },
     Field { key: "run_time", addr: 0x12BC, kind: U32, unit: "s",
@@ -966,12 +987,12 @@ pub static FIELDS: &[Field] = &[
     Field { key: "discharge_pwm", addr: 0x12E2, kind: U16,
         label: ("Discharge PWM", "ШІМ розряду"), group: STATUS, ..TEL },
     Field { key: "relay", addr: 0x12E8, kind: U8,
-        label: ("Relay", "Реле"), group: STATUS, ..TEL },
+        label: ("Relay", "Реле"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "acc", addr: 0x12E9, kind: U8,
-        label: ("ACC", "ACC"), group: STATUS, ..TEL },
+        label: ("ACC", "ACC"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "special_charger_on", addr: 0x12EA, kind: U8,
-        label: ("Special charger detected", "Спеціальне зарядне виявлено"),
-        group: STATUS, ..TEL },
+        label: ("Special charger", "Спеціальне зарядне"), group: STATUS, coded: named(PLUGGED),
+        ..TEL },
     Field { key: "startup_flag", addr: 0x12EB, kind: U8,
         label: ("Startup flag", "Ознака запуску"), group: STATUS, ..TEL },
     Field { key: "c_minus_voltage", addr: 0x12EC, kind: I8,
@@ -979,20 +1000,23 @@ pub static FIELDS: &[Field] = &[
     Field { key: "mcu_id", addr: 0x12ED, kind: U8,
         label: ("MCU ID", "Ідентифікатор MCU"), group: STATUS, ..TEL },
     Field { key: "charger_plugged", addr: 0x12EF, kind: U8,
-        label: ("Charger plugged in", "Зарядний пристрій під'єднано"), group: STATUS, ..TEL },
+        label: ("Charger", "Зарядний пристрій"), group: STATUS, coded: named(PLUGGED), ..TEL },
     Field { key: "pvd_trigger_time", addr: 0x12F4, kind: U32, scale: 0.1, unit: "s",
         label: ("PVD trigger time", "Час спрацювання PVD"), group: STATUS, ..TEL },
     Field { key: "charge_current_correction", addr: 0x12FE, kind: U16,
         label: ("Charge current correction factor", "Коефіцієнт корекції струму заряду"),
         group: STATUS, ..TEL },
     Field { key: "current_limiter", addr: 0x130C, kind: U8,
-        label: ("Current limiter", "Обмежувач струму"), group: STATUS, ..TEL },
+        label: ("Current limiter", "Обмежувач струму"), group: STATUS, coded: SWITCH, ..TEL },
     Field { key: "lcd_alarm", addr: 0x1313, kind: Bit { bit: 0, of: 1 },
-        label: ("Display buzzer alarm on", "Тривога зумера дисплея"), group: STATUS, ..TEL },
+        label: ("Display buzzer alarm", "Тривога зумера дисплея"), group: STATUS, coded: SWITCH,
+        ..TEL },
     Field { key: "dry1_alarm", addr: 0x1313, kind: Bit { bit: 1, of: 1 },
-        label: ("Dry contact 1 alarm on", "Тривога сухого контакту 1"), group: STATUS, ..TEL },
+        label: ("Dry contact 1 alarm", "Тривога сухого контакту 1"), group: STATUS,
+        coded: SWITCH, ..TEL },
     Field { key: "dry2_alarm", addr: 0x1313, kind: Bit { bit: 2, of: 1 },
-        label: ("Dry contact 2 alarm on", "Тривога сухого контакту 2"), group: STATUS, ..TEL },
+        label: ("Dry contact 2 alarm", "Тривога сухого контакту 2"), group: STATUS,
+        coded: SWITCH, ..TEL },
     // The app shows "PACK Balance" as these two bits side by side, bit 3 first.
     Field { key: "pack_balance_bit3", addr: 0x1313, kind: Bit { bit: 3, of: 1 },
         label: ("Pack balance state, bit 3", "Стан балансування батарей, біт 3"),
@@ -1009,12 +1033,12 @@ pub static FIELDS: &[Field] = &[
         label: ("Charge MOS enable", "Дозвіл MOS заряду"), group: BASIC,
         write: Some(Write { guard: CHARGE_MOS, ..flag(0x1D) }), ..SET },
     Field { key: "discharge_mos_enable", addr: 0x1074,
-        label: ("Discharge MOS enable (0 cuts the load)",
-            "Дозвіл MOS розряду (0 вимикає навантаження)"), group: BASIC,
+        label: ("Discharge MOS enable (Off cuts the load)",
+            "Дозвіл MOS розряду («Вимкнено» знеструмлює навантаження)"), group: BASIC,
         write: Some(Write { guard: DISCHARGE_MOS, ..flag(0x1E) }), ..SET },
     Field { key: "disable_current_limiter", addr: 0x1114, kind: Bit { bit: 7, of: 2 },
         label: ("Parallel current limiter disabled", "Паралельний обмежувач струму вимкнено"),
-        group: BASIC,
+        group: BASIC, coded: YES_NO,
         write: Some(flag(0x2E)), ..SET },
     Field { key: "gps_heartbeat", addr: 0x1114, kind: Bit { bit: 2, of: 2 },
         label: ("GPS heartbeat check", "Перевірка зв'язку з GPS"), group: BASIC,
@@ -1030,8 +1054,7 @@ pub static FIELDS: &[Field] = &[
         label: ("Display always on", "Дисплей завжди увімкнений"), group: BASIC,
         write: Some(Write { verified: true, ..flag(0x2B) }), ..SET },
     Field { key: "port_switch", addr: 0x1114, kind: Bit { bit: 3, of: 2 },
-        label: ("Shared port (0 CAN, 1 RS485)", "Спільний порт (0 CAN, 1 RS485)"),
-        group: BASIC,
+        label: ("Shared port", "Спільний порт"), group: BASIC, coded: named(SHARED_PORT),
         write: Some(Write { guard: PORT, ..w8(0x2A, 0.0, 1.0) }), ..SET },
     Field { key: "cell_count", addr: 0x106C,
         label: ("Cell count", "Кількість комірок"), group: BASIC,
@@ -1123,11 +1146,11 @@ pub static FIELDS: &[Field] = &[
 
     Field { key: "disable_temp_sensors", addr: 0x1114, kind: Bit { bit: 1, of: 2 },
         label: ("Battery temperature sensors disabled", "Датчики температури батареї вимкнено"),
-        group: TEMPERATURE,
+        group: TEMPERATURE, coded: YES_NO,
         write: Some(Write { guard: TEMP_SENSORS, ..flag(0x28) }), ..SET },
     Field { key: "disable_mos_temp", addr: 0x1121, kind: Bit { bit: 3, of: 1 },
         label: ("MOS temperature disabled", "Температуру MOS вимкнено"),
-        group: TEMPERATURE,
+        group: TEMPERATURE, coded: YES_NO,
         write: Some(Write { guard: MOS_TEMP, ..flag(0x3F) }), ..SET },
     Field { key: "charge_otp", addr: 0x104C, kind: I32, scale: 0.1, unit: "°C",
         label: ("Charge over-temperature", "Перегрів під час заряду"),
@@ -1196,6 +1219,7 @@ pub static FIELDS: &[Field] = &[
         write: Some(flag(0x32)), ..SET },
     Field { key: "buzzer_source", addr: 0x14E4, kind: U8,
         label: ("Display buzzer source", "Джерело зумера дисплея"), group: ALARM,
+        coded: named(SOURCES),
         write: Some(w8(0xA9, 0.0, 14.0)), ..INF },
     Field { key: "buzzer_trigger", addr: 0x14E8, kind: I32,
         label: ("Display buzzer trigger value", "Поріг увімкнення зумера"),
@@ -1207,6 +1231,7 @@ pub static FIELDS: &[Field] = &[
         write: Some(alarm(0xAD)), ..INF },
     Field { key: "dry1_source", addr: 0x14E5, kind: U8,
         label: ("Dry contact 1 source", "Джерело сухого контакту 1"), group: ALARM,
+        coded: named(SOURCES),
         write: Some(w8(0xAA, 0.0, 14.0)), ..INF },
     Field { key: "dry1_trigger", addr: 0x14F0, kind: I32,
         label: ("Dry contact 1 trigger value", "Поріг увімкнення сухого контакту 1"),
@@ -1218,6 +1243,7 @@ pub static FIELDS: &[Field] = &[
         write: Some(alarm(0xAF)), ..INF },
     Field { key: "dry2_source", addr: 0x14E6, kind: U8,
         label: ("Dry contact 2 source", "Джерело сухого контакту 2"), group: ALARM,
+        coded: named(SOURCES),
         write: Some(w8(0xAB, 0.0, 14.0)), ..INF },
     Field { key: "dry2_trigger", addr: 0x14F8, kind: I32,
         label: ("Dry contact 2 trigger value", "Поріг увімкнення сухого контакту 2"),
@@ -1263,21 +1289,43 @@ pub static FIELDS: &[Field] = &[
         label: ("User data (user data 2)", "Дані користувача 2"), group: DATA,
         write: Some(Write { verified: true, ..string(0xA2) }), ..INF },
     Field { key: "can_protocol", addr: 0x14B3, kind: U8,
-        label: ("CAN protocol number", "Номер протоколу CAN"), group: DATA,
+        label: ("CAN protocol", "Протокол CAN"), group: DATA,
+        coded: protocol(CAN, "can_protocols"),
         write: Some(Write { guard: PROTOCOL, ..w8(0xA6, 0.0, 127.0) }), ..INF },
     Field { key: "uart1_protocol", addr: 0x14B2, kind: U8,
-        label: ("UART1 protocol number", "Номер протоколу UART1"), group: DATA,
+        label: ("UART1 protocol (first serial port)",
+            "Протокол UART1 (перший послідовний порт)"), group: DATA,
+        coded: protocol(SERIAL, "uart1_protocols"),
         write: Some(Write { guard: PROTOCOL, ..w8(0xA5, 0.0, 127.0) }), ..INF },
     Field { key: "uart2_protocol", addr: 0x14D4, kind: U8,
-        label: ("UART2 protocol number", "Номер протоколу UART2"), group: DATA,
+        label: ("UART2 protocol (second serial port)",
+            "Протокол UART2 (другий послідовний порт)"), group: DATA,
+        coded: protocol(SERIAL, "uart2_protocols"),
         write: Some(Write { code: 0xA8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
     Field { key: "uart3_protocol", addr: 0x1508, kind: U8,
-        label: ("UART3 protocol number", "Номер протоколу UART3"), group: DATA,
+        label: ("UART3 protocol (third serial port)",
+            "Протокол UART3 (третій послідовний порт)"), group: DATA,
+        coded: protocol(SERIAL, "uart3_protocols"),
         write: Some(Write { guard: PROTOCOL, ..w8(0xB6, 0.0, 31.0) }), ..INF },
     // app only: the register map calls 0x1511 part of a RAM copy of the settings.
     Field { key: "uart4_protocol", addr: 0x1511, kind: U8,
-        label: ("UART4 protocol number", "Номер протоколу UART4"), group: DATA,
+        label: ("UART4 protocol", "Протокол UART4"), group: DATA, coded: named(SERIAL),
         write: Some(Write { code: 0xB8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
+    // The protocols each port allows, bit n = protocol n (`serial-ports-and-can.md` §1): the
+    // first 4 bytes of each bitmap, protocols 0–31 (the lists end at 21). Read for the lists
+    // of the protocol fields above, not shown as rows of their own.
+    Field { key: "uart1_protocols", addr: 0x14B4, kind: U32,
+        label: ("Protocols allowed on UART1", "Протоколи, дозволені на UART1"), group: DATA,
+        coded: Some(Words::Indexes { from: 0 }), ..INF },
+    Field { key: "can_protocols", addr: 0x14C4, kind: U32,
+        label: ("Protocols allowed on CAN", "Протоколи, дозволені на CAN"), group: DATA,
+        coded: Some(Words::Indexes { from: 0 }), ..INF },
+    Field { key: "uart2_protocols", addr: 0x14D5, kind: U32,
+        label: ("Protocols allowed on UART2", "Протоколи, дозволені на UART2"), group: DATA,
+        coded: Some(Words::Indexes { from: 0 }), ..INF },
+    Field { key: "uart3_protocols", addr: 0x1509, kind: U32,
+        label: ("Protocols allowed on UART3", "Протоколи, дозволені на UART3"), group: DATA,
+        coded: Some(Words::Indexes { from: 0 }), ..INF },
 
     Field { key: "special_charger", addr: 0x1114, kind: Bit { bit: 5, of: 2 },
         label: ("Special charger detection", "Виявлення спеціального зарядного"),

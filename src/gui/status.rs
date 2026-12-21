@@ -39,11 +39,11 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
         });
     }
     ui.add_space(GAP);
-    let rows = model::status_rows(t);
+    let rows = model::status_rows(t, l);
     card(ui, p, |ui| {
         for (i, (f, v)) in rows.iter().enumerate() {
             row(ui, p, l.t(f.label.0, f.label.1), i + 1 == rows.len(), |ui| {
-                value(ui, p, l.shown(v, f.unit));
+                value(ui, p, v);
             });
         }
     });

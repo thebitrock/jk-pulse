@@ -22,10 +22,11 @@ const USAGE: &str = "usage:
   jkpulse                               the window: devices, readings, settings, charts
   jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
   jkpulse keys                          every field key and command
-  jkpulse info NAME [--show-passcodes]  device info and settings, `key = value` per line
+  jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
+                                        a code with its name: `port_switch = 0 (CAN)`
   jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
                                         Ctrl-C
-  jkpulse get NAME KEY...               the fields named
+  jkpulse get NAME KEY...               the fields named, as `info` shows them
   jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                         write one setting, then read it back
   jkpulse cmd NAME KEY [VALUE] --service NAME
@@ -362,7 +363,7 @@ impl Dev {
         };
         let same = f.read(&back) == *v;
         let how = if same { "as written" } else { "NOT as written" };
-        println!("read back: {} ({how})", f.show(&back, false));
+        println!("read back: {} ({how})", worded(f, &f.read(&back), f.show(&back, false)));
         let back = "the value read back is";
         match (accepted, same) {
             (true, true) => Ok(()),
@@ -409,10 +410,28 @@ fn shown(f: &Field, v: &Value) -> String {
     }
 }
 
+/// `shown` (`v` as shown) with `v`'s name after it when it is a code: "21 (Not in the JK
+/// app's list: …)", "1 (On)" (`Field::word`, the window's words too).
+fn worded(f: &Field, v: &Value, shown: String) -> String {
+    match v {
+        &Value::Num(n) => match f.word(n, false) {
+            Some(w) => format!("{shown} ({w})"),
+            None => shown,
+        },
+        Value::Text(_) => shown,
+    }
+}
+
+/// `info`'s and `get`'s line for `f` in its frame: `key = value`, `key = value (name)` for a
+/// code; a passcode masked unless `reveal`.
+fn line(f: &Field, frame: &[u8; 300], reveal: bool) -> String {
+    format!("{} = {}", f.key, worded(f, &f.read(frame), f.show(frame, reveal)))
+}
+
 fn info(name: &str, reveal: bool) -> Result<(), String> {
     let d = connect_ready(name, &[Block::Settings, Block::Info], false)?;
     for f in FIELDS.iter().filter(|f| f.block != Block::Telemetry) {
-        println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), reveal));
+        println!("{}", line(f, d.frame(f.block).expect("waited for"), reveal));
     }
     Ok(())
 }
@@ -422,7 +441,7 @@ fn get(name: &str, keys: &[&str]) -> Result<(), String> {
     let need: Vec<Block> = fs.iter().map(|f| f.block).collect();
     let d = connect_ready(name, &need, false)?;
     for f in fs {
-        println!("{} = {}", f.key, f.show(d.frame(f.block).expect("waited for"), false));
+        println!("{}", line(f, d.frame(f.block).expect("waited for"), false));
     }
     Ok(())
 }
@@ -441,9 +460,10 @@ fn set(
     let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block], true)?;
     let settings = *d.frame(Block::Settings).expect("waited for");
     let info = *d.frame(Block::Info).expect("waited for");
-    let was = f.show(d.frame(f.block).expect("waited for"), false);
+    let frame = d.frame(f.block).expect("waited for");
+    let was = worded(f, &f.read(frame), f.show(frame, false));
     let warnings = f.warnings(&v, &settings, &info);
-    println!("{key}: {was} → {}", shown(f, &v));
+    println!("{key}: {was} → {}", worded(f, &v, shown(f, &v)));
     if !w.verified {
         println!("note: write 0x{:02X} has not been tried on a device yet", w.code);
     }
@@ -719,6 +739,36 @@ mod tests {
         let line = watch_line(&telemetry());
         assert!(!line.contains('?'), "{line}");
         assert!(line.contains("SOC") && line.contains(" V") && line.contains(" A"), "{line}");
+    }
+
+    /// `info` and `get`: `key = value (name)` for a code, the plain line for anything else; a
+    /// passcode never named.
+    #[test]
+    fn lines_name_the_codes() {
+        let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        let settings: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-settings.bin");
+        let at = |key: &str, frame: &[u8; 300]| line(field(key).unwrap(), frame, false);
+        let host = at("uart2_protocol", &info);
+        assert!(host.starts_with("uart2_protocol = 21 (Not in the JK app's list: "), "{host}");
+        assert!(host.ends_with(" when the pack address is 0)"), "{host}");
+        assert_eq!(at("uart1_protocol", &info), "uart1_protocol = 1 (JK BMS RS485 Modbus V1.0)");
+        assert_eq!(at("buzzer_source", &info), "buzzer_source = 9 (MOSFET over-temperature)");
+        let allowed = "uart1_protocols = 59131 (0, 1, 3–7, 9, 10, 13–15)";
+        assert_eq!(at("uart1_protocols", &info), allowed);
+        assert_eq!(at("charging_float_mode", &settings), "charging_float_mode = 1 (On)");
+        assert_eq!(at("disable_temp_sensors", &settings), "disable_temp_sensors = 0 (No)");
+        assert_eq!(at("port_switch", &settings), "port_switch = 0 (CAN)");
+        assert_eq!(at("cell_count", &settings), "cell_count = 16");
+        assert_eq!(at("cell_ovp", &settings), "cell_ovp = 3.600 V");
+        assert_eq!(at("model", &info), "model = JK-PB2A16S20P");
+        assert_eq!(at("bt_passcode", &info), format!("bt_passcode = {MASK}"));
+        let t = telemetry();
+        assert_eq!(at("charge_mos_on", &t), "charge_mos_on = 1 (On)");
+        assert_eq!(at("alarms", &t), "alarms = 0 (none)");
+        // `set`'s was → becomes: the value typed named the same way.
+        let f = field("uart1_protocol").unwrap();
+        let v = f.parse("4").unwrap();
+        assert_eq!(worded(f, &v, shown(f, &v)), "4 (PACE_RS485_Modbus_V1.3)");
     }
 
     /// Settings frame with `balance_trigger_delta` (0x1014, u32 mV) = `mv`.

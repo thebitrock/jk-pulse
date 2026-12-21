@@ -7,6 +7,7 @@
 use super::Page;
 use super::edit::Edit;
 use super::i18n::Lang;
+use super::model::value_of;
 use super::service;
 use super::settings::{
     self, Act, busy, change, editing, frame_of, label, lock_text, locked, show_hide, small,
@@ -232,14 +233,14 @@ fn title(ui: &mut egui::Ui, p: Pal, text: &str) {
 }
 
 /// `f`'s value as the row shows it: a passcode masked unless `shown`, a time in days and
-/// hours, an empty text as "—".
+/// hours, an empty text as "—", a code in words (`value_of`).
 fn shown_value(l: Lang, f: &Field, frame: &[u8; 300], shown: bool) -> String {
     match f.read(frame) {
         _ if f.secret && !shown => f.show(frame, false),
         Value::Text(t) if t.is_empty() => "—".into(),
         Value::Text(t) => t,
         Value::Num(n) if f.unit == "s" => l.dur(Duration::from_secs_f64(n.max(0.0))),
-        Value::Num(_) => l.shown(&f.show(frame, false), f.unit),
+        Value::Num(_) => value_of(l, f, frame),
     }
 }
 

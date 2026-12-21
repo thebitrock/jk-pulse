@@ -1,7 +1,9 @@
 //! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
 //! egui in here: the V19.30 vectors test it.
 
+use super::i18n::Lang;
 use jkpulse::fields::{Block, FIELDS, Field, Value, field};
+use jkpulse::values::{ALARMS, CHARGE_STAGES};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,13 +186,11 @@ pub fn overview(t: &[u8; 300], s: &[u8; 300]) -> Overview {
         discharge_mos: num(t, "discharge_mos_on") != 0.0,
         balancing: balance(t) != Balance::Off,
         precharge: num(t, "precharge_on") != 0.0,
-        stage: match num(t, "charge_stage") as u32 {
-            0 => Some(("Bulk", "Основний")),
-            1 => Some(("Absorption", "Насичення")),
-            2 => Some(("Float", "Підтримка")),
-            _ => None,
-        }
-        .filter(|_| flow == Flow::Charging),
+        stage: CHARGE_STAGES
+            .iter()
+            .find(|s| s.0 as f64 == num(t, "charge_stage"))
+            .map(|s| (s.1, s.2))
+            .filter(|_| flow == Flow::Charging),
         limit_a: match flow {
             Flow::Charging => Some(num(s, "charge_ocp")),
             Flow::Discharging => Some(num(s, "discharge_ocp")),
@@ -241,43 +241,6 @@ pub fn cells(t: &[u8; 300]) -> Cells {
     }
 }
 
-/// The 0x12A0 alarm word's bits (`register-map.md` 3), English and Ukrainian, by bit number;
-/// 29 to 31 are not described, but a set one is shown all the same.
-const ALARMS: [(&str, &str); 32] = [
-    ("Balance-wire resistance abnormal", "Опір балансувального дроту поза нормою"),
-    ("MOSFET over-temperature", "Перегрів MOSFET"),
-    ("Cell count differs from the settings", "Кількість комірок не збігається з налаштуванням"),
-    ("Current sensor fault", "Несправність датчика струму"),
-    ("Fully charged", "Повністю заряджено"),
-    ("Battery over-voltage", "Перенапруга батареї"),
-    ("Charge over-current", "Перевищення струму заряду"),
-    ("Charge short circuit", "Коротке замикання під час заряду"),
-    ("Charge over-temperature", "Перегрів під час заряду"),
-    ("Charge under-temperature", "Занадто холодно для заряду"),
-    ("CPUAUX fault", "Збій CPUAUX"),
-    ("Cell under-voltage", "Низька напруга комірки"),
-    ("Battery under-voltage", "Низька напруга батареї"),
-    ("Discharge over-current", "Перевищення струму розряду"),
-    ("Discharge short circuit", "Коротке замикання під час розряду"),
-    ("Discharge over-temperature", "Перегрів під час розряду"),
-    ("Charge MOS fault", "Несправність MOS заряду"),
-    ("Discharge MOS fault", "Несправність MOS розряду"),
-    ("GPS disconnected", "GPS від'єднано"),
-    ("Setup passcode is still the factory one", "Пароль налаштувань досі заводський"),
-    ("Discharge turn-on failed", "Не вдалося увімкнути розряд"),
-    ("Battery over-temperature warning", "Попередження: перегрів батареї"),
-    ("Temperature sensor fault", "Несправність датчика температури"),
-    ("Parallel limiter module fault", "Несправність модуля паралельного обмежувача"),
-    ("Short-circuit protection failed to release", "Не вдалося зняти захист від КЗ"),
-    ("Discharge over-current, level 2", "Перевищення струму розряду, рівень 2"),
-    ("Discharge over-current, level 3", "Перевищення струму розряду, рівень 3"),
-    ("Discharge under-temperature warning", "Попередження: занадто холодно для розряду"),
-    ("GPS remote lock", "Віддалене блокування через GPS"),
-    ("Alarm bit 29 (not described)", "Біт тривоги 29 (не описаний)"),
-    ("Alarm bit 30 (not described)", "Біт тривоги 30 (не описаний)"),
-    ("Alarm bit 31 (not described)", "Біт тривоги 31 (не описаний)"),
-];
-
 /// The telemetry field that counts down to the release of an alarm's protection
 /// (the app's status tab, inventory 1.5).
 fn release_key(bit: usize) -> Option<&'static str> {
@@ -300,25 +263,37 @@ const STATES: [usize; 1] = [4];
 /// while it runs (not 0).
 pub fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
     let word = num(t, "alarms") as u32;
+    // The names are the library's (`values::ALARMS`): the CLI's words too.
     ALARMS
         .iter()
-        .enumerate()
-        .filter(|&(bit, _)| word >> bit & 1 == 1)
-        .map(|(bit, &(en, uk))| Alarm {
+        .filter(|&&(bit, ..)| word >> bit & 1 == 1)
+        .map(|&(bit, en, uk)| Alarm {
             bit: bit as u8,
             en,
             uk,
-            release_s: release_key(bit).map(|k| num(t, k) as u32).filter(|&s| s > 0),
-            fault: !STATES.contains(&bit),
+            release_s: release_key(bit as usize).map(|k| num(t, k) as u32).filter(|&s| s > 0),
+            fault: !STATES.contains(&(bit as usize)),
         })
         .collect()
 }
 
-/// The telemetry fields in table order with their shown values ("NA" for an absent sensor),
+/// The telemetry fields in table order with their values as the page shows them (`value_of`),
 /// without the `Cells` group: the Cells page shows those.
-pub fn status_rows(t: &[u8; 300]) -> Vec<(&'static Field, String)> {
+pub fn status_rows(t: &[u8; 300], l: Lang) -> Vec<(&'static Field, String)> {
     let rows = FIELDS.iter().filter(|f| f.block == Block::Telemetry && f.group != "Cells");
-    rows.map(|f| (f, f.show(t, false))).collect()
+    rows.map(|f| (f, value_of(l, f, t))).collect()
+}
+
+/// A field's value in `frame` as a page's row shows it: a code in words (`Field::text`: "On",
+/// "4 — PACE_RS485_Modbus_V1.3", the set bits), else `Field::show` with this language's unit
+/// ("NA" for an absent sensor); a text as it is, a passcode masked.
+pub fn value_of(l: Lang, f: &Field, frame: &[u8; 300]) -> String {
+    match f.read(frame) {
+        Value::Num(n) => f
+            .text(n, l == Lang::Uk)
+            .unwrap_or_else(|| l.shown(&f.show(frame, false), f.unit)),
+        Value::Text(_) => f.show(frame, false),
+    }
 }
 
 #[cfg(test)]
@@ -484,10 +459,10 @@ mod tests {
         assert_eq!(o.temps[2], None);
         assert_eq!(o.temps[3], Some(-199.9)); // one step above the absent mark is a reading
         let row = |key: &str| {
-            status_rows(&t).into_iter().find(|(f, _)| f.key == key).unwrap().1
+            status_rows(&t, Lang::En).into_iter().find(|(f, _)| f.key == key).unwrap().1
         };
         assert_eq!(row("temperature_3"), "NA");
-        assert_eq!(row("temperature_4"), "-199.9 °C");
+        assert_eq!(row("temperature_4"), "\u{2212}199.9 °C");
     }
 
     #[test]
@@ -560,7 +535,7 @@ mod tests {
 
     #[test]
     fn status_rows_are_the_telemetry_fields_in_order() {
-        let rows = status_rows(T);
+        let rows = status_rows(T, Lang::En);
         let keys: Vec<_> = rows.iter().map(|(f, _)| f.key).collect();
         let want: Vec<_> = FIELDS
             .iter()
@@ -573,11 +548,38 @@ mod tests {
         assert_eq!(soc.1, "98 %");
     }
 
+    /// The 0/1 flags read On / Off, the codes and bitmasks in words (M6 of the final review);
+    /// plain numbers keep their units.
+    #[test]
+    fn status_rows_in_words() {
+        let row = |t: &[u8; 300], l: Lang, key: &str| {
+            status_rows(t, l).into_iter().find(|(f, _)| f.key == key).unwrap().1
+        };
+        for (key, en, uk) in [
+            ("charge_mos_on", "On", "Увімкнено"),
+            ("discharge_mos_on", "On", "Увімкнено"),
+            ("precharge_on", "Off", "Вимкнено"),
+            ("heating_on", "Off", "Вимкнено"),
+            ("acc", "On", "Увімкнено"),
+            ("special_charger_on", "1 — Plugged in", "1 — Під'єднано"),
+            ("alarms", "none", "немає"),
+            ("charge_stage", "0 — Bulk", "0 — Основний"),
+        ] {
+            assert_eq!((row(T, Lang::En, key), row(T, Lang::Uk, key)), (en.into(), uk.into()));
+        }
+        assert_eq!(row(T, Lang::Uk, "pack_voltage"), "53.229 В");
+        assert_eq!(row(T, Lang::En, "startup_flag"), "1");
+        let t = with(T, "alarms", &(1u32 << 4 | 1 << 13).to_le_bytes());
+        assert_eq!(row(&t, Lang::En, "alarms"), "Fully charged, Discharge over-current");
+        let t = with(T, "charge_mos_on", &[2]);
+        assert_eq!(row(&t, Lang::Uk, "charge_mos_on"), "2 — невідомо");
+    }
+
     #[test]
     fn status_rows_skip_cells() {
-        let keys: Vec<_> = status_rows(T).iter().map(|(f, _)| f.key).collect();
+        let keys: Vec<_> = status_rows(T, Lang::En).iter().map(|(f, _)| f.key).collect();
         assert!(keys.iter().all(|k| !k.starts_with("cell_") && !k.starts_with("lead_resistance_")));
-        assert!(status_rows(T).iter().all(|(f, _)| f.group != "Cells"));
+        assert!(status_rows(T, Lang::En).iter().all(|(f, _)| f.group != "Cells"));
         // The sensors stay: the NA test reads its row here.
         assert!(keys.contains(&"temperature_3"));
     }

@@ -112,9 +112,10 @@ builds every target and publishes a pre-release only when all of them succeeded.
 jkpulse                               the window
 jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
 jkpulse keys                          every field key and command
-jkpulse info NAME [--show-passcodes]  device info and settings, `key = value` per line
+jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
+                                      a code with its name: `port_switch = 0 (CAN)`
 jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
-jkpulse get NAME KEY...               the fields named
+jkpulse get NAME KEY...               the fields named, as `info` shows them
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       write one setting, then read it back
 jkpulse cmd NAME KEY [VALUE] --service NAME

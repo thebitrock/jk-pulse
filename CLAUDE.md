@@ -50,8 +50,9 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 - Library, from the wire up: `frame.rs` (20-byte requests, 300-byte frames, acks; `Reassembler`) →
   `session.rs` (the request / answer discipline as a pure state machine: one request in flight) →
   `link.rs` (`Link` trait; `drive` runs a session on its own thread) ← the transports: `att.rs` (Linux: an
-  own ATT client over an L2CAP socket), `gatt.rs` (the FFE1 pick all of them share) and `bt.rs` (scan
-  with btleplug everywhere; open: ATT on Linux, btleplug elsewhere). On top: `fields.rs` (the field and
+  own ATT client over an L2CAP socket), `win.rs` (Windows: an own GATT link over WinRT), `gatt.rs` (the
+  FFE1 pick all of them share) and `bt.rs` (scan with btleplug everywhere; open: ATT on Linux, `win.rs`
+  on Windows, btleplug on macOS, which still cannot use a module with two FFE1). On top: `fields.rs` (the field and
   command table), `values.rs` (values in words), `help.rs` (a help text per key), `guard.rs` (what a
   write or a command must pass; shared by CLI and window), `hub.rs` (the window's devices: a thread each,
   reconnect, 2 h history, CSV), `csv.rs`.
@@ -82,7 +83,7 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 
 | Area | `.claude/rules/` | Loads with |
 |---|---|---|
-| JK02 protocol, the session, Linux ATT, scanning, radio | `protocol.md` | `frame.rs`, `session.rs`, `link.rs`, `att.rs`, `gatt.rs`, `bt.rs`, `tests/vectors/` |
+| JK02 protocol, the session, Linux ATT, Windows GATT, scanning, radio | `protocol.md` | `frame.rs`, `session.rs`, `link.rs`, `att.rs`, `win.rs`, `gatt.rs`, `bt.rs`, `tests/vectors/` |
 | The field table, values in words, guards, verified writes | `fields.md` | `fields.rs`, `values.rs`, `guard.rs` |
 | The write path: edit, lock, send gate, read-back, passcodes | `writes.md` | `gui/edit.rs`, `gui/settings.rs`, `gui/device.rs`, `gui/service.rs`, `guard.rs` |
 | The window: pages, look, language, shots, own frame | `window.md` | `src/gui/**` |

@@ -84,7 +84,13 @@ def files(p: dict) -> list:
             found.append(f)
     for pattern in EXTRA.get(p["name"], []):
         found += sorted(top.glob(pattern))
-    return [(f.relative_to(top).as_posix() if f.is_relative_to(top) else f.name, f) for f in found]
+    def name(f: Path) -> str:
+        try:
+            return f.relative_to(top).as_posix()
+        except ValueError:  # a licence file outside the package
+            return f.name
+
+    return [(name(f), f) for f in found]
 
 
 def text(f: Path) -> str:
@@ -205,7 +211,8 @@ def main() -> int:
         wrap(f"[{n}] from ", "; ".join(who), 4)
         w("-" * 78)
         w(t)
-    Path(args.out).write_text("\n".join(out) + "\n", encoding="utf-8", newline="\n")
+    with open(args.out, "w", encoding="utf-8", newline="\n") as f:
+        f.write("\n".join(out) + "\n")
     print(f"{args.out}: {len(rows)} packages, {len(texts)} texts, {len(bare)} with the "
           "standard text of their licence", file=sys.stderr)
     return 0

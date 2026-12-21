@@ -193,7 +193,7 @@ fn keys() {
         let line = format!("{:<30} {:<4} {:<24} {w}", f.key, f.unit, f.group);
         println!("{}", line.trim_end());
     }
-    println!("\ncommands (jkpulse cmd NAME KEY [VALUE] --service NAME):");
+    println!("\ncommands (jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME):");
     for c in COMMANDS {
         println!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, note(c.verified), c.label.0);
     }

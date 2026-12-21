@@ -1497,7 +1497,7 @@ mod tests {
     }
 
     /// W-6: Show (the Devices page) changes the device the pages show, except while the
-    /// window's write or command waits for its answer (Sent: 3 s at most). In every other stage
+    /// window's write or command waits for its answer (Sent: a few seconds). In every other stage
     /// the switch cancels the edit, never applying it to the other device, and masks a shown
     /// passcode.
     #[test]

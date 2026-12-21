@@ -413,7 +413,8 @@ pub fn tab_sensed(
     let pointer = r.hovered() || r.is_pointer_button_down_on();
     let fill = match (selected, pointer) {
         (true, _) => p.card,
-        (false, true) => p.card.gamma_multiply(0.55),
+        // The text colour faintly, as the own frame's buttons (10 % there).
+        (false, true) => p.text.gamma_multiply(0.06),
         (false, false) => Color32::TRANSPARENT,
     };
     let keyboard = r.focused_via().is_some_and(|d| d != egui::FocusDirection::None);

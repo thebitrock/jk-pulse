@@ -588,6 +588,19 @@ fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str, tabs: f32) {
 }
 
 impl eframe::App for App {
+    /// `JKPULSE_SHOTS` runs ignore the mouse: a pointer that happens to rest on the window would
+    /// put a tooltip or a hovered tab into a shot.
+    fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        if self.shooting() {
+            use egui::Event::{MouseMoved, MouseWheel, PointerButton, PointerMoved};
+            let mouse = |e: &egui::Event| {
+                let wheel = matches!(e, MouseWheel { .. });
+                wheel || matches!(e, PointerMoved(_) | MouseMoved(_) | PointerButton { .. })
+            };
+            input.events.retain(|e| !mouse(e));
+        }
+    }
+
     /// Before every `ui`, and alone while the window is hidden or minimized (eframe runs no
     /// `ui` then): the hub is taken in either way, so its channels do not grow and CSV rows
     /// are written as the frames come.

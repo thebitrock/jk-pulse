@@ -10,18 +10,21 @@ pub enum Lang {
 }
 
 impl Lang {
-    /// Ukrainian when the locale (LC_ALL, else LC_MESSAGES, else LANG) is Ukrainian or Russian,
-    /// otherwise English.
+    /// Ukrainian when the locale is Ukrainian or Russian, otherwise English. The locale: LC_ALL,
+    /// else LC_MESSAGES, else LANG; with none of them set (Windows, a macOS app started from
+    /// Finder), the system's own (`sys_locale`).
     pub fn from_env() -> Lang {
-        Lang::from_vars(|k| std::env::var(k).ok())
+        Lang::from_vars(|k| std::env::var(k).ok(), sys_locale::get_locale())
     }
 
-    /// `from_env` with the variables read through `get` (tests).
-    fn from_vars(get: impl Fn(&str) -> Option<String>) -> Lang {
+    /// `from_env` with the variables read through `get` and the system's locale `os` (tests).
+    fn from_vars(get: impl Fn(&str) -> Option<String>, os: Option<String>) -> Lang {
         let locale = ["LC_ALL", "LC_MESSAGES", "LANG"]
             .into_iter()
             .find_map(|k| get(k).filter(|v| !v.is_empty()))
-            .unwrap_or_default();
+            .or(os)
+            .unwrap_or_default()
+            .to_ascii_lowercase();
         if locale.starts_with("uk") || locale.starts_with("ru") { Lang::Uk } else { Lang::En }
     }
 
@@ -125,12 +128,12 @@ mod tests {
     #[test]
     fn lang_from_env() {
         let with = |lang: &'static str| {
-            Lang::from_vars(move |k| (k == "LANG").then(|| lang.to_string()))
+            Lang::from_vars(move |k| (k == "LANG").then(|| lang.to_string()), None)
         };
         assert_eq!(with("uk_UA.UTF-8"), Lang::Uk);
         assert_eq!(with("ru_RU.UTF-8"), Lang::Uk);
         assert_eq!(with("en_US.UTF-8"), Lang::En);
-        assert_eq!(Lang::from_vars(|_| None), Lang::En);
+        assert_eq!(Lang::from_vars(|_| None, None), Lang::En);
         // LC_ALL comes first; an empty one counts as unset.
         let vars = |all: &'static str| {
             move |k: &str| match k {
@@ -139,8 +142,24 @@ mod tests {
                 _ => None,
             }
         };
-        assert_eq!(Lang::from_vars(vars("en_GB.UTF-8")), Lang::En);
-        assert_eq!(Lang::from_vars(vars("")), Lang::Uk);
+        assert_eq!(Lang::from_vars(vars("en_GB.UTF-8"), None), Lang::En);
+        assert_eq!(Lang::from_vars(vars(""), None), Lang::Uk);
+    }
+
+    /// Windows and a Finder-started macOS app set none of the variables: the system's locale
+    /// (a BCP 47 tag) decides. A variable that is set still wins over it.
+    #[test]
+    fn lang_from_os_locale() {
+        let os = |tag: Option<&str>| Lang::from_vars(|_| None, tag.map(String::from));
+        assert_eq!(os(Some("uk-UA")), Lang::Uk);
+        assert_eq!(os(Some("ru-RU")), Lang::Uk);
+        assert_eq!(os(Some("en-US")), Lang::En);
+        assert_eq!(os(None), Lang::En);
+        let lang = |v: &'static str| move |k: &str| (k == "LANG").then(|| v.to_string());
+        assert_eq!(Lang::from_vars(lang("en_US.UTF-8"), Some("uk-UA".into())), Lang::En);
+        assert_eq!(Lang::from_vars(lang("uk_UA.UTF-8"), Some("en-US".into())), Lang::Uk);
+        // An empty variable counts as unset: the system's locale then.
+        assert_eq!(Lang::from_vars(lang(""), Some("uk-UA".into())), Lang::Uk);
     }
 
     #[test]

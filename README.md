@@ -191,6 +191,8 @@ and sends nothing. `jkpulse --help` has the rest.
 ### Licence
 
 MIT, see [LICENSE](LICENSE). JK Pulse is an unofficial client, not affiliated with JK BMS / Jikong.
+Each release archive also holds `THIRD-PARTY-NOTICES.txt`: the licences of the open-source
+crates, fonts and (on Linux) libdbus the program is built from, written by `tools/notices.py`.
 
 ---
 
@@ -353,3 +355,5 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 ### Ліцензія
 
 MIT, див. [LICENSE](LICENSE). JK Pulse — неофіційний клієнт, не пов'язаний з JK BMS / Jikong.
+Кожен архів випуску містить і `THIRD-PARTY-NOTICES.txt`: ліцензії відкритих крейтів, шрифтів і
+(на Linux) libdbus, з яких зібрано програму; його пише `tools/notices.py`.

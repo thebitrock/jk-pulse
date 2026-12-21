@@ -2,6 +2,8 @@
 # after all targets succeeded (needs: build), so a release never lacks a platform.
 # Linux uses glibc, not static musl; ubuntu-22.04 keeps the glibc floor at 2.35. Nothing is
 # installed from apt: libdbus is built from the vendored source (a C compiler is all it needs).
+# Each archive holds THIRD-PARTY-NOTICES.txt for its target (tools/notices.py, Python 3's
+# standard library: `python3`, on the Windows runner `python`).
 name: build
 on:
   push:
@@ -34,12 +36,14 @@ jobs:
         shell: bash
         run: |
           v=${GITHUB_REF_NAME//\//-}
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
           for tn in ${{ matrix.targets }}; do
             t=${tn%%:*}; d=jkpulse-$v-${tn##*:}
             rustup target add "$t"
             cargo build --release --locked --target "$t"
             mkdir "$d"
             cp README.md LICENSE "$d"/
+            "$py" tools/notices.py --target "$t" --out "$d/THIRD-PARTY-NOTICES.txt"
             if [ "$RUNNER_OS" = Windows ]; then
               cp "target/$t/release/jkpulse.exe" "$d"/
               7z a "$d.zip" "$d" >/dev/null

@@ -1404,6 +1404,109 @@ static TABLE: &[(&str, Help)] = &[
          signed byte in steps of 0.1 A). Its meaning is not confirmed on a device.",
         "За підписом застосунку JK — струм балансування між паралельними батареями, в А (байт зі \
          знаком, крок 0.1 А). На пристрої зміст не підтверджено.")),
+
+    // Device
+    ("model", h(V, "register-map 4 (0x1400); app inventory 1.7",
+        "The BMS's model name as the BMS reports it, for example JK-PB2A16S20P (the JK app reads \
+         15 characters of it). The Overview shows it with the hardware and firmware versions.",
+        "Назва моделі BMS, як її повідомляє BMS, наприклад JK-PB2A16S20P (застосунок JK читає 15 \
+         її символів). Сторінка «Огляд» показує її разом із версіями апаратури й прошивки.")),
+    ("max_cells", h(E, "app inventory 3; capabilities maxCells; register-map 2.4",
+        "The most cells this board can manage in series, as the BMS reports it. The cell count \
+         may not go above it (the window warns when a typed one does); the JK app sizes its cell \
+         grid by it.",
+        "Найбільша кількість послідовних комірок, яку підтримує ця плата, як її повідомляє BMS. \
+         «Кількість комірок» не може бути більшою (вікно попереджає, коли введено більше); \
+         застосунок JK будує за нею сітку комірок.")),
+    ("hardware_version", h(V, "register-map 4 (0x1410)",
+        "The board's hardware version, as the BMS reports it (19A on the test board). Read only.",
+        "Версія апаратури плати, як її повідомляє BMS (19A на тестовій платі). Лише для \
+         читання.")),
+    ("firmware_version", h(V, "register-map 4 (0x1418), 5; charging-and-soc 1.2",
+        "The firmware version (19.30 on the test board). Some facts in this help depend on it: \
+         V19.10 replaced the RFV timer with the re-bulk SOC drop, and V19.36 added SOC and SOH \
+         calibration. Read only.",
+        "Версія прошивки (19.30 на тестовій платі). Від неї залежать деякі речі в цих підказках: \
+         V19.10 замінила таймер RFV на «Падіння SOC до нового заряду», а V19.36 додала \
+         калібрування SOC і SOH. Лише для читання.")),
+    ("serial", h(V, "register-map 4 (0x1450); app inventory 1.7",
+        "The factory identifier, the JK app's serial number: the same text as the factory \
+         Bluetooth name. Read only. Keep it out of screenshots you share.",
+        "Заводський ідентифікатор, серійний номер у застосунку JK: той самий текст, що й \
+         заводська назва Bluetooth. Лише для читання. Не показуйте його на знімках екрана, якими \
+         ділитеся.")),
+    ("manufacturing_date", h(E, "register-map 4 (0x1448); app inventory 1.7, 2.2 (0x9E)",
+        "The date the BMS was first put to use, as YYMMDD (the JK app calls it \"First On \
+         Date\"). It can be written only while it reads 000000, and the JK app then writes \
+         today's date by itself, a second after connecting. Once set it cannot be changed, so \
+         check a typed date twice.",
+        "Дата першого ввімкнення BMS, у вигляді РРММДД (застосунок JK називає її «First On \
+         Date»). Записати її можна, лише поки там 000000, і тоді застосунок JK сам записує \
+         сьогоднішню дату за секунду після підключення. Після запису змінити її не можна, тож \
+         двічі перевірте введену дату.")),
+    ("total_run_time", h(V, "register-map 4 (0x1420); device-behaviour 12",
+        "How long the BMS has run in all since it was made, in seconds; a restart does not reset \
+         it (seen on a device). The window shows it in days and hours.",
+        "Скільки BMS пропрацювала загалом від виготовлення, у секундах; перезапуск його не скидає \
+         (перевірено на пристрої). Вікно показує його в днях і годинах.")),
+    ("power_on_count", h(V, "register-map 4 (0x1424), 5 (0x1616); device-behaviour 12",
+        "How many times the BMS has started; a restart adds one (seen on a device).",
+        "Скільки разів BMS запускалася; кожен перезапуск додає одиницю (перевірено на \
+         пристрої).")),
+    ("can_library_version", h(V, "register-map 4 (0x1506); serial-ports 3.1",
+        "The version of the BMS's library of CAN protocols (1 on the test device). Read only.",
+        "Версія бібліотеки протоколів CAN у BMS (1 на тестовому пристрої). Лише для читання.")),
+    ("hardware_option", h(G, "app inventory 1.7 (0x14B8)",
+        "The JK app's \"Hardware option\" from its About screen, a text of up to 12 characters. \
+         What it encodes is not confirmed.",
+        "«Hardware option» з екрана «About» застосунку JK, текст до 12 символів. Що він кодує, не \
+         підтверджено.")),
+    ("mptl_version", h(G, "app inventory 1.7 (0x14E7); capabilities uartMPTLVer, canMPTLVer",
+        "A version byte the JK app's About screen shows as an \"MPTL\" version. The vendor's \
+         model calls it \"UART MPT L Ver\", next to \"CAN MPT L Ver\", which is the CAN protocol \
+         library's version, so it is probably the serial protocol library's; that is not \
+         confirmed.",
+        "Байт версії, який екран «About» застосунку JK показує як версію «MPTL». Модель виробника \
+         називає його «UART MPT L Ver», поруч із «CAN MPT L Ver» — версією бібліотеки протоколів \
+         CAN, тож це, імовірно, версія бібліотеки протоколів послідовних портів; це не \
+         підтверджено.")),
+    ("bt_name", h(E,
+        "register-map 4 (0x1428); device-behaviour 3; serial-ports 4; bluetooth-jk02 6.5",
+        "The name the Bluetooth module advertises, with the pack address added as -NN (-00, -01, \
+         …). A write renames the module at once: the link drops, and apps that knew the old name \
+         lose the BMS until they find the new one. At most 12 characters can be written, while \
+         the factory name can be longer (15 characters on a test device), so writing the same \
+         name back would cut it.",
+        "Назва, яку оголошує модуль Bluetooth, з адресою батареї в кінці як -NN (-00, -01, …). \
+         Запис одразу перейменовує модуль: зв'язок рветься, а застосунки, що знали стару назву, \
+         втрачають BMS, доки не знайдуть нову. Записати можна щонайбільше 12 символів, а \
+         заводська назва буває довшою (15 символів на тестовому пристрої), тож запис тієї самої \
+         назви її обрізав би.")),
+    ("bt_passcode", h(E, "app inventory 2.3; register-map 4 (0x1438); design 9.4",
+        "The passcode the JK app asks for when it connects, if the BMS's device info requests the \
+         prompt. The BMS itself never checks it: the app compares it inside the phone, and any \
+         client that reads the device info, this window included, can see it. Treat it as a guard \
+         against a neighbour's accidental taps, not as security. The window shows it only after \
+         Show; at most 12 characters. Write the new one down.",
+        "Пароль, який застосунок JK питає під час підключення, якщо дані про пристрій BMS \
+         вимагають запиту. Сама BMS його не перевіряє: застосунок порівнює його в телефоні, а \
+         будь-який клієнт, що читає дані про пристрій, зокрема це вікно, може його побачити. Це \
+         запобіжник від випадкових натискань сусіда, а не захист. Вікно показує його лише після \
+         «Показати»; щонайбільше 12 символів. Запишіть новий.")),
+    ("setup_passcode", h(E,
+        "app inventory 2.3; register-map 3 (alarm bit 19), 4 (0x1470); design 9.4",
+        "The passcode the JK app asks for before it lets you change settings. As with the \
+         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone, and \
+         this window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
+         passcode is still the factory one\") stays on, and another value clears it (seen on \
+         another JK model). The window shows it only after Show; at most 12 characters. Write the \
+         new one down.",
+        "Пароль, який застосунок JK питає, перш ніж дозволити змінювати налаштування. Як і пароль \
+         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні, а це вікно \
+         записує без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі \
+         заводський») лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі \
+         JK). Вікно показує його лише після «Показати»; щонайбільше 12 символів. Запишіть \
+         новий.")),
 ];
 
 #[cfg(test)]
@@ -1419,12 +1522,9 @@ mod tests {
     /// The keys whose texts are not written yet: shrinks to nothing.
     #[rustfmt::skip]
     const MISSING: &[&str] = &[
-        "bt_name", "bt_passcode", "can_library_version", "clock", "current_calibration",
-        "cycle_capacity_calibration", "emergency_off", "emergency_on", "factory_reset",
-        "firmware_version", "hardware_option", "hardware_version", "heater_test",
-        "manufacturing_date", "max_cells", "model", "mptl_version", "power_on_count",
-        "preset_lfp", "preset_lto", "preset_ncm", "serial", "setup_passcode", "shutdown",
-        "soc_calibration", "soh_calibration", "total_run_time", "voltage_calibration",
+        "clock", "current_calibration", "cycle_capacity_calibration", "emergency_off",
+        "emergency_on", "factory_reset", "heater_test", "preset_lfp", "preset_lto", "preset_ncm",
+        "shutdown", "soc_calibration", "soh_calibration", "voltage_calibration",
     ];
 
     #[test]

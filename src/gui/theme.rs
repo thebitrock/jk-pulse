@@ -2,8 +2,8 @@
 //! platform UI font, and the widgets the pages are built of.
 
 use eframe::egui::{
-    self, Align, Color32, FontFamily, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, Theme,
-    UiBuilder, Visuals, pos2, vec2,
+    self, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
+    Stroke, StrokeKind, Theme, UiBuilder, Visuals, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -12,6 +12,13 @@ pub const SIDE: f32 = 48.0;
 pub const MAX_W: f32 = 1180.0;
 /// Between two cards, side by side or one below the other.
 pub const GAP: f32 = 14.0;
+
+/// Corner radii, nested (the user's wish, 2026-12-21: smaller than the mock-up's pills): a
+/// card 12; a tab, a button, a box or a panel inside a card 8; a pill, a small button or the
+/// small language tab 6. The own frame's window buttons stay round (`frame`).
+pub const R_CARD: u8 = 12;
+pub const R_BUTTON: u8 = 8;
+pub const R_SMALL: u8 = 6;
 
 /// The colours of one theme.
 #[derive(Clone, Copy)]
@@ -229,7 +236,7 @@ pub fn card(ui: &mut egui::Ui, p: Pal, add: impl FnOnce(&mut egui::Ui)) {
     Frame::new()
         .fill(p.card)
         .stroke(Stroke::new(1.0, p.border))
-        .corner_radius(12)
+        .corner_radius(R_CARD)
         .inner_margin(Margin::same(16))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -237,9 +244,10 @@ pub fn card(ui: &mut egui::Ui, p: Pal, add: impl FnOnce(&mut egui::Ui)) {
         });
 }
 
-/// A state as a small coloured pill (radius 11).
+/// A state as a small coloured pill (radius 6).
 pub fn pill(ui: &mut egui::Ui, text: &str, fg: Color32, bg: Color32) {
-    Frame::new().fill(bg).corner_radius(11).inner_margin(Margin::symmetric(9, 3)).show(ui, |ui| {
+    let chip = Frame::new().fill(bg).corner_radius(R_SMALL).inner_margin(Margin::symmetric(9, 3));
+    chip.show(ui, |ui| {
         ui.label(RichText::new(text).size(13.0).color(fg).family(bold()));
     });
 }
@@ -330,7 +338,8 @@ pub fn big_value(ui: &mut egui::Ui, p: Pal, label: &str, value: impl Into<String
 /// `why` on hover then; true when clicked.
 pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
     let t = RichText::new(text).size(14.5).family(bold()).color(Color32::WHITE);
-    let b = egui::Button::new(t).fill(p.accent).corner_radius(8).min_size(vec2(110.0, 32.0));
+    let b = egui::Button::new(t).fill(p.accent).corner_radius(R_BUTTON);
+    let b = b.min_size(vec2(110.0, 32.0));
     let r = ui.add_enabled(on, b);
     match why {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
@@ -338,26 +347,112 @@ pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str
     }
 }
 
-/// A tab as a pill `h` px high (34 in the top bar), filled, bordered and bold when selected;
-/// true when clicked.
+/// `text`'s width unwrapped.
+pub fn text_width(ui: &egui::Ui, text: &str, size: f32, family: FontFamily) -> f32 {
+    let font = FontId::new(size, family);
+    ui.ctx().fonts_mut(|f| f.layout_no_wrap(text.into(), font, Color32::PLACEHOLDER).size().x)
+}
+
+/// A tab's padding, each side: 7, as the unselected tabs had (the selected one had 8).
+const TAB_PAD: f32 = 7.0;
+
+/// A tab's width, selected or not: its bold text and the padding, whole points.
+pub fn tab_width(ui: &egui::Ui, text: &str, size: f32) -> f32 {
+    (text_width(ui, text, size, bold()) + 2.0 * TAB_PAD).ceil()
+}
+
+/// A tab `h` px high (34 in the top bar, 30 for the Settings groups); true when clicked.
 pub fn tab(ui: &mut egui::Ui, p: Pal, text: &str, selected: bool, size: f32, h: f32) -> bool {
-    ui.add(tab_button(p, text, selected, size, h)).clicked()
+    tab_sensed(ui, p, text, selected, size, h, Sense::click()).clicked()
 }
 
-/// `tab`'s button, for a tab that needs its own sense (the top bar's, `frame`).
-pub fn tab_button(p: Pal, text: &str, selected: bool, size: f32, h: f32) -> egui::Button<'static> {
-    let t = RichText::new(text).size(size).color(if selected { p.text } else { p.muted });
-    egui::Button::new(if selected { t.family(bold()) } else { t })
-        .fill(if selected { p.card } else { Color32::TRANSPARENT })
-        .stroke(if selected { Stroke::new(1.0, p.border) } else { Stroke::NONE })
-        .corner_radius((h / 2.0) as u8)
-        .min_size(vec2(0.0, h))
+/// `tab` with its own sense (the top bar's, `frame::tab_sense`). Nothing of it moves when it
+/// is selected, hovered or pressed: it is `tab_width` wide either way, its text centred, its
+/// 1 px border drawn inside and transparent unless selected. Selected: bold, the text colour on
+/// the card fill with the card border (the cards' own look); else muted, the text colour on
+/// hover or focus. Radius 8, 6 when small (the 22 px language tabs).
+pub fn tab_sensed(
+    ui: &mut egui::Ui,
+    p: Pal,
+    text: &str,
+    selected: bool,
+    size: f32,
+    h: f32,
+    sense: Sense,
+) -> egui::Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(tab_width(ui, text, size), h), sense);
+    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, text));
+    let radius = if h < 30.0 { R_SMALL } else { R_BUTTON };
+    let (fill, border) = match selected {
+        true => (p.card, p.border),
+        false => (Color32::TRANSPARENT, Color32::TRANSPARENT),
+    };
+    let g = ui.painter();
+    g.rect(rect, radius, fill, Stroke::new(1.0, border), StrokeKind::Inside);
+    let family = if selected { bold() } else { FontFamily::Proportional };
+    let fg = if selected || r.hovered() || r.has_focus() { p.text } else { p.muted };
+    g.text(rect.center(), Align2::CENTER_CENTER, text, FontId::new(size, family), fg);
+    r
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
+    /// A tab is as wide selected as not, hovered and pressed or not, and its text keeps its
+    /// centre: the row never moves (the user saw it jump, 2026-12-21).
+    #[test]
+    fn tab_width_is_the_same_selected_or_not() {
+        use egui::{Event, PointerButton};
+        let ctx = egui::Context::default();
+        setup_fonts(&ctx);
+        let p = light();
+        let at = pos2(20.0, 15.0);
+        let press = Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        };
+        // A few frames of `events` (egui hovers by the frame before): the tab's width and its
+        // text's centre.
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0)));
+        let draw = |selected: bool, events: Vec<Event>| {
+            let mut got = (0.0, 0.0);
+            for _ in 0..3 {
+                let events = events.clone();
+                let input = egui::RawInput { screen_rect: screen, events, ..Default::default() };
+                let mut out = ctx.run_ui(input, |ui| {
+                    ui.horizontal(|ui| {
+                        tab(ui, p, "Налаштування", selected, 14.0, 30.0);
+                        got.0 = ui.min_rect().width();
+                    });
+                });
+                out.textures_delta.clear(); // no painter takes them
+                for s in &out.shapes {
+                    if let egui::Shape::Text(t) = &s.shape {
+                        got.1 = t.pos.x + t.galley.size().x / 2.0;
+                    }
+                }
+            }
+            got
+        };
+        let (w, x) = draw(false, vec![]);
+        let states = [
+            ("selected", true, vec![]),
+            ("hovered", false, vec![Event::PointerMoved(at)]),
+            ("hovered, selected", true, vec![Event::PointerMoved(at)]),
+            ("pressed", false, vec![press.clone()]),
+            ("pressed, selected", true, vec![press]),
+        ];
+        for (name, selected, events) in states {
+            let (w2, x2) = draw(selected, events);
+            assert_eq!(w2, w, "{name}: the width");
+            assert!((x2 - x).abs() < 1.0, "{name}: the text's centre {x2} for {x}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn theme_from_portal_values() {
         assert_eq!(theme_from_portal(Some(1)), Some(Theme::Dark));

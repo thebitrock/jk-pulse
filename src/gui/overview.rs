@@ -4,7 +4,7 @@
 use super::i18n::{Lang, signed};
 use super::model::{self, Cells, Flow, Overview};
 use super::theme::{
-    GAP, Pal, big_value, bold, card, note, pill, row, separator, two_cols, value,
+    self, GAP, Pal, big_value, bold, card, note, pill, row, separator, two_cols, value,
 };
 use eframe::egui::{
     self, Align, CursorIcon, FontFamily, FontId, Frame, Label, Layout, Margin, Rect, RichText,
@@ -145,7 +145,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     // Each fault in words, with its release countdown.
     for a in &o.alarms {
         ui.add_space(4.0);
-        let fill = Frame::new().fill(p.warn_bg).corner_radius(8);
+        let fill = Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
         fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut text = format!("⚠ {}", l.t(a.en, a.uk));

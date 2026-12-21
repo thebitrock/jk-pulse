@@ -9,7 +9,7 @@
 use super::edit::{Check, Edit, Stage, plain};
 use super::i18n::Lang;
 use super::model::value_of;
-use super::theme::{Pal, bold, card, note, primary, row, tab, value};
+use super::theme::{self, Pal, bold, card, note, primary, row, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
@@ -247,7 +247,7 @@ pub fn show(
 pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) -> bool {
     let t = RichText::new(text).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    let r = ui.add_enabled(off.is_none(), b.corner_radius(8));
+    let r = ui.add_enabled(off.is_none(), b.corner_radius(theme::R_SMALL));
     match off {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
@@ -262,7 +262,8 @@ pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, lock: Option<&str>) -> 
 
 /// A line in a coloured box, radius 8 (a warning, a stage).
 pub(super) fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
-    Frame::new().fill(bg).corner_radius(8).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+    let fill = Frame::new().fill(bg).corner_radius(theme::R_BUTTON);
+    fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.label(RichText::new(text).size(13.5).color(fg));
     });
@@ -298,7 +299,8 @@ pub(super) fn editing(
         }
     }
     let switch = matches!(f.words(), Some(Words::Switch | Words::YesNo));
-    Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+    let panel = Frame::new().fill(p.bg).corner_radius(theme::R_BUTTON);
+    panel.inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             ui.label(RichText::new(label(l, f)).size(14.5).family(bold()).color(p.text));
@@ -491,7 +493,7 @@ pub(super) fn confirm(
 pub(super) fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
     let t = RichText::new(text).size(14.5).color(p.text);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    ui.add(b.corner_radius(8).min_size(vec2(0.0, 32.0))).clicked()
+    ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0))).clicked()
 }
 
 /// What a typed value that is refused should look like.
@@ -615,7 +617,7 @@ fn outcome(
             if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) || unread(&e.stage) {
                 let t = RichText::new(l.t("Read back", "Прочитати")).size(14.5).color(p.text);
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
-                let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(8);
+                let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
                 let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
                 if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                     *act = Some(Act::ReadBack);

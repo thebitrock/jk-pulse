@@ -3,7 +3,7 @@
 
 use super::i18n::{Lang, signed};
 use super::model::{self, Balance, Cell, Cells};
-use super::theme::{Pal, bold, card, note};
+use super::theme::{self, Pal, bold, card, note};
 use eframe::egui::{
     self, FontFamily, Frame, Label, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
 };
@@ -80,7 +80,8 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     ui.columns(4, |cols| {
         for (col, (label, v)) in cols.iter_mut().zip(tiles) {
             let tile = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border));
-            tile.corner_radius(10).inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
+            let tile = tile.corner_radius(theme::R_CARD);
+            tile.inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
                 ui.set_width(ui.available_width());
                 note(ui, p, label, 13.0);
                 ui.label(RichText::new(v).size(18.0).family(bold()).color(p.text));

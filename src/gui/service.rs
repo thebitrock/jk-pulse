@@ -9,7 +9,7 @@
 use super::edit::{Edit, Stage};
 use super::i18n::Lang;
 use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked, said, small};
-use super::theme::{GAP, Pal, bold, card, note, pill, row, separator, value};
+use super::theme::{self, GAP, Pal, bold, card, note, pill, row, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
 use jkpulse::hub::{Hub, LinkState};
@@ -253,7 +253,8 @@ pub(super) fn command(
     };
     let c = e.check(s, info, name);
     let clock = cmd.key == "clock";
-    Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
+    let panel = Frame::new().fill(p.bg).corner_radius(theme::R_BUTTON);
+    panel.inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
             let label = RichText::new(l.t(cmd.label.0, cmd.label.1)).size(14.5).family(bold());

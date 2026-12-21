@@ -322,9 +322,9 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
              ще не підтримано. На Linux і Windows має працювати (на такому модулі ще не бачили).",
         ),
         false => l.t(
-            "JK Pulse cannot use this Bluetooth module or adapter as it is.",
+            "JK Pulse cannot use this Bluetooth module or adapter as it is. Details on hover.",
             "JK Pulse не може працювати з цим Bluetooth-модулем чи адаптером у теперішньому \
-             вигляді.",
+             вигляді. Подробиці — у підказці.",
         ),
     };
     (p.danger, format!("{head} {why}"), Some(e.reason.clone()))
@@ -550,6 +550,9 @@ mod tests {
             assert!(!en.contains("FFE1") && !en.contains("Linux"), "{en}");
             let (_, uk, _) = said(Lang::Uk, why, true);
             assert!(uk.contains("модулем чи адаптером") && !uk.contains("FFE1"), "{uk}");
+            // Where the details are: the sentence says so.
+            assert!(en.ends_with("Details on hover."), "{en}");
+            assert!(uk.ends_with("Подробиці — у підказці."), "{uk}");
         }
         assert_ne!(said(Lang::En, os, true).1, said(Lang::En, SEPARATE_FFE1, true).1);
         assert_ne!(p.danger, p.muted);

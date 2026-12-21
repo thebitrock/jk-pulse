@@ -397,8 +397,8 @@ mod tests {
         let chars = |props: &[u8]| props.iter().map(|&props| Char { props }).collect::<Vec<_>>();
         assert_eq!(pick_complete(4, 2, &chars(&[0x0c, 0x12])).unwrap(), (0, 1, WithoutResponse));
         assert_eq!(pick_complete(4, 3, &chars(&[0x14])).unwrap(), (0, 0, WithoutResponse));
-        // Write-only (any write kind) or read-only: nothing to notify with; notify-only: nothing
-        // to write to. Lasting, and not SEPARATE_FFE1.
+        // Write-only (any write kind): nothing to notify with; read-only or notify-only: nothing
+        // to write to (the write is checked first). Lasting, and not SEPARATE_FFE1.
         let cases = [
             (&[0x04][..], "FFE1 has no notify property"),
             (&[0x0c, 0x0c], "FFE1 has no notify property"),

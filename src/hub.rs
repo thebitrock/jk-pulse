@@ -499,8 +499,9 @@ fn run(
     let stopped = || stop.load(Relaxed);
     let mut fails = 0;
     while !stopped() && msgs.send(Msg::State(LinkState::Connecting)).is_ok() {
-        // ponytail: an open in progress is not cancelled (`bt::open` may take ~30 s); the stop
-        // is seen when it returns. A cancellable opener if a disconnect must free the BMS sooner.
+        // ponytail: an open in progress is not cancelled (`bt::open` may take ~30 s, on Windows
+        // up to its 45 s deadline); the stop is seen when it returns. A cancellable opener if a
+        // disconnect must free the BMS sooner.
         let reason = match open(&found) {
             Err(e) => {
                 // A module that worked once cannot become unsupported: the OS stack failed.

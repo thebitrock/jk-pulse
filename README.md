@@ -94,8 +94,8 @@ source.
   `xattr -d com.apple.quarantine jkpulse`. The id `scan` shows is a CoreBluetooth UUID, not an
   address. A module with two `FFE1` characteristics (some newer ones) does not work on macOS yet.
 - **Windows:** the binary is not signed, so SmartScreen warns. The program talks GATT through
-  Windows' own interface, so a module with two `FFE1` characteristics should work as on Linux
-  (not yet seen on such a module).
+  Windows' own interface, so a module with two `FFE1` characteristics should work, as on Linux
+  (neither seen on such a module yet).
 - **One connection:** a BMS takes one Bluetooth connection at a time. Close the JK app (or another
   client) before you search: while it is connected the BMS does not show up. While JK Pulse is
   connected, the app cannot connect.
@@ -268,8 +268,8 @@ x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actio
   CoreBluetooth, а не адреса. Модуль із двома характеристиками `FFE1` (деякі новіші) на macOS поки
   не працює.
 - **Windows:** програма не підписана, тож SmartScreen попереджає. Програма говорить GATT через
-  власний інтерфейс Windows, тож модуль із двома характеристиками `FFE1` має працювати так само,
-  як на Linux (на такому модулі ще не бачили).
+  власний інтерфейс Windows, тож модуль із двома характеристиками `FFE1` має працювати, як і на
+  Linux (ні там, ні там на такому модулі ще не бачили).
 - **Одне з'єднання:** BMS приймає лише одне з'єднання Bluetooth. Закрийте застосунок JK (чи інший
   клієнт), перш ніж шукати: поки він під'єднаний, BMS не видно. Поки під'єднаний JK Pulse,
   застосунок під'єднатися не може.

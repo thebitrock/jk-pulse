@@ -7,7 +7,7 @@ use crate::gatt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 pub use winrt::WinLink;
@@ -44,6 +44,45 @@ pub fn status(code: i32, what: &str) -> io::Result<()> {
     Err(io::Error::new(kind, format!("{what}: {said}")))
 }
 
+/// A WinRT error of step `what` in words. One with no failure code (`failed` false) is a null
+/// result (a device Windows does not know): not found, which makes `open` scan for it. Neither
+/// is lasting.
+pub fn winrt_error(failed: bool, what: &str, text: &str) -> io::Error {
+    match failed {
+        true => io::Error::other(format!("{what}: {text}")),
+        false => io::Error::new(io::ErrorKind::NotFound, format!("{what}: nothing found")),
+    }
+}
+
+/// Waits until `until` for WinRT's answer, which comes by `rx` from a thread of its own (an
+/// answer already there is given even when the time is up). At the time, or once no answer can
+/// come, `cancel` is called once and the step has timed out (passing): WinRT's own blocking wait
+/// has no end, and some drivers never answer.
+pub fn wait_or_cancel<T>(
+    rx: &Receiver<T>,
+    until: Instant,
+    cancel: impl FnOnce(),
+    what: &str,
+) -> io::Result<T> {
+    rx.recv_timeout(until.saturating_duration_since(Instant::now())).map_err(|_| {
+        cancel();
+        let e = format!("{what}: Windows did not answer in time");
+        io::Error::new(io::ErrorKind::TimedOut, e)
+    })
+}
+
+/// Whether an open may give its link back: not when the link dropped on the way (`lost`, or the
+/// device no longer `connected`). Passing: the hub tries again, with no Ready then Lost.
+pub fn still_up(lost: bool, connected: bool) -> io::Result<()> {
+    match !lost && connected {
+        true => Ok(()),
+        false => {
+            let e = "the link dropped while opening";
+            Err(io::Error::new(io::ErrorKind::ConnectionAborted, e))
+        }
+    }
+}
+
 /// What `Link::recv` gives: a notification that came (one already there first, also after the
 /// link dropped: it did come); else lost, at once, when `lost` is set or the handler is gone;
 /// else one that comes within `wait`, or `None`.
@@ -69,7 +108,7 @@ pub fn next(
 /// The WinRT glue: the calls and nothing that decides.
 #[cfg(windows)]
 mod winrt {
-    use super::{address, char_of, next, status};
+    use super::{address, char_of, next, status, still_up, wait_or_cancel, winrt_error};
     use crate::bt::{Found, pick_complete, scan_until};
     use crate::frame::Request;
     use crate::gatt::WriteKind;
@@ -78,11 +117,11 @@ mod winrt {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
     use std::sync::mpsc::{self, Receiver};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
     use windows::Devices::Bluetooth::GenericAttributeProfile::{
-        GattCharacteristic, GattCharacteristicsResult,
-        GattClientCharacteristicConfigurationDescriptorValue as Cccd, GattDeviceService,
-        GattSession, GattSharingMode, GattValueChangedEventArgs, GattWriteOption,
+        GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue as Cccd,
+        GattDeviceService, GattSession, GattSharingMode, GattValueChangedEventArgs,
+        GattWriteOption,
     };
     use windows::Devices::Bluetooth::{
         BluetoothAddressType, BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
@@ -96,28 +135,26 @@ mod winrt {
     const FFE1: GUID = GUID::from_u128(0x0000ffe1_0000_1000_8000_00805f9b34fb);
     /// Uncached: Windows asks the module (and connects for it), not what it remembers.
     const UNCACHED: BluetoothCacheMode = BluetoothCacheMode::Uncached;
-    /// The longest wait for a step of the open (connects took up to 10 s on a weak link,
-    /// spec 5) and for a write. WinRT's own wait (`join`) has no end, and some drivers never
-    /// answer an uncached query (btleplug's issue 325): past it the step is cancelled.
-    const OPEN: Duration = Duration::from_secs(30);
+    /// The longest an open may take, all its steps together (connects took up to 10 s on a weak
+    /// link, spec 5): a driver that never answers (btleplug's issue 325) fails it then, passing.
+    const OPEN: Duration = Duration::from_secs(45);
+    /// The longest wait for opening FFE0, whose outcome is not used (btleplug gives it 5 s too).
+    const OPENING: Duration = Duration::from_secs(5);
+    /// The longest wait for a write.
     const WRITE: Duration = Duration::from_secs(5);
-    /// How long `open` scans for a device Windows does not know (btleplug's link: 10 s too).
-    const FIND_SECS: u64 = 10;
+    /// The longest scan for a device Windows does not know (btleplug's link scanned 10 s too).
+    const FIND: Duration = Duration::from_secs(10);
 
-    /// A WinRT error of step `what` in words. A null result (a device Windows does not know)
-    /// comes as an error with no failure code: not found, passing.
+    /// A WinRT error of step `what` in words (`winrt_error`).
     fn win(what: &str) -> impl Fn(windows::core::Error) -> io::Error + '_ {
-        move |e| match e.code().is_ok() {
-            true => io::Error::new(io::ErrorKind::NotFound, format!("{what}: nothing found")),
-            false => io::Error::other(format!("{what}: {e}")),
-        }
+        move |e| winrt_error(e.code().is_err(), what, &e.to_string())
     }
 
-    /// Waits on this thread (the link's own, never the window's) up to `limit` for `op`, which
-    /// WinRT completes on a thread of its own; past it `op` is cancelled and the step timed out.
+    /// Waits on this thread (the link's own, never the window's) until `until` for `op`, which
+    /// WinRT completes on a thread of its own; then cancels it (`wait_or_cancel`).
     fn finish<T: RuntimeType + Send + 'static>(
         op: windows::core::Result<IAsyncOperation<T>>,
-        limit: Duration,
+        until: Instant,
         what: &str,
     ) -> io::Result<T> {
         let op = op.map_err(win(what))?;
@@ -126,24 +163,14 @@ mod winrt {
             let _ = tx.send(r);
         })
         .map_err(win(what))?;
-        match rx.recv_timeout(limit) {
-            Ok(r) => r.map_err(win(what)),
-            Err(_) => {
-                let _ = op.Cancel();
-                let e = format!("{what}: no answer in {} s", limit.as_secs());
-                Err(io::Error::new(io::ErrorKind::TimedOut, e))
-            }
-        }
+        let cancel = || {
+            let _ = op.Cancel();
+        };
+        wait_or_cancel(&rx, until, cancel, what)?.map_err(win(what))
     }
 
-    /// The characteristics a discovery gave, once its status says Success.
-    fn chars(
-        op: windows::core::Result<IAsyncOperation<GattCharacteristicsResult>>,
-        what: &str,
-    ) -> io::Result<Vec<GattCharacteristic>> {
-        let r = finish(op, OPEN, what)?;
-        status(r.Status().map_err(win(what))?.0, what)?;
-        Ok(r.Characteristics().map_err(win(what))?.into_iter().collect())
+    fn connected(d: &BluetoothLEDevice) -> bool {
+        d.ConnectionStatus().ok() == Some(BluetoothConnectionStatus::Connected)
     }
 
     /// A notification's bytes.
@@ -154,18 +181,19 @@ mod winrt {
         Ok(v)
     }
 
-    /// The device, its GATT session and the flag its connection-status handler sets when the
-    /// link drops. Dropping it removes the handler and closes both: with every handle to the
-    /// device closed, Windows lets the link go.
+    /// The device, the flag its connection-status handler sets when the link drops, and its GATT
+    /// session. Dropping it removes the handler and closes both: with every handle to the device
+    /// closed, Windows lets the link go.
     struct Device {
         device: BluetoothLEDevice,
-        session: GattSession,
         token: i64,
         lost: Arc<AtomicBool>,
+        /// Made once the handler is in place: MaintainConnection may connect at once.
+        session: Option<GattSession>,
     }
 
     impl Device {
-        fn open(f: &Found) -> io::Result<Device> {
+        fn open(f: &Found, until: Instant) -> io::Result<Device> {
             let addr = address(&f.id)?;
             let what = "finding the device";
             let find = || match f.random {
@@ -175,30 +203,24 @@ mod winrt {
                 ),
                 false => BluetoothLEDevice::FromBluetoothAddressAsync(addr),
             };
-            let device = match finish(find(), OPEN, what) {
+            let device = match finish(find(), until, what) {
                 // Windows may know an unpaired address only once it has heard it lately (a
                 // reconnect minutes after the search): hear it by a short scan, as the btleplug
                 // link did before every open, then ask once more.
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    let _ = scan_until(FIND_SECS, |v| v.iter().any(|d| d.id == f.id));
-                    finish(find(), OPEN, what)?
+                    let left = until.saturating_duration_since(Instant::now()).min(FIND);
+                    let _ = scan_until(left.as_secs(), |v| v.iter().any(|d| d.id == f.id));
+                    finish(find(), until, what)?
                 }
                 r => r?,
             };
-            let what = "opening a GATT session";
-            let id = device.BluetoothDeviceId().map_err(win(what))?;
-            let session = finish(GattSession::FromDeviceIdAsync(&id), OPEN, what)?;
-            // Keeps the link up between requests. Not every adapter can (CanMaintainConnection);
-            // without it the link may drop sooner, which the hub recovers from.
-            let _ = session.SetMaintainConnection(true);
             // Set once and never cleared: Windows may bring the link back by itself
             // (MaintainConnection), but the BMS's session on it starts over.
             let lost = Arc::new(AtomicBool::new(false));
             let flag = lost.clone();
             let on_status = TypedEventHandler::new(
                 move |d: Ref<BluetoothLEDevice>, _: Ref<IInspectable>| {
-                    let now = d.as_ref().and_then(|d| d.ConnectionStatus().ok());
-                    if now != Some(BluetoothConnectionStatus::Connected) {
+                    if !d.as_ref().is_some_and(connected) {
                         flag.store(true, Relaxed);
                     }
                     Ok(())
@@ -206,14 +228,25 @@ mod winrt {
             );
             let what = "watching the link";
             let token = device.ConnectionStatusChanged(&on_status).map_err(win(what))?;
-            Ok(Device { device, session, token, lost })
+            // From here a failure drops `dev`: the handler goes and the device is closed.
+            let mut dev = Device { device, token, lost, session: None };
+            let what = "opening a GATT session";
+            let id = dev.device.BluetoothDeviceId().map_err(win(what))?;
+            let session = finish(GattSession::FromDeviceIdAsync(&id), until, what)?;
+            // Keeps the link up between requests. Not every adapter can (CanMaintainConnection);
+            // without it the link may drop sooner, which the hub recovers from.
+            let _ = session.SetMaintainConnection(true);
+            dev.session = Some(session);
+            Ok(dev)
         }
     }
 
     impl Drop for Device {
         fn drop(&mut self) {
             let _ = self.device.RemoveConnectionStatusChanged(self.token);
-            let _ = self.session.Close();
+            if let Some(s) = &self.session {
+                let _ = s.Close();
+            }
             let _ = self.device.Close();
         }
     }
@@ -234,13 +267,14 @@ mod winrt {
 
     impl WinLink {
         /// Finds `f`, connects, discovers FFE0 and every FFE1 in it, picks the one to write to
-        /// and the one to notify with (`bt::pick_complete`) and turns notifications on.
-        /// Whatever was opened is closed again on an error.
+        /// and the one to notify with (`bt::pick_complete`) and turns notifications on, all
+        /// within `OPEN`. Whatever was opened is closed again on an error.
         pub fn open(f: &Found) -> io::Result<WinLink> {
-            let dev = Device::open(f)?;
+            let until = Instant::now() + OPEN;
+            let dev = Device::open(f, until)?;
             let what = "discovery: services";
             let op = dev.device.GetGattServicesForUuidWithCacheModeAsync(FFE0, UNCACHED);
-            let found = finish(op, OPEN, what)?;
+            let found = finish(op, until, what)?;
             status(found.Status().map_err(win(what))?.0, what)?;
             let service = found.Services().map_err(win(what))?.into_iter().next();
             // The scan saw FFE0 advertised: none here is Windows' discovery failing (passing).
@@ -248,23 +282,25 @@ mod winrt {
             let service = service.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, none))?;
             // Some services refuse discovery (AccessDenied) until opened (btleplug found);
             // shared, so another app keeps its use. Its outcome is the discovery's to tell.
-            let _ = finish(service.OpenAsync(GattSharingMode::SharedReadAndWrite), OPEN, "FFE0");
-            let what = "discovery: FFE1";
-            let op = service.GetCharacteristicsForUuidWithCacheModeAsync(FFE1, UNCACHED);
-            let ffe1 = chars(op, what)?;
-            let props = ffe1.iter().map(|c| c.CharacteristicProperties().map(|p| char_of(p.0)));
-            let props = props.collect::<Result<Vec<_>, _>>().map_err(win(what))?;
-            // No FFE1 is lasting only beside other characteristics (an empty FFE0 is Windows'
-            // discovery failing): the FFE1 query cannot tell them apart, so count them then.
-            let in_ffe0 = match ffe1.len() {
-                0 => {
-                    let op = service.GetCharacteristicsWithCacheModeAsync(UNCACHED);
-                    chars(op, "discovery: FFE0")?.len()
+            let opening = until.min(Instant::now() + OPENING);
+            let op = service.OpenAsync(GattSharingMode::SharedReadAndWrite);
+            let _ = finish(op, opening, "opening FFE0");
+            // Every characteristic of FFE0, and the FFE1 among them in their order: the count
+            // tells an empty FFE0 (Windows' discovery failing: passing) from one without FFE1.
+            let what = "discovery: characteristics";
+            let r = finish(service.GetCharacteristicsWithCacheModeAsync(UNCACHED), until, what)?;
+            status(r.Status().map_err(win(what))?.0, what)?;
+            let all: Vec<GattCharacteristic> =
+                r.Characteristics().map_err(win(what))?.into_iter().collect();
+            let (mut ffe1, mut props) = (Vec::new(), Vec::new());
+            for c in &all {
+                if c.Uuid().map_err(win(what))? == FFE1 {
+                    props.push(char_of(c.CharacteristicProperties().map_err(win(what))?.0));
+                    ffe1.push(c);
                 }
-                n => n,
-            };
+            }
             // One service seen: only FFE0 was asked for.
-            let (w, n, kind) = pick_complete(1, in_ffe0, &props)?;
+            let (w, n, kind) = pick_complete(1, all.len(), &props)?;
             let option = match kind {
                 WriteKind::WithoutResponse => GattWriteOption::WriteWithoutResponse,
                 WriteKind::WithResponse => GattWriteOption::WriteWithResponse,
@@ -287,7 +323,9 @@ mod winrt {
             let what = "enabling notifications";
             let cccd = Cccd::Notify;
             let op = link.notify.WriteClientCharacteristicConfigurationDescriptorAsync(cccd);
-            status(finish(op, OPEN, what)?.0, what)?;
+            status(finish(op, until, what)?.0, what)?;
+            // A link that dropped on the way is not given back as open.
+            still_up(link.dev.lost.load(Relaxed), connected(&link.dev.device))?;
             Ok(link)
         }
     }
@@ -299,7 +337,7 @@ mod winrt {
             w.WriteBytes(req.bytes()).map_err(win(what))?;
             let buf = w.DetachBuffer().map_err(win(what))?;
             let op = self.write.WriteValueWithOptionAsync(&buf, self.option);
-            status(finish(op, WRITE, what)?.0, what)
+            status(finish(op, Instant::now() + WRITE, what)?.0, what)
         }
 
         fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
@@ -321,9 +359,9 @@ mod tests {
     use super::*;
     use crate::gatt::{WriteKind::WithoutResponse, pick_ffe1};
     use crate::link::lasting;
-    use io::ErrorKind::{ConnectionAborted, InvalidInput, NotConnected, Other, PermissionDenied};
+    use io::ErrorKind::{ConnectionAborted, InvalidInput, NotConnected, NotFound, Other};
+    use io::ErrorKind::{PermissionDenied, TimedOut};
     use std::sync::mpsc::channel;
-    use std::time::Instant;
 
     /// btleplug's Windows id is the address as text; WinRT takes it as a number, the first byte
     /// of the text the highest.
@@ -368,6 +406,63 @@ mod tests {
             assert!(e.kind() == kind && !lasting(&e), "{code}: {e}");
             let text = e.to_string();
             assert!(text.starts_with("writing: ") && text.contains(said), "{text}");
+        }
+    }
+
+    /// A step's wait for WinRT's answer: what came is given (also when its time is already up:
+    /// the operation was done) and nothing is cancelled; else at its time, or once the answer
+    /// can no longer come, the operation is cancelled once and the step timed out, passing.
+    #[test]
+    fn a_step_waits_until_its_time_then_cancels() {
+        use std::cell::Cell;
+        let cancels = Cell::new(0);
+        let cancel = || cancels.set(cancels.get() + 1);
+        let (tx, rx) = channel();
+        tx.send(7).unwrap();
+        let soon = Instant::now() + Duration::from_millis(20);
+        assert_eq!(wait_or_cancel(&rx, soon, cancel, "x").unwrap(), 7);
+        tx.send(8).unwrap();
+        assert_eq!(wait_or_cancel(&rx, Instant::now(), cancel, "x").unwrap(), 8);
+        assert_eq!(cancels.get(), 0);
+        let e = wait_or_cancel(&rx, soon, cancel, "discovery: FFE1").unwrap_err();
+        assert!(e.kind() == TimedOut && !lasting(&e), "{e}");
+        assert!(e.to_string().starts_with("discovery: FFE1: "), "{e}");
+        assert!(Instant::now() >= soon && cancels.get() == 1);
+        // The time already up: no wait.
+        let t0 = Instant::now();
+        let e = wait_or_cancel(&rx, t0, cancel, "x").unwrap_err();
+        let quick = || t0.elapsed() < Duration::from_secs(1);
+        assert!(e.kind() == TimedOut && quick() && cancels.get() == 2, "{e}");
+        // The answer can no longer come (the sender gone): as the time being up, at once.
+        drop(tx);
+        let t0 = Instant::now();
+        let e = wait_or_cancel(&rx, t0 + Duration::from_secs(5), cancel, "x").unwrap_err();
+        let quick = || t0.elapsed() < Duration::from_secs(1);
+        assert!(e.kind() == TimedOut && quick() && cancels.get() == 3, "{e}");
+    }
+
+    /// A WinRT error with no failure code is a null result (a device Windows does not know):
+    /// "nothing found", which makes `open` scan for it; any other is said in its own words.
+    /// Neither is lasting.
+    #[test]
+    fn a_null_result_is_not_found() {
+        let e = winrt_error(false, "finding the device", "The operation completed successfully.");
+        assert!(e.kind() == NotFound && !lasting(&e), "{e}");
+        assert_eq!(e.to_string(), "finding the device: nothing found");
+        let e = winrt_error(true, "writing", "Access is denied. (0x80070005)");
+        assert!(e.kind() == Other && !lasting(&e), "{e}");
+        assert_eq!(e.to_string(), "writing: Access is denied. (0x80070005)");
+    }
+
+    /// An open whose link dropped on the way (the lost flag, or the device no longer connected)
+    /// is not given back as open: passing, so the hub tries again with no Ready then Lost.
+    #[test]
+    fn an_open_that_lost_its_link_is_not_returned() {
+        assert!(still_up(false, true).is_ok());
+        for (lost, connected) in [(true, true), (false, false), (true, false)] {
+            let e = still_up(lost, connected).unwrap_err();
+            assert!(e.kind() == ConnectionAborted && !lasting(&e), "{lost} {connected}: {e}");
+            assert_eq!(e.to_string(), "the link dropped while opening");
         }
     }
 

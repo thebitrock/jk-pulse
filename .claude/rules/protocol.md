@@ -81,32 +81,41 @@ history.
   ATT error, "no Bluetooth adapter", a discovery with no FFE0 or an empty one (WinRT and CoreBluetooth
   give that when the OS stack fails), and every WinRT GATT status (Unreachable, AccessDenied,
   ProtocolError). Raw OS errors of that kind (ENOSYS, EOPNOTSUPP) count as lasting too: the window's
-  sentence for them blames neither the module nor the adapter. The hub stops reconnecting on a lasting error and the CLI stops trying, but neither for a
-  device a link has opened for before (the module worked: `hub.md`, `cli.md`).
+  sentence for them blames neither the module nor the adapter. The hub stops reconnecting on a lasting
+  error and the CLI stops trying, but neither for a device a link has opened for before (the module
+  worked: `hub.md`, `cli.md`).
 
 ## Windows: an own GATT link (`win.rs`)
 
 Written 2026-12-22 for a tester's JK-B2A8S20P on Windows (found, never connected); compiled, not yet run
-on Windows. Every decision is a pure function tested on Linux (`address`, `char_of`, `status`, `next`);
-the WinRT glue (`win::winrt`, `windows` 0.62 = the copy btleplug pulls in) only calls them.
+on Windows. Every decision is a pure function tested on Linux (`address`, `char_of`, `status`, `next`,
+`winrt_error`, `wait_or_cancel`, `still_up`); the WinRT glue (`win::winrt`, `windows` 0.62 = the copy
+btleplug pulls in) only calls them.
 
 - The address: btleplug's Windows id is the address as text; WinRT takes a u64, first byte highest.
   `BluetoothLEDevice::FromBluetoothAddressAsync` (the overload with `BluetoothAddressType::Random` when
   the scan saw a random one). A null result (Windows may know an unpaired address only once it has
-  heard it lately, e.g. a reconnect minutes later; not verified): a 10 s scan for it, as the btleplug
-  link did before every open, then once more; still null is "nothing found", passing.
-- A `GattSession` with `MaintainConnection` (ignored if the adapter cannot); FFE0 by UUID, uncached
-  (that connects); `OpenAsync(SharedReadAndWrite)` on it, outcome ignored (btleplug: some services
-  refuse discovery until opened); every FFE1 by UUID, uncached, picked by `pick_complete` over the low
-  byte of `GattCharacteristicProperties` (ATT's bits). No FFE1: the unfiltered list counts FFE0's
-  characteristics, so an empty FFE0 is passing and one with others is lasting.
+  heard it lately, e.g. a reconnect minutes later; not verified): a scan for it of up to 10 s, as the
+  btleplug link did before every open, then once more; still null is "nothing found", passing.
+- `ConnectionStatusChanged` is watched from then on, before the `GattSession` (whose
+  `MaintainConnection` may connect at once; ignored if the adapter cannot): anything but Connected sets a
+  lost flag that is never cleared (MaintainConnection may bring the link back, but the BMS's session
+  starts over).
+- FFE0 by UUID, uncached (that connects); `OpenAsync(SharedReadAndWrite)` on it, at most 5 s, outcome
+  ignored (btleplug: some services refuse discovery until opened); then every characteristic of FFE0,
+  uncached, and the FFE1 among them (by `Uuid()`) picked by `pick_complete` over the low byte of
+  `GattCharacteristicProperties` (ATT's bits). The unfiltered list gives the true count: an empty FFE0
+  is passing, one with others and no FFE1 lasting. One query, as btleplug does; the brief's
+  `GetCharacteristicsForUuid…(FFE1)` was dropped for it (review M-5).
 - Notifications: the `ValueChanged` handler is registered before the CCCD write (Notify) and sends each
-  value into an mpsc channel (it runs on a WinRT thread); `ConnectionStatusChanged` to anything but
-  Connected sets a lost flag that is never cleared (MaintainConnection may bring the link back, but the
-  BMS's session starts over). `recv`: what came first, then lost; the channel with the timeout.
-- Every async call is waited with `when` + a channel + a limit (30 s for an open step, 5 s for a write),
-  then `Cancel`: windows-future 0.3's blocking `join()` (there is no `.get()`) waits forever, and some
-  drivers never answer an uncached query (btleplug issue 325).
+  value into an mpsc channel (it runs on a WinRT thread). `recv`: what came first, then lost; the
+  channel with the timeout. A link that dropped during the open is not returned (`still_up`: the flag,
+  or the device no longer Connected): "the link dropped while opening", passing.
+- Every async call is waited with `when` + a channel until a deadline, then `Cancel` (`wait_or_cancel`):
+  windows-future 0.3's blocking `join()` (there is no `.get()`) waits forever, and some drivers never
+  answer an uncached query (btleplug issue 325). The whole open shares one 45 s deadline (the scan
+  for an unknown device included); a write has 5 s. Past it: "Windows did not answer in time", passing.
+  No cached fallback for a query that hangs (btleplug has one); add it if a driver needs it.
 - Drop: both handlers removed, then the service, the session and the device closed (Windows keeps the
   link while any of them lives).
 - A risk not yet seen: the BMS asks for MTU 512 right after connecting and an answer from us killed the

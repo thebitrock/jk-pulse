@@ -12,8 +12,8 @@
 
 use crate::frame::{Request, build};
 use crate::values::{
-    ALARMS, BALANCE_STATES, CAN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL, SHARED_PORT,
-    SOURCES, USER_ALARMS_2, Words,
+    ALARMS, BALANCE_STATES, CAN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL, SET_BY_BMS,
+    SHARED_PORT, SOURCES, USER_ALARMS_2, Words,
 };
 use Kind::*;
 
@@ -162,6 +162,9 @@ pub enum Warning {
     AboveMaxCells { max: u32 },
     /// A wire resistance slot past the cell count.
     WireSlotPastCells { cells: u32 },
+    /// A value the field's list does not offer on this BMS (`Field::not_offered`): a protocol
+    /// its info frame's bitmap does not allow for the port, or one only the BMS sets.
+    NotOffered { value: u32 },
 }
 
 /// A unit as the Ukrainian page writes it.
@@ -222,6 +225,14 @@ impl Warning {
             (Warning::WireSlotPastCells { cells }, true) => format!(
                 "Слот виходить за межі {cells} комірок: такий запис одного разу збігся з \
                  вимкненням обох MOS на секунду"
+            ),
+            (Warning::NotOffered { value }, false) => format!(
+                "This BMS does not offer {value} here: it is not in the list of values its \
+                 device info allows"
+            ),
+            (Warning::NotOffered { value }, true) => format!(
+                "Ця BMS не пропонує тут {value}: цього значення немає в списку, який дозволяють \
+                 її дані про пристрій"
             ),
         }
     }
@@ -444,6 +455,11 @@ impl Field {
         {
             if cell as f64 >= n {
                 out.push(Warning::WireSlotPastCells { cells: n as u32 });
+            }
+        }
+        if let &Value::Num(n) = v {
+            if self.not_offered(n, info) {
+                out.push(Warning::NotOffered { value: n as u32 });
             }
         }
         if !listed(info, w.code) {
@@ -669,11 +685,16 @@ const W: Write = Write {
 
 /// Values named by `names` (`values.rs`).
 const fn named(names: &'static [Name]) -> Option<Words> {
-    Some(Words::Names { names, enabled: None })
+    Some(Words::Names { names, hidden: &[], enabled: None })
 }
-/// A protocol: named by `names`, offered as the bitmap field `enabled` allows.
-const fn protocol(names: &'static [Name], enabled: &'static str) -> Option<Words> {
-    Some(Words::Names { names, enabled: Some(enabled) })
+/// A CAN protocol, offered as the bitmap field `enabled` allows.
+const fn can(enabled: &'static str) -> Option<Words> {
+    Some(Words::Names { names: CAN, hidden: &[], enabled: Some(enabled) })
+}
+/// A serial protocol, offered as the bitmap field `enabled` allows (with none, the JK app's
+/// list); 21 is named, never offered.
+const fn serial(enabled: Option<&'static str>) -> Option<Words> {
+    Some(Words::Names { names: SERIAL, hidden: SET_BY_BMS, enabled })
 }
 const SWITCH: Option<Words> = Some(Words::Switch);
 const YES_NO: Option<Words> = Some(Words::YesNo);
@@ -717,15 +738,15 @@ const VOLTS: Guard = Guard::Careful { why: (
     "Поріг напруги комірки: хибне значення може зупинити заряд або розряд",
 ) };
 const CHARGE_MOS: Guard = Guard::Careful { why: (
-    "Off turns the charge MOS off at once: charging stops",
+    "\"Off\" turns the charge MOS off at once: charging stops",
     "«Вимкнено» одразу вимикає MOS заряду: заряд зупиняється",
 ) };
 const DISCHARGE_MOS: Guard = Guard::Careful { why: (
-    "Off turns the discharge MOS off at once: the load loses power",
+    "\"Off\" turns the discharge MOS off at once: the load loses power",
     "«Вимкнено» одразу вимикає MOS розряду: навантаження знеструмлюється",
 ) };
 const BALANCER_OFF: Guard = Guard::Careful { why: (
-    "Off stops cell balancing",
+    "\"Off\" stops cell balancing",
     "«Вимкнено» зупиняє балансування комірок",
 ) };
 const CAPACITY: Guard = Guard::Careful { why: (
@@ -769,19 +790,19 @@ const MADE_ON: Guard = Guard::Careful { why: (
     "Записується один раз: BMS приймає дату, лише поки там 000000, тож змінити її потім не можна",
 ) };
 const TEMP_SENSORS: Guard = Guard::Careful { why: (
-    "Yes turns the battery temperature protection off",
+    "\"Yes\" turns the battery temperature protection off",
     "«Так» вимикає захист за температурою батареї",
 ) };
 const MOS_TEMP: Guard = Guard::Careful { why: (
-    "Yes turns the MOS over-temperature protection off",
+    "\"Yes\" turns the MOS over-temperature protection off",
     "«Так» вимикає захист MOS від перегріву",
 ) };
 const GPS_CHARGE: Guard = Guard::Careful { why: (
-    "On lets the GPS remote lock stop charging",
+    "\"On\" lets the GPS remote lock stop charging",
     "«Увімкнено» дозволяє віддаленому блокуванню через GPS зупиняти заряд",
 ) };
 const GPS_DISCHARGE: Guard = Guard::Careful { why: (
-    "On lets the GPS remote lock stop discharging: the load can lose power",
+    "\"On\" lets the GPS remote lock stop discharging: the load can lose power",
     "«Увімкнено» дозволяє віддаленому блокуванню через GPS зупиняти розряд: навантаження може \
      знеструмитися",
 ) };
@@ -1033,7 +1054,7 @@ pub static FIELDS: &[Field] = &[
         label: ("Charge MOS enable", "Дозвіл MOS заряду"), group: BASIC,
         write: Some(Write { guard: CHARGE_MOS, ..flag(0x1D) }), ..SET },
     Field { key: "discharge_mos_enable", addr: 0x1074,
-        label: ("Discharge MOS enable (Off cuts the load)",
+        label: ("Discharge MOS enable (\"Off\" cuts the load)",
             "Дозвіл MOS розряду («Вимкнено» знеструмлює навантаження)"), group: BASIC,
         write: Some(Write { guard: DISCHARGE_MOS, ..flag(0x1E) }), ..SET },
     Field { key: "disable_current_limiter", addr: 0x1114, kind: Bit { bit: 7, of: 2 },
@@ -1290,26 +1311,26 @@ pub static FIELDS: &[Field] = &[
         write: Some(Write { verified: true, ..string(0xA2) }), ..INF },
     Field { key: "can_protocol", addr: 0x14B3, kind: U8,
         label: ("CAN protocol", "Протокол CAN"), group: DATA,
-        coded: protocol(CAN, "can_protocols"),
+        coded: can("can_protocols"),
         write: Some(Write { guard: PROTOCOL, ..w8(0xA6, 0.0, 127.0) }), ..INF },
     Field { key: "uart1_protocol", addr: 0x14B2, kind: U8,
         label: ("UART1 protocol (first serial port)",
             "Протокол UART1 (перший послідовний порт)"), group: DATA,
-        coded: protocol(SERIAL, "uart1_protocols"),
+        coded: serial(Some("uart1_protocols")),
         write: Some(Write { guard: PROTOCOL, ..w8(0xA5, 0.0, 127.0) }), ..INF },
     Field { key: "uart2_protocol", addr: 0x14D4, kind: U8,
         label: ("UART2 protocol (second serial port)",
             "Протокол UART2 (другий послідовний порт)"), group: DATA,
-        coded: protocol(SERIAL, "uart2_protocols"),
+        coded: serial(Some("uart2_protocols")),
         write: Some(Write { code: 0xA8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
     Field { key: "uart3_protocol", addr: 0x1508, kind: U8,
         label: ("UART3 protocol (third serial port)",
             "Протокол UART3 (третій послідовний порт)"), group: DATA,
-        coded: protocol(SERIAL, "uart3_protocols"),
+        coded: serial(Some("uart3_protocols")),
         write: Some(Write { guard: PROTOCOL, ..w8(0xB6, 0.0, 31.0) }), ..INF },
     // app only: the register map calls 0x1511 part of a RAM copy of the settings.
     Field { key: "uart4_protocol", addr: 0x1511, kind: U8,
-        label: ("UART4 protocol", "Протокол UART4"), group: DATA, coded: named(SERIAL),
+        label: ("UART4 protocol", "Протокол UART4"), group: DATA, coded: serial(None),
         write: Some(Write { code: 0xB8, enc: Enc::Byte, guard: PROTOCOL, ..W }), ..INF },
     // The protocols each port allows, bit n = protocol n (`serial-ports-and-can.md` §1): the
     // first 4 bytes of each bitmap, protocols 0–31 (the lists end at 21). Read for the lists
@@ -1795,6 +1816,7 @@ mod tests {
             Warning::NotListed { code: 0x1C },
             Warning::AboveMaxCells { max: 16 },
             Warning::WireSlotPastCells { cells: 16 },
+            Warning::NotOffered { value: 2 },
         ];
         for w in all {
             let (en, uk) = (w.text(false), w.text(true));

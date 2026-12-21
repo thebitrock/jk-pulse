@@ -3,8 +3,9 @@
 
 use super::i18n::Lang;
 use super::model;
-use super::theme::{GAP, Pal, bold, card, row, separator, value};
+use super::theme::{GAP, Pal, bold, card, row, separator, value, value_wrap};
 use eframe::egui::{self, Align, Layout, RichText};
+use jkpulse::values::Words;
 
 pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
     let alarms = model::alarms(t);
@@ -43,7 +44,11 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
     card(ui, p, |ui| {
         for (i, (f, v)) in rows.iter().enumerate() {
             row(ui, p, l.t(f.label.0, f.label.1), i + 1 == rows.len(), |ui| {
-                value(ui, p, v);
+                // A bitmask's names wrap: none is cut off.
+                match f.words() {
+                    Some(Words::Bits(_) | Words::Indexes { .. }) => value_wrap(ui, p, v),
+                    _ => value(ui, p, v),
+                };
             });
         }
     });

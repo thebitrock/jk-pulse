@@ -738,11 +738,12 @@ fn showcase_telemetry() -> [u8; 300] {
 
 /// The telemetry vector with the states it does not show (its type byte kept): the showcase's
 /// charge and balancing, and cell 3's lead alarm at 180 mΩ, alarm bits 0 (a fault: the balance
-/// wire) and 4 (a state: fully charged, its countdown at 30 s), the discharge MOSFET closed and
-/// sensor T3 absent.
+/// wire) and 4 (a state: fully charged, its countdown at 30 s), three bits of user alarm word 2
+/// (a bitmask row that wraps), the discharge MOSFET closed and sensor T3 absent.
 #[cfg(debug_assertions)]
 fn busy_telemetry() -> [u8; 300] {
     let mut t = showcase_telemetry();
+    poke(&mut t, "user_alarms_2", &(1u16 << 3 | 1 << 8 | 1 << 12).to_le_bytes());
     poke(&mut t, "discharge_mos_on", &[0]);
     poke(&mut t, "temperature_3", &(-2000i16).to_le_bytes());
     poke(&mut t, "lead_resistance_alarms", &(1u32 << 2).to_le_bytes());

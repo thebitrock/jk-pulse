@@ -226,7 +226,15 @@ pub fn show(
                     if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
                         act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
-                    value(ui, p, value_of(l, f, frame_of(f, s, info)));
+                    let frame = frame_of(f, s, info);
+                    let r = value(ui, p, value_of(l, f, frame));
+                    // Protocol 21 in full on hover (its name is short).
+                    if let Some((en, uk)) = match f.read(frame) {
+                        Value::Num(n) => f.note(n),
+                        Value::Text(_) => None,
+                    } {
+                        r.on_hover_text(l.t(en, uk));
+                    }
                 }),
             }
         }
@@ -277,11 +285,18 @@ pub(super) fn editing(
     let Some(f) = e.field() else { return };
     let c = e.check(s, info, name);
     let was = f.read(frame_of(f, s, info));
-    // A switch or a list is chosen, never typed.
-    let choices = match was {
+    // A switch or a list is chosen, never typed. The value chosen stays in the list when a
+    // newer info frame no longer offers it (its warning says so), so it is never unselected.
+    let mut choices = match was {
         Value::Num(n) => f.choices(info, n),
         Value::Text(_) => vec![],
     };
+    if let (false, Ok(Value::Num(n))) = (choices.is_empty(), f.parse(&e.text)) {
+        if !choices.iter().any(|c| c.0 as f64 == n) {
+            choices.push((n as u32, false));
+            choices.sort_unstable();
+        }
+    }
     let switch = matches!(f.words(), Some(Words::Switch | Words::YesNo));
     Frame::new().fill(p.bg).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -329,6 +344,10 @@ pub(super) fn editing(
                         "Інших значень ця BMS тут не дозволяє",
                     );
                     note(ui, p, none, 13.5);
+                }
+                // Protocol 21 in full (its name is short).
+                for (en, uk) in choices.iter().filter_map(|c| f.note(c.0 as f64)) {
+                    note(ui, p, l.t(en, uk), 13.5);
                 }
                 ui.add_space(4.0);
             }
@@ -639,6 +658,27 @@ mod tests {
         assert_eq!(e.text, "4");
         let v = e.check(SETTINGS, INFO, "JK-TEST").value.unwrap().unwrap();
         assert_eq!(f.request(&v), f.request(&f.parse("4").unwrap()));
+    }
+
+    /// A protocol chosen and ticked; then a newer info frame no longer offers it: the edit is
+    /// judged again, the tick lapses (it was for other warnings) and Write is off (I1).
+    #[test]
+    fn a_new_list_takes_the_tick_back() {
+        let f = field("uart1_protocol").unwrap();
+        let mut e = Edit::new(0, f, &f.read(INFO));
+        pick(&mut e, f, 4);
+        let c = e.check(SETTINGS, INFO, "JK-TEST");
+        e.understand(true, &c.warnings);
+        assert!(e.check(SETTINGS, INFO, "JK-TEST").can_write);
+        let mut newer = *INFO;
+        let b = jkpulse::fields::byte(Block::Info, 0x14B4);
+        newer[b..b + 4].copy_from_slice(&0b11u32.to_le_bytes()); // 0 and 1 only
+        let c = e.check(SETTINGS, &newer, "JK-TEST");
+        assert!(c.warnings.contains(&jkpulse::fields::Warning::NotOffered { value: 4 }));
+        assert!(!c.understood && !c.can_write, "{:?}", c.warnings);
+        // Ticked again for what is shown now: it may go.
+        e.understand(true, &c.warnings);
+        assert!(e.check(SETTINGS, &newer, "JK-TEST").can_write);
     }
 
     /// The bitmaps are read for the protocol lists, never rows of the Data group.

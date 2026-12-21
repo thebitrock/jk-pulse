@@ -16,9 +16,10 @@ pub enum Words {
     /// 0 No, 1 Yes: a label phrased as a negative ("… disabled") whose register meaning is not
     /// verified on a device, so it is not turned round.
     YesNo,
-    /// A name per value. `enabled`: the key of the info field whose bit n allows value n on
-    /// this BMS; with none, every name is offered but `HOST`'s.
-    Names { names: &'static [Name], enabled: Option<&'static str> },
+    /// A name per value; `hidden`: named too, but never offered (the BMS sets them itself).
+    /// `enabled`: the key of the info field whose bit n allows value n on this BMS; with none,
+    /// every one of `names` is offered.
+    Names { names: &'static [Name], hidden: &'static [Name], enabled: Option<&'static str> },
     /// The set bits by name; a bit with none as "bit N".
     Bits(&'static [Name]),
     /// The set bits as numbers, bit 0 being `from` (cells count from 1, protocols from 0).
@@ -31,8 +32,17 @@ const YES_NO: &[Name] = &[(0, "No", "Ні"), (1, "Yes", "Так")];
 /// Serial protocol 21: set by the BMS, never offered (not in the app's list either).
 pub const HOST: u32 = 21;
 
-/// The serial-port protocols: `serial-ports-and-can.md` §2 "Serial protocol list" (the vendor
-/// client's names, English build).
+/// Protocol 21 in a short name (`serial-ports-and-can.md` §2, its row 21); `HOST_NOTE` says it
+/// whole, under a list that holds it and on a row's hover (`Field::note`).
+pub static SET_BY_BMS: &[Name] =
+    &[(HOST, "Set by the BMS when the address is 0", "Ставить сама BMS, коли адреса 0")];
+pub const HOST_NOTE: (&str, &str) = (
+    "Not in the JK app's list: the BMS sets it on the second port when the pack address is 0",
+    "Немає у списку застосунку JK: BMS ставить його на другому порту, коли адреса батареї 0",
+);
+
+/// The serial-port protocols the JK app offers: `serial-ports-and-can.md` §2 "Serial protocol
+/// list" (the vendor client's names, English build), 0–20; 21 is `SET_BY_BMS`.
 pub static SERIAL: &[Name] = &[
     (0, "4G-GPS Remote module Common protocol V4.2", "4G-GPS Remote module Common protocol V4.2"),
     (1, "JK BMS RS485 Modbus V1.0", "JK BMS RS485 Modbus V1.0"),
@@ -67,11 +77,6 @@ pub static SERIAL: &[Name] = &[
     (18, "empty slot", "порожня позиція"),
     (19, "empty slot", "порожня позиція"),
     (20, "empty slot", "порожня позиція"),
-    (
-        HOST,
-        "Not in the JK app's list: set by the BMS on the second port when the pack address is 0",
-        "Немає у списку застосунку JK: BMS ставить його на другому порту, коли адреса батареї 0",
-    ),
 ];
 
 /// The CAN protocols: `serial-ports-and-can.md` §3 "CAN protocol numbers" (the vendor client's
@@ -118,9 +123,9 @@ pub static SOURCES: &[Name] = &[
     (0, "Off", "Вимкнено"),
     (1, "Low SOC", "Низький SOC"),
     (2, "Battery over-voltage", "Перенапруга батареї"),
-    (3, "Battery under-voltage", "Недонапруга батареї"),
+    (3, "Battery under-voltage", "Низька напруга батареї"),
     (4, "Cell over-voltage", "Перенапруга комірки"),
-    (5, "Cell under-voltage", "Недонапруга комірки"),
+    (5, "Cell under-voltage", "Низька напруга комірки"),
     (6, "Charge over-current", "Перевищення струму заряду"),
     (7, "Discharge over-current", "Перевищення струму розряду"),
     (8, "Battery over-temperature", "Перегрів батареї"),
@@ -136,12 +141,16 @@ pub static SOURCES: &[Name] = &[
 pub static CHARGE_STAGES: &[Name] =
     &[(0, "Bulk", "Основний"), (1, "Absorption", "Насичення"), (2, "Float", "Підтримка")];
 
-/// The balancing state (0x12A6): `register-map.md` §3, 0x12A6 (0–2); 3 from `capabilities.md`,
-/// frame 02 `equStatus` (the client's "ON" for 1, 2 and 3 alike).
+/// The balancing state (0x12A6), named by what the JK app's own UI does with it (app inventory
+/// §1.5: the balancing marker goes on the highest cell at 1, on the lowest at 2); 3 from
+/// `capabilities.md`, frame 02 `equStatus` (the client's "ON" for 1, 2 and 3 alike). The
+/// register map (§3, 0x12A6) words 1 and 2 otherwise ("charging cells", "discharging cells").
+/// Not confirmed on a device. The Cells page and the Overview read it from here
+/// (`gui::model::Balance`).
 pub static BALANCE_STATES: &[Name] = &[
     (0, "Off", "Вимкнено"),
-    (1, "Charging cells", "Заряджає комірки"),
-    (2, "Discharging cells", "Розряджає комірки"),
+    (1, "Discharging the highest cell", "Розряджає найвищу комірку"),
+    (2, "Charging the lowest cell", "Заряджає найнижчу комірку"),
     (3, "On", "Увімкнено"),
 ];
 
@@ -202,9 +211,9 @@ pub static USER_ALARMS_2: &[Name] = &[
     (5, "Discharge over-current", "Перевищення струму розряду"),
     (6, "Charge over-current", "Перевищення струму заряду"),
     (7, "Temperature sensor failure", "Несправність датчика температури"),
-    (8, "Charger communication failure", "Збій зв'язку із зарядним"),
+    (8, "Charger communication failure", "Збій зв'язку із зарядним пристроєм"),
     (10, "Heating relay failure", "Несправність реле підігріву"),
-    (11, "Charger failure", "Несправність зарядного"),
+    (11, "Charger failure", "Несправність зарядного пристрою"),
     (12, "Low-temperature heating failure", "Збій підігріву на холоді"),
     (13, "Heater failure", "Несправність нагрівача"),
 ];
@@ -246,6 +255,25 @@ fn indexes(n: u32, from: u32) -> Vec<String> {
 }
 
 impl Field {
+    /// A longer word on value `n`, for a note under its list and a row's hover: protocol 21's
+    /// (`HOST_NOTE`).
+    pub fn note(&self, n: f64) -> Option<(&'static str, &'static str)> {
+        match self.words()? {
+            Words::Names { hidden, .. } if hidden.iter().any(|x| x.0 as f64 == n) => {
+                (n == HOST as f64).then_some(HOST_NOTE)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `v` is a value this field's list (`choices`) does not offer on this BMS: a
+    /// protocol its info frame's bitmap does not allow, one the BMS only sets itself. For
+    /// `Field::warnings`; never for a typed field.
+    pub fn not_offered(&self, v: f64, info: &[u8; 300]) -> bool {
+        let list = matches!(self.words(), Some(Words::Names { .. }));
+        list && self.choices(info, v).contains(&(v as u32, false))
+    }
+
     /// How its values read in words: the table's (`coded`), else On / Off for a write that
     /// takes only 0 or 1 (a `Bit` field or a `Flag` write: `switch_ok`); `None`: plain numbers.
     pub fn words(&self) -> Option<Words> {
@@ -266,7 +294,7 @@ impl Field {
         Some(match words {
             Words::Switch => named(SWITCH),
             Words::YesNo => named(YES_NO),
-            Words::Names { names, .. } => named(names),
+            Words::Names { names, hidden, .. } => named(names).or_else(|| named(hidden)),
             Words::Bits(names) => code.map(|c| {
                 let bit = |b| name_of(names, b, uk).unwrap_or(format!("{} {b}", t("bit", "біт")));
                 set((0..32).filter(|b| c >> b & 1 == 1).map(bit).collect())
@@ -297,8 +325,8 @@ impl Field {
         }
         let mut v: Vec<(u32, bool)> = match self.words() {
             Some(Words::Switch | Words::YesNo) => vec![(0, true), (1, true)],
-            Some(Words::Names { names, enabled: None }) => {
-                names.iter().filter(|x| x.0 != HOST).map(|x| (x.0, true)).collect()
+            Some(Words::Names { names, enabled: None, .. }) => {
+                names.iter().map(|x| (x.0, true)).collect()
             }
             Some(Words::Names { enabled: Some(key), .. }) => {
                 let bits = match field(key).map(|b| b.read(info)) {
@@ -321,7 +349,7 @@ impl Field {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fields::{Block, FIELDS, byte};
+    use crate::fields::{Block, FIELDS, Warning, byte};
 
     fn info() -> [u8; 300] {
         *include_bytes!("../tests/vectors/v19.30-info.bin")
@@ -342,10 +370,17 @@ mod tests {
             assert_eq!(text(key, 22.0, false), "22 — unknown", "{key}");
             assert_eq!(text(key, 99.0, true), "99 — невідомо", "{key}");
         }
-        // The user's "UART2 21": now in words.
-        let host = text("uart2_protocol", 21.0, false);
-        assert!(host.starts_with("21 — Not in the JK app's list: set by the BMS"), "{host}");
-        assert!(text("uart2_protocol", 21.0, true).starts_with("21 — Немає у списку"));
+        // The user's "UART2 21": a short name, the whole sentence as its note; a serial port's
+        // only (M2: CAN and the sources hold no 21).
+        for key in ["uart1_protocol", "uart2_protocol", "uart3_protocol", "uart4_protocol"] {
+            assert_eq!(text(key, 21.0, false), "21 — Set by the BMS when the address is 0");
+            assert_eq!(text(key, 21.0, true), "21 — Ставить сама BMS, коли адреса 0");
+            assert_eq!(f(key).note(21.0), Some(HOST_NOTE), "{key}");
+            assert_eq!(f(key).note(4.0), None, "{key}");
+        }
+        assert!(HOST_NOTE.0.starts_with("Not in the JK app's list: the BMS sets it"));
+        assert!(HOST_NOTE.1.starts_with("Немає у списку застосунку JK"));
+        assert_eq!(f("can_protocol").note(21.0), None);
     }
 
     #[test]
@@ -371,8 +406,9 @@ mod tests {
         assert_eq!(text("charge_stage", 2.0, false), "2 — Float");
         assert_eq!(text("charge_stage", 1.0, true), "1 — Насичення");
         assert_eq!(text("charge_stage", 3.0, false), "3 — unknown");
-        assert_eq!(text("balance_state", 1.0, false), "1 — Charging cells");
-        assert_eq!(text("balance_state", 2.0, true), "2 — Розряджає комірки");
+        assert_eq!(text("balance_state", 1.0, false), "1 — Discharging the highest cell");
+        assert_eq!(text("balance_state", 2.0, true), "2 — Заряджає найнижчу комірку");
+        assert_eq!(text("balance_state", 3.0, false), "3 — On");
         assert_eq!(text("balance_state", 4.0, false), "4 — unknown");
         assert_eq!(text("port_switch", 0.0, false), "0 — CAN");
         assert_eq!(text("port_switch", 1.0, true), "1 — RS485");
@@ -472,6 +508,30 @@ mod tests {
         assert_eq!(f("uart4_protocol").choices(&j, 21.0).last(), Some(&(21, false)));
     }
 
+    /// A value the list does not offer warns (I1 of the Task 11 review): the tick, the send
+    /// gate and the CLI's `--confirm` all see it. A typed field never gets it.
+    #[test]
+    fn unoffered_value_warns() {
+        let (i, s) = (info(), *include_bytes!("../tests/vectors/v19.30-settings.bin"));
+        let warns = |key: &str, n: f64, i: &[u8; 300]| f(key).warnings(&Value::Num(n), &s, i);
+        let not = |n| Warning::NotOffered { value: n };
+        assert!(warns("uart1_protocol", 2.0, &i).contains(&not(2)), "0x14B4 lacks 2");
+        assert!(!warns("uart1_protocol", 4.0, &i).contains(&not(4)));
+        // UART2 at 21: the only value, and not one this BMS offers.
+        assert!(warns("uart2_protocol", 21.0, &i).contains(&not(21)));
+        // No bitmap: the app's list; 21 only the BMS sets.
+        assert!(!warns("uart4_protocol", 20.0, &i).contains(&not(20)));
+        assert!(warns("uart4_protocol", 21.0, &i).contains(&not(21)));
+        assert!(warns("buzzer_source", 15.0, &i).contains(&not(15)));
+        // Another info frame, another list: 4 is no longer offered.
+        let mut j = i;
+        j[byte(Block::Info, 0x14B4)..][..4].copy_from_slice(&0b11u32.to_le_bytes());
+        assert!(warns("uart1_protocol", 4.0, &j).contains(&not(4)));
+        // A switch, a typed number: never.
+        let any = |w: Vec<Warning>| w.iter().any(|w| matches!(w, Warning::NotOffered { .. }));
+        assert!(!any(warns("heating", 1.0, &i)) && !any(warns("cell_count", 16.0, &i)));
+    }
+
     #[test]
     fn switch_and_list_choices() {
         let i = info();
@@ -491,7 +551,10 @@ mod tests {
     fn every_list_is_whole() {
         for x in FIELDS {
             let names = match x.words() {
-                Some(Words::Names { names, enabled }) => {
+                Some(Words::Names { names, hidden, enabled }) => {
+                    for h in hidden {
+                        assert!(names.iter().all(|n| n.0 != h.0), "{}: {} twice", x.key, h.0);
+                    }
                     if let Some(k) = enabled {
                         let b = f(k);
                         assert!(b.block == Block::Info && b.write.is_none(), "{k}");

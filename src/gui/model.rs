@@ -73,8 +73,9 @@ pub struct Cell {
     pub is_max: bool,
 }
 
-/// Which way the BMS balances (`balance_state`). The app marks the cell being worked on: the
-/// highest one (`is_max`) for state 1, the lowest one (`is_min`) for state 2.
+/// Which way the BMS balances (`balance_state`), as `values::BALANCE_STATES` names it. The app
+/// marks the cell being worked on: the highest one (`is_max`) for state 1, the lowest one
+/// (`is_min`) for state 2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Balance {
     Off,
@@ -82,6 +83,8 @@ pub enum Balance {
     MaxDischarging,
     /// State 2: the lowest cell is being charged.
     MinCharging,
+    /// State 3: balancing, which way not said.
+    On,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,12 +125,14 @@ fn time_left(flow: Flow, amps: f64, remaining: f64, nominal: f64) -> Option<Dura
     (hours.is_finite() && hours > 0.0).then(|| Duration::from_secs_f64(hours * 3600.0))
 }
 
-/// `balance_state`: 1 and 2 as the app reads them; 0 and any state the map does not describe
-/// are Off. Both pages take it from here, so they agree.
+/// `balance_state` as the library's list names it (`values::BALANCE_STATES`, the test
+/// `balance_follows_the_library`); 0 and any state it does not name are Off. Both pages take it
+/// from here, so they agree.
 fn balance(t: &[u8; 300]) -> Balance {
     match num(t, "balance_state") as u32 {
         1 => Balance::MaxDischarging,
         2 => Balance::MinCharging,
+        3 => Balance::On,
         _ => Balance::Off,
     }
 }
@@ -366,8 +371,12 @@ mod tests {
         let t = with(T, "balance_state", &[2]);
         assert!(overview(&t, S).balancing);
         assert!(cells(&t).balancing);
-        // A state the map does not describe: neither page says balancing.
+        // State 3 balances, which way not said; a state the list does not name: neither page
+        // says balancing.
         let t = with(T, "balance_state", &[3]);
+        assert!(overview(&t, S).balancing && cells(&t).balancing);
+        assert_eq!(cells(&t).balance, Balance::On);
+        let t = with(T, "balance_state", &[4]);
         assert!(!overview(&t, S).balancing && !cells(&t).balancing);
         // The stage only while charging.
         let t = with(&amps(10_000), "charge_stage", &[0]);
@@ -435,6 +444,27 @@ mod tests {
         // A fault bit of a cell that is not in the mask shows nowhere.
         let t = with(&t, "cell_mask", &0b011u32.to_le_bytes());
         assert!(cells(&t).cells.iter().all(|c| !c.lead_fault));
+    }
+
+    /// The Cells page and the Overview read 0x12A6 as the library names it, for every named
+    /// state (I2 of the Task 11 review).
+    #[test]
+    fn balance_follows_the_library() {
+        let f = field("balance_state").unwrap();
+        let means = |b: Balance| match b {
+            Balance::Off => "Off",
+            Balance::MaxDischarging => "Discharging the highest cell",
+            Balance::MinCharging => "Charging the lowest cell",
+            Balance::On => "On",
+        };
+        for (code, en, _) in jkpulse::values::BALANCE_STATES {
+            let t = with(T, "balance_state", &[*code as u8]);
+            let c = cells(&t);
+            assert_eq!(means(c.balance), *en, "state {code}");
+            assert_eq!(f.word(*code as f64, false).as_deref(), Some(*en), "state {code}");
+            assert_eq!(c.balancing, *code != 0, "state {code}");
+            assert_eq!(overview(&t, S).balancing, *code != 0, "state {code}");
+        }
     }
 
     #[test]

@@ -23,7 +23,8 @@ const USAGE: &str = "usage:
   jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
   jkpulse keys                          every field key and command
   jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
-                                        a code with its name: `port_switch = 0 (CAN)`
+                                        a code with its name: `port_switch = 0 (CAN)`; the
+                                        value is the first word after `= `
   jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
                                         Ctrl-C
   jkpulse get NAME KEY...               the fields named, as `info` shows them
@@ -454,28 +455,43 @@ fn set(
     service: Option<&str>,
 ) -> Result<(), String> {
     let f = known(key)?;
-    let w = f.write.as_ref().ok_or_else(|| format!("{key} is read only"))?;
     let v = f.parse(value)?;
     let req = f.request(&v)?;
     let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block], true)?;
     let settings = *d.frame(Block::Settings).expect("waited for");
     let info = *d.frame(Block::Info).expect("waited for");
-    let frame = d.frame(f.block).expect("waited for");
-    let was = worded(f, &f.read(frame), f.show(frame, false));
-    let warnings = f.warnings(&v, &settings, &info);
-    println!("{key}: {was} → {}", worded(f, &v, shown(f, &v)));
-    if !w.verified {
-        println!("note: write 0x{:02X} has not been tried on a device yet", w.code);
+    let name = d.found.name.clone();
+    let (lines, ok) = before_set(f, &v, (&settings, &info), confirm, service, &name);
+    for l in lines {
+        println!("{l}");
     }
-    if let Some(c) = consequence(w.guard) {
-        println!("{c}");
-    }
-    for x in &warnings {
-        println!("warning: {}", x.text(false));
-    }
-    let name = &d.found.name;
-    guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, key, name))?;
+    ok?;
     d.send(req, Some((f, &v)))
+}
+
+/// What `set` prints before it sends `v` to `f`, judged with the frames read (`settings`,
+/// `info`): was → becomes, the notes, the consequence, every warning; and whether it may send:
+/// the guards (`guard_ok`), `Err` with the flag that is missing.
+fn before_set(
+    f: &Field,
+    v: &Value,
+    (settings, info): (&[u8; 300], &[u8; 300]),
+    confirm: Option<&str>,
+    service: Option<&str>,
+    name: &str,
+) -> (Vec<String>, Result<(), String>) {
+    let Some(w) = f.write.as_ref() else { return (vec![], Err(format!("{} is read only", f.key))) };
+    let frame = if f.block == Block::Info { info } else { settings };
+    let was = worded(f, &f.read(frame), f.show(frame, false));
+    let warnings = f.warnings(v, settings, info);
+    let mut lines = vec![format!("{}: {was} → {}", f.key, worded(f, v, shown(f, v)))];
+    if !w.verified {
+        lines.push(format!("note: write 0x{:02X} has not been tried on a device yet", w.code));
+    }
+    lines.extend(consequence(w.guard));
+    lines.extend(warnings.iter().map(|x| format!("warning: {}", x.text(false))));
+    let ok = guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, f.key, name));
+    (lines, ok)
 }
 
 /// A number typed with `,` or `.` as the decimal point.
@@ -748,9 +764,6 @@ mod tests {
         let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
         let settings: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-settings.bin");
         let at = |key: &str, frame: &[u8; 300]| line(field(key).unwrap(), frame, false);
-        let host = at("uart2_protocol", &info);
-        assert!(host.starts_with("uart2_protocol = 21 (Not in the JK app's list: "), "{host}");
-        assert!(host.ends_with(" when the pack address is 0)"), "{host}");
         assert_eq!(at("uart1_protocol", &info), "uart1_protocol = 1 (JK BMS RS485 Modbus V1.0)");
         assert_eq!(at("buzzer_source", &info), "buzzer_source = 9 (MOSFET over-temperature)");
         let allowed = "uart1_protocols = 59131 (0, 1, 3–7, 9, 10, 13–15)";
@@ -765,10 +778,42 @@ mod tests {
         let t = telemetry();
         assert_eq!(at("charge_mos_on", &t), "charge_mos_on = 1 (On)");
         assert_eq!(at("alarms", &t), "alarms = 0 (none)");
-        // `set`'s was → becomes: the value typed named the same way.
+        // `set`'s was → becomes: the value typed named the same way. The vector's UART2 at 21,
+        // which only the BMS sets: its short name.
+        assert_eq!(
+            at("uart2_protocol", &info),
+            "uart2_protocol = 21 (Set by the BMS when the address is 0)"
+        );
         let f = field("uart1_protocol").unwrap();
         let v = f.parse("4").unwrap();
         assert_eq!(worded(f, &v, shown(f, &v)), "4 (PACE_RS485_Modbus_V1.3)");
+    }
+
+    /// A protocol this BMS does not offer for the port (0x14B4 does not enable 2): `set` names
+    /// why and sends nothing without `--confirm`; one it offers, only the Careful confirm.
+    #[test]
+    fn set_of_an_unoffered_protocol_needs_confirm() {
+        let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        let settings: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-settings.bin");
+        let f = field("uart1_protocol").unwrap();
+        let frames = (&settings, &info);
+        let (lines, ok) = before_set(f, &f.parse("2").unwrap(), frames, None, None, "JK-TEST");
+        assert_eq!(lines[0], "uart1_protocol: 1 (JK BMS RS485 Modbus V1.0) → 2 (NIU U SERIES)");
+        let why = "warning: This BMS does not offer 2 here";
+        assert!(lines.iter().any(|l| l.starts_with(why)), "{lines:?}");
+        assert_eq!(ok, Err("not sent: a Careful field needs --confirm uart1_protocol".into()));
+        let confirmed = before_set(f, &f.parse("2").unwrap(), frames, Some(f.key), None, "");
+        assert_eq!(confirmed.1, Ok(()));
+        let (lines, _) = before_set(f, &f.parse("4").unwrap(), frames, None, None, "JK-TEST");
+        assert!(lines.iter().all(|l| !l.contains("does not offer")), "{lines:?}");
+        // A Normal field with a list: its own list's value is free, one outside it is not.
+        let f = field("buzzer_source").unwrap();
+        let (_, ok) = before_set(f, &f.parse("4").unwrap(), frames, None, None, "JK-TEST");
+        assert_eq!(ok, Ok(()));
+        let (lines, ok) = before_set(f, &f.parse("15").unwrap(), frames, None, None, "JK-TEST");
+        assert!(lines.iter().any(|l| l.contains("does not offer 15")), "{lines:?}");
+        let warned = "not sent: a write with a warning needs --confirm buzzer_source";
+        assert_eq!(ok, Err(warned.into()));
     }
 
     /// Settings frame with `balance_trigger_delta` (0x1014, u32 mV) = `mv`.

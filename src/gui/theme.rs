@@ -277,6 +277,12 @@ pub fn value(ui: &mut egui::Ui, p: Pal, text: impl Into<String>) -> egui::Respon
     ui.add(egui::Label::new(t).truncate())
 }
 
+/// A row's value that wraps instead (a bitmask's names: none of them may be cut off).
+pub fn value_wrap(ui: &mut egui::Ui, p: Pal, text: impl Into<String>) -> egui::Response {
+    let t = RichText::new(text).size(14.5).family(bold()).color(p.text);
+    ui.add(egui::Label::new(t).wrap())
+}
+
 /// A muted line of text `size` px high (a note, an explanation).
 pub fn note(ui: &mut egui::Ui, p: Pal, text: impl Into<String>, size: f32) {
     ui.label(RichText::new(text).size(size).color(p.muted));

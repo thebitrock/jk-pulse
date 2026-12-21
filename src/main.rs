@@ -113,6 +113,8 @@ fn die(msg: &str) -> ! {
 
 fn main() {
     if std::env::args().len() == 1 {
+        #[cfg(windows)]
+        free_own_console();
         gui::run();
         return;
     }
@@ -142,6 +144,21 @@ fn main() {
     };
     if let Err(e) = r {
         die(&e);
+    }
+}
+
+/// Started with no arguments by a double click, the program got a console of its own from
+/// Windows, which would stay open beside the window and close it with itself: let it go. A
+/// console shared with another process (the terminal it was started from) is kept, so a run
+/// from a terminal keeps its output.
+#[cfg(windows)]
+fn free_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+    let mut ids = [0u32; 2];
+    // SAFETY: the buffer holds the 2 process ids its length says.
+    if unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) } == 1 {
+        // SAFETY: no handle of the console is held here.
+        unsafe { FreeConsole() };
     }
 }
 

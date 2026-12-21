@@ -16,6 +16,10 @@ egui_plot = "0.39.0"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 
+[target.'cfg(windows)'.dependencies]
+# A double-clicked jkpulse.exe lets go of the console Windows opened for it (main.rs).
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 # vendored: this PC has no dbus-1 headers

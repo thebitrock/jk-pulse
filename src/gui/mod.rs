@@ -2051,6 +2051,15 @@ mod tests {
         assert!(hub.devices[0].last_sent.is_some(), "a new edit");
     }
 
+    /// The field reference names the window's pages as the window does (`help::PAGES`).
+    #[test]
+    fn reference_names_the_windows_pages() {
+        let pages = [Page::Settings, Page::Status, Page::Cells, Page::Device, Page::Service];
+        let titles = |l| pages.map(|p| p.title(l));
+        assert_eq!(jkpulse::help::PAGES.map(|n| n.0), titles(Lang::En));
+        assert_eq!(jkpulse::help::PAGES.map(|n| n.1), titles(Lang::Uk));
+    }
+
     /// The Settings page draws every group, an edit of each kind and in each stage, in both
     /// languages; and with no device or no frames.
     #[test]

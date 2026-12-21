@@ -111,6 +111,14 @@ On Linux a C compiler is all it needs besides Rust: libdbus is built from its ve
 CI installs no packages. Releases: push a tag `vX.Y.Z`; `.github/workflows/build.yml` tests and
 builds every target and publishes a pre-release only when all of them succeeded.
 
+### 📖 Field reference and troubleshooting
+
+- **Every field and command**, with the help the window shows behind its "i" button, by page and
+  group: [English](docs/fields.md) · [Українська](docs/fields.uk.md). It is generated from the
+  source, and a test fails when it is out of date.
+- **Troubleshooting** (nothing found, a link that drops, Linux, Windows, macOS):
+  [English](docs/troubleshooting.md) · [Українська](docs/troubleshooting.uk.md).
+
 ### ⌨️ Command line
 
 ```
@@ -272,6 +280,14 @@ cargo test
 На Linux, крім Rust, потрібен лише компілятор C: libdbus збирається з вбудованого коду, а CI не
 встановлює жодних пакетів. Випуск: надішліть тег `vX.Y.Z`; `.github/workflows/build.yml` тестує й
 збирає всі цілі та публікує попередню версію, лише коли всі вдалися.
+
+### 📖 Довідник полів і усунення несправностей
+
+- **Усі поля й команди** з довідкою, яку вікно показує за значком «i», за сторінками й групами:
+  [English](docs/fields.md) · [Українська](docs/fields.uk.md). Його створюють з коду, а тест
+  падає, коли він застарів.
+- **Усунення несправностей** (нічого не знайдено, зв'язок обривається, Linux, Windows, macOS):
+  [English](docs/troubleshooting.md) · [Українська](docs/troubleshooting.uk.md).
 
 ### ⌨️ Командний рядок
 

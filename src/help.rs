@@ -9,7 +9,10 @@
 //! expected (read from the firmware or the app, not watched), or guessed (the text then says the
 //! meaning is not confirmed). The article's suggested values are not repeated here.
 
-use crate::fields::{Guard, Kind, command, field, unit_uk};
+use crate::fields::{
+    COMMANDS, FIELDS, Field, Guard, Kind, command, field, group_uk, settings_groups, unit_uk,
+};
+use crate::values::{Name, Words};
 
 /// How sure the help's account of the value is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +113,222 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
         .into());
     }
     Some(out.join(" · "))
+}
+
+/// The window's pages that show fields or commands, as its tabs name them (English,
+/// Ukrainian), in the order of the reference (`reference_markdown`).
+pub const PAGES: [(&str, &str); 5] = [
+    ("Settings", "Налаштування"),
+    ("Status", "Стан"),
+    ("Cells", "Комірки"),
+    ("Device", "Пристрій"),
+    ("Service", "Сервіс"),
+];
+
+/// The numbered fields that share `f`'s entry (`f` alone when it has no family), in table order.
+fn family(f: &Field) -> Vec<&'static Field> {
+    let stem = entry_key(f.key);
+    FIELDS.iter().filter(|g| entry_key(g.key) == stem).collect()
+}
+
+/// The values of a coded field in words: a switch's, a list's (the names the BMS sends but the
+/// window never offers marked) or a bitmask's bits; a long list folded. Empty for a plain
+/// number, and for a bitmask of numbers (its text says how it reads).
+fn values(f: &Field, uk: bool) -> String {
+    let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
+    let name = |n: &Name| if uk { n.2 } else { n.1 };
+    let (lead, rows): (&str, Vec<(String, String)>) = match f.words() {
+        Some(Words::Switch | Words::YesNo) => {
+            let word = |n: u8| f.word(n.into(), uk).unwrap_or_default();
+            (t("Values", "Значення"), (0..2).map(|n| (n.to_string(), word(n))).collect())
+        }
+        Some(Words::Names { names, hidden, .. }) => {
+            let never = t(" (never offered)", " (не пропонується)");
+            let shown = names.iter().map(|n| (n, ""));
+            let mut all: Vec<_> = shown.chain(hidden.iter().map(|n| (n, never))).collect();
+            all.sort_by_key(|(n, _)| n.0);
+            let row = |(n, mark): (&Name, &str)| {
+                (n.0.to_string(), format!("{}{mark}", name(n)))
+            };
+            (t("Values", "Значення"), all.into_iter().map(row).collect())
+        }
+        Some(Words::Bits(names)) => {
+            let row = |n: &Name| (format!("{} {}", t("bit", "біт"), n.0), name(n).to_string());
+            (t("Bits", "Біти"), names.iter().map(row).collect())
+        }
+        _ => return String::new(),
+    };
+    let line = |(n, w): &(String, String)| format!("{n} — {w}");
+    match rows.len() {
+        0..=4 => {
+            let all: Vec<_> = rows.iter().map(line).collect();
+            format!("**{lead}:** {}", all.join(" · "))
+        }
+        n => {
+            let all: Vec<_> = rows.iter().map(|r| format!("- {}", line(r))).collect();
+            match n {
+                0..=8 => format!("**{lead}:**\n\n{}", all.join("\n")),
+                _ => format!(
+                    "<details>\n<summary>{lead} ({n})</summary>\n\n{}\n\n</details>",
+                    all.join("\n")
+                ),
+            }
+        }
+    }
+}
+
+/// The key line of an entry: the key in code; a family's first and last key, how many there
+/// are and their registers (all of them when five or fewer, else the first and the last).
+fn keys_line(members: &[&Field], uk: bool) -> String {
+    let (first, last) = (members[0], members[members.len() - 1]);
+    if members.len() == 1 {
+        return format!("`{}`", first.key);
+    }
+    let reg = |f: &Field| format!("0x{:04X}", f.addr);
+    let at = match members.len() {
+        0..=5 => members.iter().map(|f| reg(f)).collect::<Vec<_>>().join(", "),
+        _ => format!("{} … {}", reg(first), reg(last)),
+    };
+    let (keys, registers) = if uk { ("ключів", "регістри") } else { ("keys", "registers") };
+    format!("`{}` … `{}` ({keys}: {}; {registers} {at})", first.key, last.key, members.len())
+}
+
+/// One entry: the label, the key line, the help text, the values, the facts line in small type.
+fn entry(out: &mut String, uk: bool, label: &str, keys: &str, key: &str, values: &str) {
+    *out += &format!("### {label}\n\n{keys}\n\n");
+    if let Some(h) = help(key) {
+        *out += &format!("{}\n\n", if uk { h.text.1 } else { h.text.0 });
+    }
+    if !values.is_empty() {
+        *out += &format!("{values}\n\n");
+    }
+    if let Some(line) = facts(key, uk) {
+        *out += &format!("<sub>{line}</sub>\n\n");
+    }
+}
+
+/// The field reference as a Markdown page (`docs/fields.md`, Ukrainian `docs/fields.uk.md`):
+/// every field by the window's page and group, then every command, each with its help text, its
+/// values in words and its facts line. Generated: the test `docs_are_current` keeps the files
+/// equal to this.
+pub fn reference_markdown(uk: bool) -> String {
+    let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
+    // The sections: (page, group); the Service page has no group, its commands are the section.
+    let mut sections: Vec<(usize, Option<&'static str>)> =
+        settings_groups().map(|g| (0, Some(g))).collect();
+    sections.extend([(1, Some("Status")), (2, Some("Cells")), (3, Some("Device")), (4, None)]);
+    // The section's name, and its anchor (ASCII, one for both languages).
+    let named = |&(page, group): &(usize, Option<&'static str>)| {
+        let (en, ukr) = PAGES[page];
+        let sub = match (page, group) {
+            (0, Some(g)) => Some((g, group_uk(g))),
+            (4, _) => Some(("Commands", "Команди")),
+            _ => None,
+        };
+        let title = match sub {
+            Some((e, u)) => format!("{}: {}", t(en, ukr), t(e, u)),
+            None => t(en, ukr).to_string(),
+        };
+        let id = [Some(en), sub.map(|s| s.0)].into_iter().flatten().collect::<Vec<_>>();
+        (title, id.join("-").to_lowercase().replace(' ', "-"), sub.map(|s| t(s.0, s.1)))
+    };
+
+    let mut toc = String::new();
+    for (page, group) in [0, 1, 2, 3, 4].map(|p| (p, sections.iter().filter(move |s| s.0 == p))) {
+        let links: Vec<_> = group
+            .map(|s| {
+                let (title, id, sub) = named(s);
+                format!("[{}](#{id})", sub.filter(|_| s.0 == 0).unwrap_or(&title))
+            })
+            .collect();
+        toc += &match page {
+            0 => format!("- **{}**: {}\n", t(PAGES[0].0, PAGES[0].1), links.join(" · ")),
+            _ => format!("- {}\n", links.join(" · ")),
+        };
+    }
+
+    let mut body = String::new();
+    for s in &sections {
+        let (title, id, _) = named(s);
+        body += &format!("## <a id=\"{id}\"></a>{title}\n\n");
+        match s.1 {
+            Some(g) => {
+                for f in FIELDS.iter().filter(|f| f.group == g) {
+                    let members = family(f);
+                    if members[0].key != f.key {
+                        continue; // a numbered family has one entry, at its first key
+                    }
+                    let label = match members.len() {
+                        1 => t(f.label.0, f.label.1).to_string(),
+                        _ => {
+                            let l = t(f.label.0, f.label.1);
+                            l.trim_end_matches(|c: char| c.is_ascii_digit() || c == ' ').into()
+                        }
+                    };
+                    entry(&mut body, uk, &label, &keys_line(&members, uk), f.key, &values(f, uk));
+                }
+            }
+            None => {
+                for c in COMMANDS {
+                    let label = t(c.label.0, c.label.1);
+                    entry(&mut body, uk, label, &format!("`{}`", c.key), c.key, "");
+                }
+            }
+        }
+    }
+
+    let head = t(
+        "# JK Pulse: every field and command\n\n\
+         [Українська](fields.uk.md)\n\n\
+         > Generated from `src/help.rs` by `JKPULSE_WRITE_DOCS=1 cargo test docs_are_current`; \
+         do not edit by hand.\n\n\
+         The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the \
+         text the window shows behind the \"i\" button by its label (`jkpulse keys KEY` prints it \
+         too). The entries follow the window's pages: the Settings page by group, then Status, \
+         Cells, Device, and the commands of the Service page. A numbered family such as \
+         `cell_01` … `cell_32` has one entry; the register in its small line is its first \
+         key's.\n\n\
+         **The small line under an entry**, taken from the field table:\n\n\
+         - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside \
+         it only gets a warning: the BMS is the judge.\n\
+         - *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the \
+         consequence and asks for the tick \"I understand\"); *Service* (the device's name must \
+         be typed). *Not verified*: that write was not yet tried on a device.\n\
+         - *register* (the address of the value in the BMS, and the bit when the field is one \
+         bit of a word) and *code* (the JK02 write code).\n\
+         - *meaning*: how sure the text is. *Seen on a device*; *not checked on a device* (read \
+         from the firmware or the app); *not confirmed* (a guess, which the text says).\n\n\
+         \"Seen on a device\" and \"verified\" refer to a JK-PB2A16S20P with firmware V19.30; \
+         another model or firmware may differ. The protocol itself is written down at \
+         [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).\n\n\
+         ## Contents\n\n",
+        "# JK Pulse: усі поля й команди\n\n\
+         [English](fields.md)\n\n\
+         > Створено з `src/help.rs` командою `JKPULSE_WRITE_DOCS=1 cargo test docs_are_current`; \
+         вручну не редагувати.\n\n\
+         Показники, налаштування й команди BMS JK-PB, які знає JK Pulse, кожне з текстом, що \
+         вікно показує за значком «i» біля назви (`jkpulse keys KEY` друкує його англійською). \
+         Записи \
+         йдуть за сторінками вікна: сторінка «Налаштування» за групами, потім «Стан», \
+         «Комірки», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
+         `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
+         **Малий рядок під записом** береться з таблиці полів:\n\n\
+         - *одиниця або межі*: що приймає прошивка, в одиниці, яку показано. Значення поза \
+         межами лише викликає попередження: суддя — BMS.\n\
+         - *лише читання* або рівень захисту запису: *звичайний*; *обережний* (вікно показує \
+         наслідок і просить позначку «Я розумію»); *службовий* (потрібно ввести назву \
+         пристрою). *Не перевірено*: цей запис ще не пробували на пристрої.\n\
+         - *регістр* (адреса значення в BMS, і біт, коли поле — один біт слова) та *код* (код \
+         запису JK02).\n\
+         - *зміст*: наскільки певний текст. *Перевірено на пристрої*; *на пристрої не \
+         перевірено* (з прошивки чи застосунку); *не підтверджено* (здогад, про що каже \
+         текст).\n\n\
+         «Перевірено на пристрої» і «перевірено» стосуються JK-PB2A16S20P з прошивкою V19.30; \
+         інша модель чи прошивка можуть відрізнятися. Сам протокол описано на \
+         [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).\n\n\
+         ## Зміст\n\n",
+    );
+    format!("{head}{toc}\n{body}").trim_end().to_string() + "\n"
 }
 
 use Sure::{Expected as E, Guessed as G, Verified as V};
@@ -1797,5 +2016,59 @@ mod tests {
         assert!(uk("uart1_protocol").contains("може перестати чути BMS"));
         // The emergency start's bypass of a protection is not seen: hedged.
         assert!(en("emergency_duration").contains("(from the firmware; not tried on a device)"));
+    }
+
+    /// The reference has every key once (a numbered family at its first and last key), every
+    /// link of its contents leads to a section, and it links nothing but the protocol docs.
+    #[test]
+    fn reference_is_complete_and_linked() {
+        for uk in [false, true] {
+            let md = reference_markdown(uk);
+            // The sections, after the header (whose example names `cell_01` too).
+            let sections = &md[md.find("## <a id=").unwrap()..];
+            for k in keys() {
+                let members = field(k).map_or(1, |f| family(f).len());
+                let at_end = |f: &Field| family(f).first().is_some_and(|m| m.key == k)
+                    || family(f).last().is_some_and(|m| m.key == k);
+                let listed = members == 1 || field(k).is_some_and(at_end);
+                let n = sections.matches(&format!("`{k}`")).count();
+                assert_eq!(n, usize::from(listed), "{k} (Ukrainian: {uk})");
+            }
+            for link in md.split("](#").skip(1) {
+                let id = link.split(')').next().unwrap();
+                assert!(md.contains(&format!("<a id=\"{id}\"></a>")), "no section {id}");
+            }
+            assert!(!md.to_lowercase().contains("solar"));
+            let ours = md.matches("https://github.com/thebitrock/jkbms").count();
+            let links = md.matches("http").count();
+            assert_eq!((links, ours), (1, 1), "the only link out is the protocol docs");
+            assert!(md.contains("V19.30") && md.contains("JKPULSE_WRITE_DOCS=1"));
+        }
+    }
+
+    /// The committed references (`docs/fields.md`, `docs/fields.uk.md`) are what
+    /// `reference_markdown` renders now: a help text, a label or a table row changed without
+    /// regenerating them fails here. `JKPULSE_WRITE_DOCS=1` writes them instead.
+    #[test]
+    fn docs_are_current() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/docs");
+        let write = std::env::var("JKPULSE_WRITE_DOCS").is_ok_and(|v| v == "1");
+        for (name, uk) in [("fields.md", false), ("fields.uk.md", true)] {
+            let (path, want) = (format!("{dir}/{name}"), reference_markdown(uk));
+            if write {
+                std::fs::write(&path, &want).unwrap();
+                continue;
+            }
+            // A checkout may have turned the line ends into CRLF (Windows, autocrlf).
+            let have = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+            let have = have.replace("\r\n", "\n");
+            let at = have.lines().zip(want.lines()).position(|(a, b)| a != b);
+            let at = at.map_or("the end".into(), |n| format!("line {}", n + 1));
+            assert!(
+                have == want,
+                "docs/{name} is not what src/help.rs renders (first difference at {at}); \
+                 run JKPULSE_WRITE_DOCS=1 cargo test docs_are_current"
+            );
+        }
     }
 }

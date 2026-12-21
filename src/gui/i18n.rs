@@ -63,30 +63,11 @@ impl Lang {
         }
     }
 
-    /// A group name of the field table (English) in this language; the settings groups' short
-    /// Ukrainian names are the approved mock-up's.
+    /// A group name of the field table (English) in this language (`fields::group_uk`).
     pub fn group(self, g: &str) -> &str {
-        if self == Lang::En {
-            return g;
-        }
-        match g {
-            "Cells" => "Комірки",
-            "Status" => "Стан",
-            "Basic" => "Основні",
-            "Active Balancer" => "Балансир",
-            "Voltage" => "Напруга",
-            "Current" => "Струм",
-            "Temperature" => "Температура",
-            "Short Circuit" => "Коротке замикання",
-            "Heating" => "Нагрів",
-            "Alarm and Emergency" => "Тривоги, аварійний пуск",
-            "Smart Sleep" => "Сон",
-            "Data and Communication" => "Зв'язок",
-            "Charge Control" => "Заряд",
-            "Factory" => "Заводські",
-            "Wire Resistance" => "Опір дротів",
-            "Device" => "Пристрій",
-            _ => g,
+        match self {
+            Lang::En => g,
+            Lang::Uk => jkpulse::fields::group_uk(g),
         }
     }
 }

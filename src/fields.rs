@@ -167,6 +167,37 @@ pub enum Warning {
     NotOffered { value: u32 },
 }
 
+/// A group name of the table (English) as the Ukrainian pages write it; the settings groups'
+/// short names are the approved mock-up's. An unknown name stays as it is.
+pub fn group_uk(g: &str) -> &str {
+    match g {
+        "Cells" => "Комірки",
+        "Status" => "Стан",
+        "Basic" => "Основні",
+        "Active Balancer" => "Балансир",
+        "Voltage" => "Напруга",
+        "Current" => "Струм",
+        "Temperature" => "Температура",
+        "Short Circuit" => "Коротке замикання",
+        "Heating" => "Нагрів",
+        "Alarm and Emergency" => "Тривоги, аварійний пуск",
+        "Smart Sleep" => "Сон",
+        "Data and Communication" => "Зв'язок",
+        "Charge Control" => "Заряд",
+        "Factory" => "Заводські",
+        "Wire Resistance" => "Опір дротів",
+        "Device" => "Пристрій",
+        _ => g,
+    }
+}
+
+/// The groups of the Settings page in the app's order: those with fields outside the
+/// telemetry, but the Device group (its own page: the passcodes).
+pub fn settings_groups() -> impl Iterator<Item = &'static str> {
+    let here = |g: &&str| FIELDS.iter().any(|f| f.group == *g && f.block != Block::Telemetry);
+    GROUPS.iter().copied().filter(|&g| g != DEVICE).filter(here)
+}
+
 /// A unit as the Ukrainian page writes it.
 pub fn unit_uk(unit: &str) -> &str {
     match unit {

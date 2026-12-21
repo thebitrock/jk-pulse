@@ -1,0 +1,71 @@
+# JK Pulse: troubleshooting
+
+[Українська](troubleshooting.uk.md) · [Field reference](fields.md)
+
+JK Pulse finds no battery, will not connect, or the link keeps dropping. Go from the top: the first
+cause is the most common one.
+
+## One connection at a time
+
+A JK BMS takes **one** Bluetooth connection. While the JK phone app (or any other client, or a second
+JK Pulse) is connected to it, the BMS stops advertising and the search does not show it. Close the
+other client and search again. The other way round too: while JK Pulse is
+connected, the JK app cannot connect.
+
+## The search finds nothing
+
+The window says so under the search, and `jkpulse scan` says `no JK-BMS seen`. Check, in this order:
+
+1. The other client is closed (above).
+2. The battery is on, and this computer is close to it: bring it closer.
+3. Bluetooth is on in the system settings, and the computer has an adapter.
+4. Your system's notes below.
+
+## Linux
+
+- `bluetoothd` must be running (`systemctl status bluetooth`) and the adapter on: `bluetoothctl show`
+  says `Powered: yes`. No root is needed, and the window needs a desktop session (X11 or Wayland)
+  with OpenGL.
+- JK Pulse does not use BlueZ's D-Bus GATT client. With BlueZ 5.88 it connects to these modules and
+  then lists **no services** for them, so JK Pulse speaks ATT itself over its own socket (a
+  normal user may open it). It still needs `bluetoothd` for the adapter and for the search.
+- **A link that drops in its first seconds** is a weak signal meeting a short timeout: the kernel opens
+  a Bluetooth LE link with a supervision timeout of 420 ms, and the BMS asks for 5 s only about three
+  seconds after the connection. Raise the default in `/etc/bluetooth/main.conf`:
+
+  ```ini
+  [LE]
+  ConnectionSupervisionTimeout=500
+  ```
+
+  (500 is 5 s, in units of 10 ms), then restart `bluetoothd` (`sudo systemctl restart bluetooth`).
+  JK Pulse also retries a failed connect or an early drop by itself.
+- **A weak signal is the usual cause of drops.** The search list shows each battery's RSSI. On the
+  bench a link at about −65 dBm was stable; at about −86 dBm it was not. Bring the computer (or a
+  USB Bluetooth adapter) closer to the battery.
+
+## Windows
+
+- The program is not signed, so SmartScreen warns: choose to run it anyway.
+- Bluetooth must be on in the system settings.
+- The Windows build has not been run against a BMS yet. If scanning or connecting fails, open an issue
+  with what you saw.
+- A module with two `FFE1` characteristics (some newer ones) does not work through the Bluetooth
+  library JK Pulse uses on Windows and macOS yet (it says "this module has separate write and notify
+  FFE1 characteristics"); on Linux it does.
+
+## macOS
+
+- Allow Bluetooth for the terminal you start JK Pulse from (System Settings, Privacy & Security,
+  Bluetooth).
+- The program is not signed or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
+- The id `scan` shows is a CoreBluetooth UUID, not an address.
+- The macOS build has not been run against a BMS yet; see the Windows note on `FFE1`.
+
+## Still stuck
+
+Open an issue with your system, the BMS model and firmware (the Overview page shows them), and what
+the window or `jkpulse scan` said. Leave out the BMS's serial number and passcodes.
+
+The protocol itself, with what was seen on a device, is written down at
+[github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).

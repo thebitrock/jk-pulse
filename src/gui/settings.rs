@@ -12,7 +12,7 @@ use super::i18n::Lang;
 use super::model::value_of;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
-use jkpulse::fields::{Block, Enc, FIELDS, Field, GROUPS, Guard, Kind, Value, field};
+use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Value, field};
 use jkpulse::frame::{AckStatus, read_settings};
 use jkpulse::guard::Missing;
 use jkpulse::hub::{Device, Hub, LinkState, WriteState};
@@ -48,8 +48,7 @@ pub fn opened(hub: &mut Hub, i: usize, now: Instant) {
 /// The groups of this page in the app's order: those with fields outside the telemetry, but
 /// the Device group (its own page: the passcodes).
 pub fn groups() -> impl Iterator<Item = &'static str> {
-    let here = |g: &&str| FIELDS.iter().any(|f| f.group == *g && f.block != Block::Telemetry);
-    GROUPS.iter().copied().filter(|&g| g != "Device").filter(here)
+    jkpulse::fields::settings_groups()
 }
 
 /// What a click asks for, done once the page is drawn (`apply`).

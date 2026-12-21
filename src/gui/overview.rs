@@ -82,7 +82,8 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     ui.columns(3, |c| {
         let v = format!("{:.2} {}", o.volts, l.unit("V"));
         let i = |key| move |ui: &mut egui::Ui, r: &egui::Response| help::beside(ui, p, l, key, r);
-        // Room for the «i» right of each name: a long one ("Current, limit 100 A") is cut.
+        // Room for the «i» right of each name; a long one ("Current, limit 100 A") gets it by
+        // its value instead.
         let room = help::SIZE + c[0].spacing().item_spacing.x;
         big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v, room, i("pack_voltage"));
         let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));

@@ -9,6 +9,8 @@ use eframe::egui::{
     self, Align2, FontFamily, FontId, Frame, Margin, Popup, PopupCloseBehavior, Rect, Response,
     RichText, Sense, Stroke, pos2, vec2,
 };
+use super::settings::label;
+use jkpulse::fields::{command, field};
 use jkpulse::help::{facts, help};
 
 /// The «i»'s circle: no taller than a 14.5 px label's line, so no card row grows by it.
@@ -42,11 +44,22 @@ pub fn beside(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, label: &Response) {
     }
 }
 
-/// The «i» in `rect` with its response `r`, and its popup. Hover: «Докладніше» / "More".
+/// What a screen reader says for `key`'s «i»: "More: " and the field's or command's label.
+fn spoken(l: Lang, key: &str) -> String {
+    let name = match (field(key), command(key)) {
+        (Some(f), _) => label(l, f),
+        (_, Some(c)) => l.t(c.label.0, c.label.1).into(),
+        _ => String::new(),
+    };
+    format!("{}: {name}", l.t("More", "Докладніше"))
+}
+
+/// The «i» in `rect` with its response `r`, and its popup. Hover: «Докладніше» / "More"; its
+/// accessible name says which field (`spoken`).
 fn draw(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, rect: Rect, r: Response) {
     let Some(h) = help(key) else { return };
     let more = l.t("More", "Докладніше");
-    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, more));
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, spoken(l, key)));
     let open = Popup::is_id_open(ui.ctx(), id(key));
     let fg = if open || r.hovered() || r.has_focus() { p.accent } else { p.muted };
     let g = ui.painter();
@@ -139,6 +152,34 @@ mod tests {
             }
         }
         (height, circle, texts)
+    }
+
+    /// One frame of a card row per key of `keys` (none: an empty frame), `events` given: the
+    /// «i»s' centres, top to bottom. The first row's label is long, the others' short (the key):
+    /// their «i»s are left of a popup that opens under the first one.
+    fn rows(ctx: &egui::Context, keys: &[&str], events: Vec<Event>) -> Vec<Pos2> {
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0)));
+        let input = egui::RawInput { screen_rect: screen, events, ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| {
+            let p = theme::light();
+            for (n, k) in keys.iter().enumerate() {
+                let label = if n == 0 { LABEL } else { k };
+                row(ui, p, Lang::En, label, k, n + 1 == keys.len(), |ui| {
+                    theme::value(ui, p, "3.600 V");
+                });
+            }
+        });
+        out.textures_delta.clear();
+        let circle = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Circle(c) if c.radius < SIZE => Some(c.center),
+            _ => None,
+        };
+        out.shapes.iter().filter_map(circle).collect()
+    }
+
+    fn key(key: Key) -> Event {
+        let modifiers = Default::default();
+        Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
     }
 
     fn click(at: Pos2) -> Vec<Vec<Event>> {
@@ -245,6 +286,105 @@ mod tests {
         }
         frame(&ctx, Some(key), vec![]);
         assert!(!Popup::is_id_open(&ctx, id(key)), "the «i» toggles it");
+    }
+
+    /// One popup at a time: a click on another «i» closes the first and opens its own.
+    #[test]
+    fn another_i_takes_over() {
+        let ctx = ctx();
+        let keys = ["cell_ovp", "cell_rcv"];
+        let at = rows(&ctx, &keys, vec![]);
+        for e in click(at[0]) {
+            rows(&ctx, &keys, e);
+        }
+        rows(&ctx, &keys, vec![]);
+        assert!(Popup::is_id_open(&ctx, id(keys[0])));
+        for e in click(at[1]) {
+            rows(&ctx, &keys, e);
+        }
+        rows(&ctx, &keys, vec![]);
+        assert!(!Popup::is_id_open(&ctx, id(keys[0])), "the first closed");
+        assert!(Popup::is_id_open(&ctx, id(keys[1])), "the second open");
+    }
+
+    /// A page drawn without the «i» (another page shown) closes its popup, no click needed.
+    #[test]
+    fn the_popup_closes_with_its_page() {
+        let ctx = ctx();
+        let at = rows(&ctx, &["cell_ovp"], vec![]);
+        for e in click(at[0]) {
+            rows(&ctx, &["cell_ovp"], e);
+        }
+        rows(&ctx, &["cell_ovp"], vec![]);
+        assert!(Popup::is_id_open(&ctx, id("cell_ovp")));
+        rows(&ctx, &[], vec![]);
+        rows(&ctx, &[], vec![]);
+        assert!(!Popup::is_id_open(&ctx, id("cell_ovp")));
+    }
+
+    /// From the keyboard: Tab to the «i», then Enter opens it (Space too).
+    #[test]
+    fn the_keyboard_opens_it() {
+        for go in [Key::Enter, Key::Space] {
+            let ctx = ctx();
+            rows(&ctx, &["cell_ovp"], vec![]);
+            rows(&ctx, &["cell_ovp"], vec![key(Key::Tab)]);
+            rows(&ctx, &["cell_ovp"], vec![]);
+            rows(&ctx, &["cell_ovp"], vec![key(go)]);
+            rows(&ctx, &["cell_ovp"], vec![]);
+            assert!(Popup::is_id_open(&ctx, id("cell_ovp")), "{go:?}");
+        }
+    }
+
+    /// A screen reader hears which field an «i» is for.
+    #[test]
+    fn spoken_names_the_field() {
+        assert_eq!(spoken(Lang::En, "cell_ovp"), "More: Cell OVP (over-voltage protection)");
+        let wire = "Докладніше: Опір з'єднувального дроту 7";
+        assert_eq!(spoken(Lang::Uk, "wire_resistance_07"), wire);
+        assert_eq!(spoken(Lang::En, "restart"), "More: Restart the BMS");
+    }
+
+    /// A reading's long name stays whole; its «i» then goes by the value. A short name keeps it.
+    #[test]
+    fn a_long_reading_name_stays_whole() {
+        let ctx = ctx();
+        let p = theme::light();
+        let long = "Current, limit 100 A";
+        let whole = ctx.fonts_mut(|f| {
+            let font = FontId::new(13.0, FontFamily::Proportional);
+            f.layout_no_wrap(long.into(), font, egui::Color32::BLACK).size().x
+        });
+        // The name fits the column whole, the «i» and its gap do not.
+        let column = whole + SIZE;
+        let draw = |name: &str| {
+            let (mut by, mut circle) = (Rect::NOTHING, None);
+            let mut texts = vec![];
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.scope(|ui| {
+                    ui.set_max_width(column);
+                    theme::big_value(ui, p, name, "\u{2212}20.00 A", SIZE + 8.0, |ui, r| {
+                        beside(ui, p, Lang::En, "pack_current", r);
+                        by = r.rect;
+                    });
+                });
+            });
+            out.textures_delta.clear();
+            for s in &out.shapes {
+                match &s.shape {
+                    egui::Shape::Circle(c) => circle = Some(c.center),
+                    egui::Shape::Text(t) => texts.push(t.galley.text().to_string()),
+                    _ => {}
+                }
+            }
+            assert!(texts.iter().any(|t| t == name), "{name} drawn whole: {texts:?}");
+            (by, circle.expect("the «i»"))
+        };
+        let (by, c) = draw(long);
+        assert!(by.height() > 20.0, "by the value (19 px), not the name: {by:?}");
+        assert!(c.x > by.right() && (c.y - by.center().y).abs() < 0.5);
+        let (by, _) = draw("Power");
+        assert!(by.height() < 20.0, "a short name keeps its «i»: {by:?}");
     }
 
     /// The hover says what the «i» is for.

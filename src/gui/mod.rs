@@ -931,7 +931,8 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// (`show-…`); most pages at the minimum size (`min-…`, the Status page also at its middle and
 /// end, the top bar also dark, the Device and Service pages also with an edit, the Settings
 /// page's Data group and a protocol's list); a help popup open on the Settings, Status and
-/// Service pages (`help-…`).
+/// Service pages (`help-…`), a protocol's and the emergency duration's (`help-protocol-…`,
+/// `help-duration-…`).
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -1135,6 +1136,14 @@ fn shot_list() -> Vec<Shot> {
                 v.push(Shot { help: Some(key), group, ..s });
             }
         }
+    }
+    // A protocol's help and the emergency duration's (`help-protocol-…`, `help-duration-…`).
+    for lang in [Lang::Uk, Lang::En] {
+        let s = shot("help-protocol-", Page::Settings, Light, lang, Vector, Align::Min, false);
+        let group = Some("Data and Communication");
+        v.push(Shot { help: Some("uart1_protocol"), group, ..s });
+        let s = shot("help-duration-", Page::Service, Light, lang, Vector, Align::Min, false);
+        v.push(Shot { help: Some("emergency_duration"), ..s });
     }
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);

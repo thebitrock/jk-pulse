@@ -339,8 +339,9 @@ pub fn columns(ui: &mut egui::Ui, ratio: f32, mut add: impl FnMut(&mut egui::Ui,
     ui.allocate_rect(Rect::from_min_max(r.min, pos2(r.max.x, bottom)), Sense::hover());
 }
 
-/// A reading: its name small and muted, cut with "…" to keep `reserve` px free right of it, the
-/// value below, bold; `after` gets the name's response (a field's «i» there, `help::beside`).
+/// A reading: its name small and muted, the value below, bold, both whole. `after` gets the
+/// response a field's «i» goes beside (`help::beside`): the name's, or the value's when the name
+/// leaves less than `reserve` px of the column ("Current, limit 100 A" at 900 px).
 pub fn big_value(
     ui: &mut egui::Ui,
     p: Pal,
@@ -350,14 +351,10 @@ pub fn big_value(
     after: impl FnOnce(&mut egui::Ui, &egui::Response),
 ) {
     ui.vertical(|ui| {
-        let room = (ui.available_width() - reserve).max(0.0);
-        let name = egui::Label::new(RichText::new(label).size(13.0).color(p.muted)).truncate();
-        let r = ui.scope(|ui| {
-            ui.set_max_width(room);
-            ui.add(name)
-        });
-        after(ui, &r.inner);
-        ui.label(RichText::new(value).size(19.0).family(bold()).color(p.text));
+        let room = ui.available_width();
+        let name = ui.label(RichText::new(label).size(13.0).color(p.muted));
+        let v = ui.label(RichText::new(value).size(19.0).family(bold()).color(p.text));
+        after(ui, if name.rect.width() + reserve <= room { &name } else { &v });
     });
 }
 

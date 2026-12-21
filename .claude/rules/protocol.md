@@ -66,7 +66,10 @@ history.
   be both. The layouts: old module, one FFE1 0x1c; new module, FFE1 0x0c at handle 0x03 and 0x12 at
   0x05 (CCCD 0x06), both from syssi's `jk_bms_ble.cpp`, neither seen on the bench; bench module, one
   FFE1 0x14. `att::pick_ffe1` maps the indices to handles;
-  `bt::pick` maps a failure onto `bt::no_ffe1_pair` (below).
+  `bt::pick_btleplug` maps a failure onto `bt::no_ffe1_pair` (below: with FFE1s it says "the library
+  cannot use separate ones", true only of btleplug); `bt::pick_complete`, for a discovery that shows
+  every FFE1 (the Windows GATT link), says what the module lacks ("FFE1 has no write / notify
+  property", lasting) and never blames the library.
 - A connect error that retrying cannot change is made with `link::unsupported` (`ErrorKind::Unsupported`)
   and told by `link::lasting`, never by its text. Lasting: on Linux no FFE0, no FFE1, none to write or to
   notify with, no CCCD (a complete ATT answer); on Windows / macOS only what btleplug's discovery shows of

@@ -1,7 +1,7 @@
 //! Scanning (btleplug on every system) and opening a link to a BMS: Linux's own ATT socket
 //! (BlueZ's D-Bus GATT client shows no services of this BMS, spec 5), btleplug elsewhere.
 
-use crate::gatt::{self, WriteKind};
+use crate::gatt::{self, PickError, WriteKind};
 use crate::link::Link;
 use btleplug::api::bleuuid::uuid_from_u16;
 use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFilter};
@@ -133,17 +133,35 @@ pub fn no_ffe1_pair(services: usize, ffe0_chars: usize, ffe1: usize) -> io::Erro
     }
 }
 
-/// The FFE1 to write to and the one to notify with among the `ffe1` characteristics of FFE0 (the
-/// indices into `ffe1`, and how to write), by `gatt::pick_ffe1`. When there is none, the error of
-/// `no_ffe1_pair` for what the discovery showed: `services` seen, `ffe0_chars` characteristics in
-/// FFE0, `ffe1.len()` of them FFE1. The transports whose discovery is the OS's (btleplug, the
-/// Windows GATT link) call this; Linux's ATT client says what it saw in its own words.
-pub fn pick(
+/// The FFE1 to write to and the one to notify with among the `ffe1` characteristics of FFE0 that
+/// btleplug shows (the indices into `ffe1`, and how to write), by `gatt::pick_ffe1`. btleplug
+/// keeps one characteristic per UUID, so when there is none the module may well have two FFE1
+/// that it hides: any failure with FFE1s is `no_ffe1_pair`'s `SEPARATE_FFE1`, which says so. Only
+/// for btleplug; a discovery that shows every FFE1 uses `pick_complete`.
+pub fn pick_btleplug(
     services: usize,
     ffe0_chars: usize,
     ffe1: &[gatt::Char],
 ) -> io::Result<(usize, usize, WriteKind)> {
     gatt::pick_ffe1(ffe1).map_err(|_| no_ffe1_pair(services, ffe0_chars, ffe1.len()))
+}
+
+/// The same pick for a discovery that shows every characteristic (the Windows GATT link): what
+/// is missing is the module's, so it is said as it is, never as a limit of the library. Like
+/// Linux's `att::discover`, a module with no FFE1 characteristic beside others, one with none to
+/// write to and one with none to notify with are lasting; an FFE0 that came back empty is the
+/// OS's discovery failing and passing (`no_ffe1_pair`).
+pub fn pick_complete(
+    services: usize,
+    ffe0_chars: usize,
+    ffe1: &[gatt::Char],
+) -> io::Result<(usize, usize, WriteKind)> {
+    use crate::link::unsupported;
+    gatt::pick_ffe1(ffe1).map_err(|e| match e {
+        PickError::NoFfe1 => no_ffe1_pair(services, ffe0_chars, 0),
+        PickError::NoWrite => unsupported("discovery: FFE1 has no write property"),
+        PickError::NoNotify => unsupported("discovery: FFE1 has no notify property"),
+    })
 }
 
 /// Connects to `f` with notifications on.
@@ -237,7 +255,8 @@ mod other {
         // ponytail: btleplug 0.13 keeps one characteristic per UUID (spec 5), so a module with
         // one FFE1 to write and another to notify shows only one of them and fails here. Fix
         // upstream (key characteristics by handle), then this picks both as it stands.
-        let (write, notify, kind) = super::pick(p.services().len(), in_ffe0.len(), &props)?;
+        let services = p.services().len();
+        let (write, notify, kind) = super::pick_btleplug(services, in_ffe0.len(), &props)?;
         let kind = match kind {
             WriteKind::WithoutResponse => WriteType::WithoutResponse,
             WriteKind::WithResponse => WriteType::WithResponse,
@@ -338,26 +357,56 @@ mod tests {
         assert!(!SEPARATE_FFE1.contains("btleplug"), "the user reads it");
     }
 
-    /// The pick's failures say what `no_ffe1_pair` says: the OS's discovery with no FFE0 or an
-    /// empty one is passing, a module that shows it cannot be used is lasting; a pair is a pair.
+    /// btleplug's pick: its failures say what `no_ffe1_pair` says. The OS's discovery with no FFE0
+    /// or an empty one is passing, a module that shows it cannot be used is lasting; a pair is a
+    /// pair. With FFE1s but no pair the words are that btleplug cannot use separate ones.
     #[test]
-    fn a_pick_that_fails_is_lasting_only_when_the_module_shows_it() {
+    fn a_btleplug_pick_that_fails_is_lasting_only_when_the_module_shows_it() {
         use crate::gatt::{Char, WriteKind::WithoutResponse};
         use crate::link::lasting;
         let chars = |props: &[u8]| props.iter().map(|&props| Char { props }).collect::<Vec<_>>();
         // The new module (two FFE1) and the old / bench one (one): the same pair everywhere.
-        assert_eq!(pick(4, 2, &chars(&[0x0c, 0x12])).unwrap(), (0, 1, WithoutResponse));
-        assert_eq!(pick(4, 3, &chars(&[0x1c])).unwrap(), (0, 0, WithoutResponse));
+        assert_eq!(pick_btleplug(4, 2, &chars(&[0x0c, 0x12])).unwrap(), (0, 1, WithoutResponse));
+        assert_eq!(pick_btleplug(4, 3, &chars(&[0x1c])).unwrap(), (0, 0, WithoutResponse));
         // No FFE1: passing when FFE0 shows nothing (the OS), lasting when it shows others.
-        let e = pick(4, 0, &[]).unwrap_err();
+        let e = pick_btleplug(4, 0, &[]).unwrap_err();
         assert!(!lasting(&e) && e.kind() == io::ErrorKind::NotFound, "{e}");
-        let e = pick(4, 3, &[]).unwrap_err();
+        let e = pick_btleplug(4, 3, &[]).unwrap_err();
         assert!(lasting(&e) && e.to_string().contains("no characteristic FFE1"), "{e}");
-        // FFE1s with none to write or none to notify with: lasting.
+        // FFE1s with none to write or none to notify with: lasting, said as the library's limit.
         for props in [&[0x04][..], &[0x10], &[0x0c, 0x0c], &[0x02]] {
-            let e = pick(4, props.len() + 1, &chars(props)).unwrap_err();
+            let e = pick_btleplug(4, props.len() + 1, &chars(props)).unwrap_err();
             assert!(lasting(&e) && e.to_string() == SEPARATE_FFE1, "{props:02X?}: {e}");
         }
+    }
+
+    /// The pick for a discovery that shows every FFE1: the same pairs, and what is missing is said
+    /// as the module's, never as the library's limit.
+    #[test]
+    fn a_complete_pick_says_what_the_module_lacks() {
+        use crate::gatt::{Char, WriteKind::WithoutResponse};
+        use crate::link::lasting;
+        let chars = |props: &[u8]| props.iter().map(|&props| Char { props }).collect::<Vec<_>>();
+        assert_eq!(pick_complete(4, 2, &chars(&[0x0c, 0x12])).unwrap(), (0, 1, WithoutResponse));
+        assert_eq!(pick_complete(4, 3, &chars(&[0x14])).unwrap(), (0, 0, WithoutResponse));
+        // Write-only (any write kind) or read-only: nothing to notify with; notify-only: nothing
+        // to write to. Lasting, and not SEPARATE_FFE1.
+        let cases = [
+            (&[0x04][..], "FFE1 has no notify property"),
+            (&[0x0c, 0x0c], "FFE1 has no notify property"),
+            (&[0x10], "FFE1 has no write property"),
+            (&[0x02], "FFE1 has no write property"),
+        ];
+        for (props, what) in cases {
+            let e = pick_complete(4, props.len() + 1, &chars(props)).unwrap_err();
+            assert!(lasting(&e) && e.to_string().contains(what), "{props:02X?}: {e}");
+            assert!(e.to_string() != SEPARATE_FFE1 && !e.to_string().contains("library"), "{e}");
+        }
+        // No FFE1: as for btleplug, passing when FFE0 shows nothing, lasting beside others.
+        let e = pick_complete(4, 0, &[]).unwrap_err();
+        assert!(!lasting(&e) && e.kind() == io::ErrorKind::NotFound, "{e}");
+        let e = pick_complete(4, 3, &[]).unwrap_err();
+        assert!(lasting(&e) && e.to_string().contains("no characteristic FFE1"), "{e}");
     }
 
     #[test]

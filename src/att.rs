@@ -594,6 +594,10 @@ mod tests {
     fn pick_ffe1_two_characteristics() {
         let chars = [decl(9, 0x04, 10, 0xFFE1), decl(11, 0x10, 12, 0xFFE1)];
         assert_eq!(pick_ffe1(&chars), Ok((10, true, 12)));
+        // The old module: FFE2 (handle 0x10, 0x04: a write command) before FFE1 (0x12, 0x1c, both):
+        // FFE2 is not FFE1 and never wins.
+        let chars = [decl(15, 0x04, 0x10, 0xFFE2), decl(17, 0x1C, 0x12, 0xFFE1)];
+        assert_eq!(pick_ffe1(&chars), Ok((0x12, true, 0x12)));
         // The new module: FFE1 at 0x03 (0x0c) to write, FFE1 at 0x05 (0x12) to notify.
         let chars = [decl(2, 0x0C, 3, 0xFFE1), decl(4, 0x12, 5, 0xFFE1)];
         assert_eq!(pick_ffe1(&chars), Ok((3, true, 5)));

@@ -51,9 +51,10 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
   `session.rs` (the request / answer discipline as a pure state machine: one request in flight) →
   `link.rs` (`Link` trait; `drive` runs a session on its own thread) ← the transports: `att.rs` (Linux: an
   own ATT client over an L2CAP socket), `gatt.rs` (the FFE1 pick all of them share) and `bt.rs` (scan
-  with btleplug everywhere; open: ATT on Linux, btleplug elsewhere). On top: `fields.rs` (the field and command table), `values.rs` (values in words),
-  `help.rs` (a help text per key), `guard.rs` (what a write or a command must pass; shared by CLI and
-  window), `hub.rs` (the window's devices: a thread each, reconnect, 2 h history, CSV), `csv.rs`.
+  with btleplug everywhere; open: ATT on Linux, btleplug elsewhere). On top: `fields.rs` (the field and
+  command table), `values.rs` (values in words), `help.rs` (a help text per key), `guard.rs` (what a
+  write or a command must pass; shared by CLI and window), `hub.rs` (the window's devices: a thread each,
+  reconnect, 2 h history, CSV), `csv.rs`.
 - Binary: `main.rs` is the CLI and starts the window (`gui/`) with no arguments. The window never waits on
   Bluetooth: it polls the hub in `App::logic`. It has one `Edit` (`gui/edit.rs`): one write or command at a
   time, through the one send gate in `gui/settings.rs`, which the Device and Service pages also use.

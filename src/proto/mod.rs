@@ -143,6 +143,11 @@ pub fn sealed(mut f: [u8; 300]) -> Frame {
 }
 
 impl Protocol {
+    /// Reads the info frame of a device whose protocol is not known: JK04 has the least in it
+    /// (the model, the versions, the counters, the Bluetooth name and passcode), and all three
+    /// protocols have that in the same place.
+    pub(crate) const COMMON_INFO: Protocol = Protocol::Jk04;
+
     /// A raw frame of this protocol as one with the JK02_32S map, its sum good, so that
     /// `Field::read` reads it. `None`: it holds something that cannot be read (a float that is
     /// no number), and the whole frame is to be dropped. What the device does not send is 0 in
@@ -178,15 +183,15 @@ impl fmt::Display for Protocol {
 
 /// Messages here name files, fields and offsets, never bytes: the CI log is public.
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::fields::FIELDS;
     use std::path::Path;
 
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/vectors");
 
-    /// `tests/vectors/<name>.bin`, for the translators' tests too.
-    pub(super) fn vector(name: &str) -> [u8; 300] {
+    /// `tests/vectors/<name>.bin`, for the tests of the translators and of who calls them.
+    pub(crate) fn vector(name: &str) -> [u8; 300] {
         let b = std::fs::read(Path::new(DIR).join(format!("{name}.bin")));
         let b = b.unwrap_or_else(|e| panic!("{name}: {e}"));
         // Not `expect`: it would print the bytes.

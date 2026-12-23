@@ -119,7 +119,7 @@ How many cells are connected in series. The BMS uses it for the charge voltage i
 
 `nominal_capacity`
 
-The capacity the BMS counts as 100 %, in Ah: the remaining capacity and the state of charge are counted against it. Careful: every write, even of the same number, throws the counted state of charge away and puts in its place an estimate from the average cell voltage, a straight line between UVP and OVP (seen on a device); it corrects itself at the next full charge. Range 2–2000 Ah; the LiFePO4 preset sets 200 Ah. Set your cells' rated capacity, and write it only when it changes.
+The capacity set for the battery, in Ah: the one the BMS starts from. What it counts as 100 % now is the full charge capacity, which can be lower in a battery that has lost capacity; the Overview counts with that one and names this one the rated capacity. Careful: every write, even of the same number, throws the counted state of charge away and puts in its place an estimate from the average cell voltage, a straight line between UVP and OVP (seen on a device); it corrects itself at the next full charge. Range 2–2000 Ah; the LiFePO4 preset sets 200 Ah. Set your cells' rated capacity, and write it only when it changes.
 
 <sub>2…2000 Ah · write: Careful, not verified · register 0x107C, code 0x20 · meaning: seen on a device</sub>
 
@@ -1049,7 +1049,7 @@ The state of charge, in %: the remaining capacity against the full-charge capaci
 
 `remaining_capacity`
 
-The charge the BMS counts as left in the battery, in Ah. It is counted from the current, set to full by the SOC 100 % rule, and estimated afresh from the cell voltages when the nominal capacity is written or a preset is loaded.
+The charge the BMS counts as left in the battery, in Ah. It is counted from the current, set to full by the SOC 100 % rule, and estimated afresh from the cell voltages when the nominal capacity is written or a preset is loaded. The Overview shows it out of the full charge capacity, the one the BMS counts as full now, and counts the time to full to that; if the BMS does not give it, the nominal capacity stands there.
 
 <sub>unit Ah · read only · register 0x12A8 · meaning: seen on a device</sub>
 

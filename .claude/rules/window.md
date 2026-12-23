@@ -38,6 +38,9 @@ An older BMS and an older firmware send only a part of the field table; the rest
   taken from the device's indexes, which may name others (10.07, 11.17); `get` and the CSV keep the indexes.
   The difference stays the device's own number, so it may differ from them by a few mV. The balance current
   is worded in one place, with its sign, in A (`Cells::balance_amps`).
+- The Overview's "x of y Ah" and the time to full count with `full_charge_capacity`, the capacity
+  the BMS measured; not sent or 0, with the setting (`Overview::full_ah`). The JK app counts with the
+  setting. The line with the rated capacity is always the setting.
 - The balancer at rest reads «Balancer off» when `balancer_enable` is 0, else "idle"
   (`model::Cells::balancer_off`): both Overviews and Cells take it from there. What the device does
   wins over its switch, and without the settings, or the field in them, it is "idle".

@@ -218,7 +218,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
         let n = |v| or_dash(v, |n: f64| format!("{n:.1}"));
-        value(ui, p, match (o.remaining_ah, o.nominal_ah) {
+        value(ui, p, match (o.remaining_ah, o.full_ah) {
             (None, None) => "—".into(),
             (left, all) => format!("{} {of} {} {ah}", n(left), n(all)),
         });

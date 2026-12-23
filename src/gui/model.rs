@@ -39,6 +39,9 @@ pub struct Overview {
     /// T1 to T5, then the MOSFET; `Some(None)` for a sensor that is not connected.
     pub temps: [Option<Option<f64>>; 6],
     pub remaining_ah: Option<f64>,
+    /// What counts as full: the capacity the BMS measured, else the setting.
+    pub full_ah: Option<f64>,
+    /// The setting.
     pub nominal_ah: Option<f64>,
     pub cycles: Option<u32>,
     pub soh: Option<f64>,
@@ -140,9 +143,9 @@ fn temp(t: &Frame, key: &str) -> Option<Option<f64>> {
 
 /// Hours to charge or discharge the capacity left at `amps`; `None` when idle or when there is
 /// nothing to wait for (at or past full, or empty).
-fn time_left(flow: Flow, amps: f64, remaining: f64, nominal: f64) -> Option<Duration> {
+fn time_left(flow: Flow, amps: f64, remaining: f64, full: f64) -> Option<Duration> {
     let hours = match flow {
-        Flow::Charging => (nominal - remaining) / amps,
+        Flow::Charging => (full - remaining) / amps,
         Flow::Discharging => remaining / -amps,
         Flow::Idle => return None,
     };
@@ -202,8 +205,10 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
     });
     let remaining_ah = sent(t, "remaining_capacity");
     let nominal_ah = sent(s, "nominal_capacity");
+    // A worn battery is full below its setting. The JK app counts with the setting.
+    let full_ah = sent(t, "full_charge_capacity").filter(|&ah| ah > 0.0).or(nominal_ah);
     let stage = sent(t, "charge_stage");
-    let left = || time_left(flow?, amps?, remaining_ah?, nominal_ah?);
+    let left = || time_left(flow?, amps?, remaining_ah?, full_ah?);
     Overview {
         soc: sent(t, "soc"),
         flow,
@@ -220,6 +225,7 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
         ]
         .map(|k| temp(t, k)),
         remaining_ah,
+        full_ah,
         nominal_ah,
         cycles: sent(t, "cycle_count").map(|n| n as u32),
         soh: sent(t, "soh"),
@@ -415,11 +421,50 @@ mod tests {
         // Charging: (100 - 98.251) Ah at 10 A; discharging: 98.251 Ah at 20 A.
         close(secs(&amps(10_000)).unwrap(), 1.749 / 10.0 * 3600.0);
         close(secs(&amps(-20_000)).unwrap(), 98.251 / 20.0 * 3600.0);
-        // Already at or above the nominal capacity: nothing left to fill.
+        // Already at or above the full capacity: nothing left to fill.
         let full = with(&amps(10_000), "remaining_capacity", &100_000i32.to_le_bytes());
         assert_eq!(secs(&full), None);
         let empty = with(&amps(-10_000), "remaining_capacity", &0i32.to_le_bytes());
         assert_eq!(secs(&empty), None);
+    }
+
+    #[test]
+    fn a_worn_battery_is_full_at_the_capacity_it_has() {
+        // 100 Ah set, 80 Ah measured, 20 A of charge.
+        let at = |full: u32, left: i32| {
+            let t = with(&amps(20_000), "full_charge_capacity", &full.to_le_bytes());
+            overview(&with(&t, "remaining_capacity", &left.to_le_bytes()), S)
+        };
+        let hours = |o: &Overview| o.time_left.map(|d| d.as_secs_f64() / 3600.0);
+        let half = at(80_000, 40_000);
+        assert_eq!((half.full_ah, half.nominal_ah), (Some(80.0), Some(100.0)));
+        close(hours(&half).unwrap(), 2.0);
+        assert_eq!(hours(&at(80_000, 80_000)), None);
+        // Nothing measured: the setting, as the JK app counts.
+        let unknown = at(0, 40_000);
+        assert_eq!(unknown.full_ah, Some(100.0));
+        close(hours(&unknown).unwrap(), 3.0);
+    }
+
+    #[test]
+    fn full_of_the_vectors() {
+        use Protocol::{Jk02_24s, Jk02_32s};
+        macro_rules! ah {
+            ($p:expr, $name:literal) => {{
+                let t = *include_bytes!(concat!("../../tests/vectors/", $name, "-telemetry.bin"));
+                let s = *include_bytes!(concat!("../../tests/vectors/", $name, "-settings.bin"));
+                let [t, s] = [t, s].map(|b| $p.translate(Frame::from(b)).unwrap());
+                let o = super::overview(&t, &s);
+                (o.remaining_ah, o.full_ah, o.nominal_ah)
+            }};
+        }
+        let same = |left, full| (Some(left), Some(full), Some(full));
+        assert_eq!(ah!(Jk02_32s { firmware: 19 }, "v19.30"), same(98.251, 100.0));
+        assert_eq!(ah!(Jk02_24s, "jk02_24s-10.07"), same(42.804, 50.0));
+        assert_eq!(ah!(Jk02_24s, "jk02_24s-7.1"), same(24.439, 81.0));
+        let (left, full, set) = ah!(Jk02_32s { firmware: 11 }, "v11.17");
+        assert_eq!((left.map(|n| format!("{n:.1}")), full, set),
+            (Some("36.4".into()), Some(60.0), Some(100.0)));
     }
 
     #[test]

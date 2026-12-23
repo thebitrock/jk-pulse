@@ -7,6 +7,7 @@
 use super::sealed;
 use crate::fields::Field;
 use crate::frame::Frame;
+use std::cmp::Reverse;
 
 /// Cells, and leads, a frame has room for.
 const CELLS: usize = 24;
@@ -26,8 +27,10 @@ pub fn translate(raw: Frame) -> Option<Frame> {
             put(126, &raw[114..115]); // balancer switch
         }
         2 => {
+            let mut mv = [0u16; CELLS];
             for i in 0..CELLS {
-                put(6 + 2 * i, &cell_mv(&raw, 6 + 4 * i)?.to_le_bytes());
+                mv[i] = cell_mv(&raw, 6 + 4 * i)?;
+                put(6 + 2 * i, &mv[i].to_le_bytes());
                 let lead = milli(float(&raw, 102 + 4 * i), 0.0, u16::MAX as f64)?;
                 put(80 + 2 * i, &(lead as u16).to_le_bytes());
             }
@@ -35,8 +38,20 @@ pub fn translate(raw: Frame) -> Option<Frame> {
             put(76, &cell_mv(&raw, 206)?.to_le_bytes()); // difference
             put(146, &raw[210..214]); // lead resistance alarms
             put(70, &raw[214..218]); // cell mask
-            put(78, &raw[218..220]); // the cell being discharged, the one being charged, from 0
-            put(172, &raw[220..221]); // balancer state
+            // The highest and the lowest cell, from 0. Not bytes 218 and 219: those are the cells
+            // the balancer discharges and charges, and only the one of its direction is fresh.
+            let mask = u32::from_le_bytes(raw[214..218].try_into().unwrap());
+            let present = || (0..CELLS).filter(|i| mask >> i & 1 == 1);
+            let highest = present().min_by_key(|&i| Reverse(mv[i])); // the first of equal ones
+            let lowest = present().min_by_key(|&i| mv[i]);
+            put(78, &[highest.unwrap_or(0) as u8, lowest.unwrap_or(0) as u8]);
+            // The balancer: 1 charges a cell and 2 discharges one, in `values::BALANCE_STATES` the
+            // other way round. If those words are ever turned, this swap has to go.
+            put(172, &[match raw[220] {
+                1 => 2,
+                2 => 1,
+                other => other,
+            }]);
             let amps = milli(float(&raw, 222), i16::MIN as f64, i16::MAX as f64)?;
             put(170, &(amps as i16).to_le_bytes()); // balance current
             let pack = f64::from_le_bytes(raw[230..238].try_into().unwrap());
@@ -49,12 +64,12 @@ pub fn translate(raw: Frame) -> Option<Frame> {
     Some(sealed(f))
 }
 
-/// See `Protocol::reports`.
-pub fn reports(f: &Field, _frame: &[u8; 300]) -> bool {
+/// See `Protocol::reports`. With no cell in the mask there is no highest and no lowest one.
+pub fn reports(f: &Field, frame: &[u8; 300]) -> bool {
     match f.key {
-        "cell_mask" | "cell_average" | "cell_delta" | "cell_max_index" | "cell_min_index"
-        | "lead_resistance_alarms" | "balance_state" | "balance_current" | "pack_voltage"
-        | "run_time" => true,
+        "cell_max_index" | "cell_min_index" => frame[70..70 + CELLS / 8].iter().any(|&b| b != 0),
+        "cell_mask" | "cell_average" | "cell_delta" | "lead_resistance_alarms"
+        | "balance_state" | "balance_current" | "pack_voltage" | "run_time" => true,
         "cell_count" | "power_off_voltage" | "balance_trigger_delta" | "max_balance_current"
         | "balancer_enable" => true,
         "model" | "hardware_version" | "firmware_version" | "total_run_time"
@@ -138,7 +153,7 @@ mod tests {
             ("lead_resistance_alarms", 0.0),
             ("cell_mask", 0xFFFF as f64),
             ("cell_max_index", 0.0),
-            ("cell_min_index", 2.0),
+            ("cell_min_index", 1.0),
             ("balance_state", 0.0),
             ("balance_current", 0.0),
             ("pack_voltage", 53.8),
@@ -156,8 +171,8 @@ mod tests {
             ("cell_delta", 0.011),
             ("cell_mask", 0xFFFF as f64),
             ("cell_max_index", 7.0),
-            ("cell_min_index", 2.0),
-            ("balance_state", 2.0),
+            ("cell_min_index", 0.0),
+            ("balance_state", 1.0), // discharging the highest cell; 2 in the raw frame
             ("balance_current", -2.599),
             ("pack_voltage", 53.136),
             // Its tick counter (offset 242, 0.1 s) says 591338.1.
@@ -229,6 +244,56 @@ mod tests {
     }
 
     #[test]
+    fn balancer_states_1_and_2_change_places() {
+        for (raw, want) in [(0, 0.0), (1, 2.0), (2, 1.0), (3, 3.0), (255, 255.0)] {
+            let f = translated(with(vector("jk04-8.0-telemetry"), 220, &[raw]));
+            reads(&f, &[("balance_state", want)]);
+        }
+        // The words the readers have for them.
+        let word = |n| crate::values::BALANCE_STATES.iter().find(|s| s.0 == n).unwrap().1;
+        assert_eq!(word(1), "Discharging the highest cell");
+        assert_eq!(word(2), "Charging the lowest cell");
+    }
+
+    #[test]
+    fn highest_and_lowest_are_the_first_among_the_cells_of_the_mask() {
+        let frame = |mask: u32, volts: &[(usize, f32)]| {
+            let mut raw = with(vector("jk04-3.3-telemetry"), 214, &mask.to_le_bytes());
+            for i in 0..24 {
+                raw = with(raw, 6 + 4 * i, &3.3f32.to_le_bytes());
+            }
+            for (i, v) in volts {
+                raw = with(raw, 6 + 4 * i, &v.to_le_bytes());
+            }
+            translated(raw)
+        };
+        let all = 0x00FF_FFFF;
+        for (what, f, max, min) in [
+            ("one of each", frame(all, &[(23, 3.4), (22, 3.2)]), 23.0, 22.0),
+            ("two of each", frame(all, &[(4, 3.4), (9, 3.4), (5, 3.2), (8, 3.2)]), 4.0, 5.0),
+            // Less than a mV apart: shown as the same voltage.
+            ("alike in mV", frame(all, &[(4, 3.4), (9, 3.4002), (5, 3.2002), (8, 3.2)]), 4.0, 5.0),
+            ("not in the mask", frame(0b0110, &[(0, 0.0), (2, 3.31), (3, 4.0)]), 2.0, 1.0),
+        ] {
+            assert_eq!(read(&f, "cell_max_index"), Value::Num(max), "{what}: highest");
+            assert_eq!(read(&f, "cell_min_index"), Value::Num(min), "{what}: lowest");
+        }
+    }
+
+    /// Index 0 would name cell 1.
+    #[test]
+    fn with_no_cell_in_the_mask_none_is_the_highest() {
+        for (mask, want) in [(0u32, false), (0xFF00_0000, false), (1, true), (1 << 23, true)] {
+            let raw = with(vector("jk04-3.3-telemetry"), 214, &mask.to_le_bytes());
+            let f = translated(raw);
+            for key in ["cell_max_index", "cell_min_index"] {
+                assert_eq!(reports(field(key).unwrap(), &f), want, "{key}, mask {mask:#x}");
+            }
+            assert!(reports(field("cell_mask").unwrap(), &f), "mask {mask:#x}");
+        }
+    }
+
+    #[test]
     fn the_head_stays_and_the_sum_is_good() {
         for name in FRAMES {
             let raw = with(vector(name), 5, &[0x5A]);
@@ -285,7 +350,7 @@ mod tests {
             let raw = vector(name);
             let named = |i: usize| match raw[4] {
                 1 => matches!(i, 34 | 38..=41 | 106..=114),
-                2 => matches!(i, 6..=197 | 202..=220 | 222..=225 | 230..=237 | 286..=289),
+                2 => matches!(i, 6..=197 | 202..=217 | 220 | 222..=225 | 230..=237 | 286..=289),
                 _ => matches!(i, 6..=77),
             };
             let f = translated(raw);
@@ -328,8 +393,8 @@ mod tests {
             .map(String::from),
         );
         want.sort();
-        // Whatever the bytes are: with all of them set too.
-        for body in [0x00, 0xFF] {
+        // Whatever the bytes are, as long as there is a cell.
+        for body in [0x01, 0xFF] {
             let said = |b: Block| with([body; 300], 4, &[b as u8]);
             let mut got: Vec<_> = FIELDS
                 .iter()

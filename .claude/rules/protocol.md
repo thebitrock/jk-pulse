@@ -79,8 +79,8 @@ device. "To" is the byte in the translated frame; the keys behind these places a
 | | 102 + 4i, i < 24 | f32 Ω | 80 + 2i | lead resistances, u16 mΩ |
 | | 202, 206 | f32 V | 74, 76 | average, difference, u16 mV |
 | | 210, 214 | u32 | 146, 70 | lead resistance alarms, cell mask |
-| | 218, 219 | u8 | 78, 79 | the cell being discharged, the one being charged, from 0 |
-| | 220 | u8 | 172 | balancer: 0 off, 1, 2 |
+| | 220 | u8 | 172 | balancer: 0 off; 1 and 2 change places (below) |
+| | worked out | | 78, 79 | highest and lowest cell, from 0 (below) |
 | | 222 | f32 A | 170 | balance current, i16 mA |
 | | 230 | f64 V | 150 | pack voltage, u32 mV |
 | | 286 | u32 s | 194 | run time |
@@ -90,12 +90,14 @@ device. "To" is the byte in the translated frame; the keys behind these places a
 | | 114 | u8 | 126 | balancer switch |
 | info | 6..77 | | same | model, versions, run time, starts, Bluetooth name and passcode |
 
-- 78 and 79 are the highest and the lowest cell in JK02_32S. Here they are the two the balancer works on, and
-  syssi notes that only the index of the current direction is fresh: on the 8.0 capture (discharging) 219
-  names cell 3 while cell 1 is the lowest. Do not show them as highest and lowest for JK04.
-- The balancer's 1 is charging and 2 discharging a cell (syssi; the 8.0 capture agrees: 2 with -2.60 A, and
-  218 names the highest cell). `BALANCE_STATES` in `values.rs` and `balance` in `gui/model.rs` word them the
-  other way round, after the JK app: the number passes as it is, the words are wrong for JK04.
+- The translator gives the map's meaning, not the raw byte, in two places (decided in issue #5, 2026-12-23):
+  - The balancer's 1 charges a cell and 2 discharges one (syssi; the 8.0 capture agrees: 2 with -2.60 A), and
+    `BALANCE_STATES` in `values.rs` has them the other way round, so 1 and 2 are swapped; any other number
+    passes as it is. If those words are ever turned (the open question in `CLAUDE.md`), the swap goes too.
+  - The highest and the lowest cell are worked out in mV from the cells the mask names, the first of equal
+    ones; with no cell in the mask the two keys are not reported. Bytes 218 and 219 are not copied: they are
+    the cells being discharged and charged, and syssi notes that only the one of the current direction is
+    fresh (on the 8.0 capture, discharging, 219 names cell 3 while cell 1 is the lowest).
 - The balance start voltage is not reported: the sources name offset 94 and offset 98, and the captures hold
   0.0 and 4.25 there. The manufacturing date is empty. `max_cells` reads a byte of the model string.
 - The whole frame is refused for a cell voltage (the average, the difference and the two settings in V too)

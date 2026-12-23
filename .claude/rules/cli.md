@@ -38,6 +38,12 @@ paths:
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the
   one written; for `cmd`, the BMS accepted and that answer is sure to be the command's.
+- The commands that reach a battery take a `Radio` (the scan and the link: `Bluetooth`, or a test's `Air`)
+  and an `Out` (stdout, or a test's list): a new one takes them too, never `bt::` or `println!`. Its test types
+  the whole line: `typed("set JK-TEST …", &[vectors("v19.30")])` gives what was printed, how it ended and each
+  write that reached a battery (`Bms`, which takes the value of a write and is read back). What must stay held:
+  a refused write is not sent, one let through goes once, no passcode is printed unasked, two of one name are
+  refused, the emergency start goes by its time left, `watch` writes a row per frame.
 - Windows: started with no arguments by a double click (the console belongs only to this process), the
   program lets go of the console (`FreeConsole`); from a terminal the CLI keeps its output. Not yet seen on
   Windows.

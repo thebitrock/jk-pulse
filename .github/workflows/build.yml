@@ -102,4 +102,8 @@ jobs:
           gh release create "$GITHUB_REF_NAME" jkpulse-*.tar.gz jkpulse-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
             --prerelease --title "JK Pulse $GITHUB_REF_NAME" --notes "Built by GitHub Actions from the tagged source.
 
-          **Pre-release.** It can change a battery's settings. Seven writes are verified on a JK-PB2A16S20P with firmware 19.30; the other writes are not, and no command is verified yet (0x6D, 0x6E, 0x6F and 0x70 answered \"not supported\" on that firmware). The window marks them \"not verified\". Start by reading: the window, or the read-only commands (scan, info, watch, get). See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."
+          **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's settings. Start by reading: the window, or the read-only commands (scan, info, watch, get). No warranty (MIT licence).
+
+          **Found an error, or your device behaves differently?** Open an issue at https://github.com/thebitrock/jk-pulse/issues with the model, the firmware and what you saw; no serial number, no passcodes.
+
+          See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."

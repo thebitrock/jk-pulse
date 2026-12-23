@@ -45,7 +45,7 @@ help never shows a value. Composite Overview / Cells rows show their main field'
   github.com/thebitrock/jk-pulse/issues, the protocol at github.com/thebitrock/jkbms. Keep them in step with
   `scan_message` and the README, and say what was measured and what was inferred.
 - `docs/devices.md` / `.uk.md` are hand-written: the protocol rule, what each one reads and changes, and
-  the models with the firmware syssi/esphome-jk-bms's README reports (commit `aeb83c2`). Only what was run
-  on a device is called tested (19.30); published frames are not a device. Keep them in step with
-  `src/proto/` and the README.
+  the models with the firmware syssi/esphome-jk-bms's README reports (commit `aeb83c2`). ✅ only for what
+  was run on a device (19.30), ◇ for published frames; no list of what was not tested, an invitation to
+  open an issue instead (`release.md`). Keep them in step with `src/proto/` and the README.
 - The user chose `docs/` over the GitHub wiki (versioned, reviewed with the code).

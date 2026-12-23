@@ -1405,6 +1405,8 @@ mod tests {
         frames: Frames,
         pending: VecDeque<Vec<u8>>,
         streams: bool,
+        /// Polls since it last said anything.
+        quiet: u32,
         /// The telemetry frames left to send; after the last one the link is lost.
         telemetry: usize,
         sent: Sender<(String, Request)>,
@@ -1446,13 +1448,20 @@ mod tests {
         fn recv(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
             if self.pending.is_empty() {
                 std::thread::sleep(wait.min(Duration::from_millis(5)));
-                if self.streams {
+                self.quiet += 1;
+                // Not on every poll: the driver ends at the first frame nobody listens to, and
+                // sends in a quiet poll what a command that has ended left in its queue.
+                if self.streams && self.quiet >= 10 {
                     let left = self.telemetry.checked_sub(1);
                     self.telemetry = left.ok_or(ErrorKind::ConnectionAborted)?;
                     self.pending.push_back(self.frames[1].to_vec());
                 }
             }
-            Ok(self.pending.pop_front())
+            let said = self.pending.pop_front();
+            if said.is_some() {
+                self.quiet = 0;
+            }
+            Ok(said)
         }
     }
 
@@ -1484,6 +1493,7 @@ mod tests {
                 frames: *frames,
                 pending: VecDeque::new(),
                 streams: false,
+                quiet: 0,
                 telemetry: self.telemetry,
                 sent: self.sent.clone(),
             }))
@@ -1522,7 +1532,7 @@ mod tests {
         let mut said = vec![];
         let ended = run(line.split(' ').map(String::from), &air, &mut |l| said.push(l));
         drop(air);
-        // Until the last link is closed: what is sent late counts too.
+        // Until the last link is closed: what a command left queued counts too (`Bms::recv`).
         (said, ended, sent.iter().filter(|(_, r)| writes(r)).collect())
     }
 
@@ -1577,10 +1587,16 @@ mod tests {
         assert_eq!((ended, sent), (Ok(()), vec![(id(), write_of("cell_ovp", "3.65"))]));
         assert_eq!(said[0], "cell_ovp: 3.600 V → 3.65 V");
         assert_eq!(said[said.len() - 2..], ["BMS: accepted", "read back: 3.650 V (as written)"]);
-        let line = "cmd JK-TEST restart --confirm restart --service JK-TEST";
-        let (said, ended, sent) = typed(line, &[vectors("v19.30")]);
-        assert_eq!((ended, sent), (Ok(()), vec![(id(), command_of("restart"))]));
-        assert_eq!(said.last().unwrap(), "BMS: accepted");
+        let clock = fields::command("clock").unwrap();
+        let at = command_request(clock, Some(&Value::Num(1_766_000_000.0))).unwrap();
+        for (line, req) in [
+            ("cmd JK-TEST restart --confirm restart --service JK-TEST", command_of("restart")),
+            ("cmd JK-TEST clock 1766000000 --service JK-TEST", at),
+        ] {
+            let (said, ended, sent) = typed(line, &[vectors("v19.30")]);
+            assert_eq!((ended, sent), (Ok(()), vec![(id(), req)]), "{line}");
+            assert_eq!(said.last().unwrap(), "BMS: accepted", "{line}");
+        }
     }
 
     /// Two batteries of one name: `set` and `cmd` hear both, choose neither and list them. By its

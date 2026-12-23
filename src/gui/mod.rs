@@ -2254,6 +2254,30 @@ mod tests {
         }
     }
 
+    /// The Device page's model names an older protocol, and the Service page says nothing of a
+    /// command map there; the usual BMS is the other way round.
+    #[test]
+    fn an_older_device_is_named_and_has_no_command_map() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut unlisted = demo_hub();
+        unlisted.devices[0].info = Some(unlisted_info().into());
+        let hubs = [
+            (vector_hub!("jk02_24s-10.07"), Some("  ·  JK02_24S")),
+            (vector_hub!("jk04-3.3"), Some("  ·  JK04")),
+            (unlisted, None),
+        ];
+        for (hub, name) in hubs {
+            let mut app = App::with(Lang::En, Page::Service, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            assert_eq!(all.contains("not listed by this BMS"), name.is_none(), "{name:?}: {all}");
+            app.page = Page::Device;
+            let all = drawn(&ctx, &mut app);
+            let named = all.lines().find(|t| t.contains("  ·  JK0"));
+            assert_eq!(named.map(|t| t.ends_with(name.unwrap_or("?"))), name.map(|_| true));
+        }
+    }
+
     /// The reason is also on the hover of a button it turns off.
     #[test]
     fn a_locked_button_says_why_on_hover() {

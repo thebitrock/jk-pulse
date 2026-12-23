@@ -1,6 +1,6 @@
 # JK Pulse: troubleshooting
 
-[Українська](troubleshooting.uk.md) · [Field reference](fields.md)
+[Українська](troubleshooting.uk.md) · [Which devices work](devices.md) · [Field reference](fields.md)
 
 JK Pulse finds no battery, will not connect, or the link keeps dropping. Go from the top: the first
 cause is the most common one.

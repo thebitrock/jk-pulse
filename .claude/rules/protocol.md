@@ -202,6 +202,12 @@ device. "To" is the byte in the translated frame; the keys behind these places a
   (the btmon trace showed `bluetoothd` does not either) and the link is fine; an answer from us killed the
   link in about 1.3 s.
 - A parser never panics: an error response or a short PDU gives what parsed cleanly.
+- The connect has 15 s (`SO_SNDTIMEO`; the kernel's own default is 40 s). What ends it is said in words
+  before the system's text and keeps its `ErrorKind` (`link::lasting`). The codes, from the kernel's source
+  (`net/bluetooth`), not seen on a device: at the limit EINPROGRESS, or ECONNREFUSED when the kernel's
+  channel timer of the same length fires first, so the time that passed tells "out of range", not the code;
+  EHOSTUNREACH ("No route to host") is no adapter that is up, not a BMS out of range; ECONNREFUSED before the
+  limit is LE switched off on the adapter, or the module.
 
 ## Scanning and opening (`bt.rs`)
 

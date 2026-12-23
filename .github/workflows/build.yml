@@ -104,6 +104,6 @@ jobs:
 
           **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's settings. Start by reading: the window, or the read-only commands (scan, info, watch, get). No warranty (MIT licence).
 
-          **Found an error, or your device behaves differently?** Open an issue at https://github.com/thebitrock/jk-pulse/issues with the model, the firmware and what you saw; no serial number, no passcodes.
+          **Found an error, or your device behaves differently?** Open an issue at https://github.com/thebitrock/jk-pulse/issues with the model, the firmware and what you saw; no serial number, no passcodes, no Bluetooth name or address.
 
           See the README for the guards on writes and the platform notes (unsigned binaries; Linux needs glibc 2.35+ and a running bluetoothd)."

@@ -63,7 +63,8 @@ the CSV have it so, and `cell_mask` names the cells that exist (`cell_mask = 655
 CSV the number alone: bit 0 is cell 1).
 Of a BMS whose protocol is not known, info prints the model, the versions and the reason, with exit
 status 1; watch, get of a reading, set and cmd end with the reason and 1 too. Please tell us about
-it at https://github.com/thebitrock/jk-pulse/issues, with the output of info.
+it at https://github.com/thebitrock/jk-pulse/issues: the model, the versions and the reason, without
+the device's Bluetooth name and address.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
 several ends any of them at once, and so does a module this program cannot use (it has FFE0
@@ -516,9 +517,13 @@ impl Dev {
 /// Where to write about a BMS whose protocol is not known.
 const ISSUES: &str = "https://github.com/thebitrock/jk-pulse/issues";
 
-/// What the user can do about a BMS whose protocol is not known.
+/// What the user can do about a BMS whose protocol is not known. Not "the output of `info`": it
+/// begins with the device's name and address (`start`), and the issues are public.
 fn tell_us() -> String {
-    format!("Please tell us at {ISSUES}, with the output of `jkpulse info NAME`")
+    format!(
+        "Please tell us at {ISSUES}: the model and the versions `jkpulse info` prints and this \
+         reason, without the Bluetooth name and address"
+    )
 }
 
 /// Why nothing but the model and the versions can be read from a device, in the CLI's words.
@@ -1556,7 +1561,10 @@ mod tests {
         assert_eq!(keys_of(&lines), ["model", "hardware_version", "firmware_version"]);
         assert!(lines[0] == "model = JK-PB2A16S20P", "{}", lines[0]);
         let why = "the protocol of this BMS is not known: It gives its protocol the number 3";
-        let told = |e: String| e.starts_with(why) && e.contains(ISSUES);
+        let private = "without the Bluetooth name and address";
+        let told = |e: String| {
+            e.starts_with(why) && e.contains(ISSUES) && e.contains(private)
+        };
         assert!(told(ok.unwrap_err()));
         for k in ["soc", "cell_ovp", "uart1_protocol"] {
             assert!(told(get_lines(&d, &[known(k).unwrap()]).unwrap_err()), "{k}");

@@ -42,8 +42,9 @@ it does not know, it reads the model and the versions and nothing more, and chan
 read by the wrong protocol would be a wrong value. In the window only the Device page has something to
 show, and `jkpulse info` prints the model, the versions and the reason.
 
-Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issues>, with the output of
-`jkpulse info NAME`: it holds no serial number and no passcodes.
+Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issues>: the model, the
+versions and the reason. Leave out its Bluetooth name and address: `jkpulse info` prints them in its
+first line, "connecting to …".
 
 ## Linux
 
@@ -73,11 +74,11 @@ Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issue
 
 - The program is not signed, so SmartScreen warns: choose to run it anyway.
 - Bluetooth must be on in the system settings.
-- If scanning or connecting fails, open an issue
-  (<https://github.com/thebitrock/jk-pulse/issues>) with what you saw.
+- Tell us how scanning, connecting and reading work on your computer, and what fails:
+  <https://github.com/thebitrock/jk-pulse/issues>.
 - JK Pulse talks to the module through Windows' own Bluetooth GATT interface, so a module with two
   `FFE1` characteristics (some newer ones: one to write to, one to notify with) should work as on
-  Linux.
+  Linux. If you have such a module, tell us how it works there.
 
 ## macOS
 
@@ -85,6 +86,8 @@ Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issue
   Bluetooth).
 - The program is not signed or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
 - The id `scan` shows is a CoreBluetooth UUID, not an address.
+- Tell us how scanning, connecting and reading work on your Mac, and what fails:
+  <https://github.com/thebitrock/jk-pulse/issues>.
 - A module with two `FFE1` characteristics (some newer ones) does not work on macOS yet: the
   Bluetooth library JK Pulse uses there keeps one characteristic per UUID. It says "this module has
   separate write and notify FFE1 characteristics", the row turns red with an explanation and JK
@@ -93,7 +96,8 @@ Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issue
 ## Still stuck
 
 Open an issue at <https://github.com/thebitrock/jk-pulse/issues> with your system, the BMS model and firmware (the Overview page shows them), and what
-the window or `jkpulse scan` said. Leave out the BMS's serial number and passcodes.
+the window or `jkpulse scan` said. Leave out the BMS's serial number and passcodes, its
+Bluetooth name and address.
 
 The protocol itself, with what was seen on a device, is written down at
 [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).

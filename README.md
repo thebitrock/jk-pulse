@@ -163,12 +163,13 @@ and end with the reason. `jkpulse --help` has the rest.
 - `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
 - What a BMS does not send (an older one sends less) is never printed as 0: `info` and `watch` leave
   it out, and `get` of it prints nothing and fails.
-- A cell that is not there is sent, as 0.000 V (17 to 24 on a 16-cell device): `get` and the CSV
+- A cell that is not there is sent, as 0.000 V (from 17 on with a 16-cell device): `get` and the CSV
   have it so. `cell_mask` names the cells that exist: `cell_mask = 65535 (1–16)`; in the CSV the
   number alone, where bit 0 is cell 1.
 - Of a BMS whose protocol is not known, `info` prints the model, the versions and the reason, with
   exit status 1; `watch`, `get` of a reading, `set` and `cmd` end with the reason and 1 too. Please
-  [tell us about it](https://github.com/thebitrock/jk-pulse/issues), with the output of `info`.
+  [tell us about it](https://github.com/thebitrock/jk-pulse/issues): the model, the versions and the
+  reason, without the device's Bluetooth name and address.
 - `--csv FILE` must be a new file: an existing one is refused, never overwritten. The columns are
   the same for every BMS: an empty cell is a value the BMS does not send, `NA` a temperature sensor
   that is not connected.
@@ -357,12 +358,13 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   `3.6V`).
 - Те, чого BMS не надсилає (старіші надсилають менше), ніколи не друкується як 0: `info` і `watch`
   це пропускають, а `get` такого поля нічого не друкує й завершується помилкою.
-- Комірку, якої немає, BMS надсилає як 0.000 V (17–24 на пристрої з 16 комірками): так її показують
-  `get` і CSV. Наявні комірки називає `cell_mask`: `cell_mask = 65535 (1–16)`; у CSV — лише число, у
-  якому біт 0 — це комірка 1.
+- Комірку, якої немає, BMS надсилає як 0.000 V (на пристрої з 16 комірками — від 17-ї): так її
+  показують `get` і CSV. Наявні комірки називає `cell_mask`: `cell_mask = 65535 (1–16)`; у CSV —
+  лише число, у якому біт 0 — це комірка 1.
 - Якщо протокол BMS невідомий, `info` друкує модель, версії й причину, код виходу 1; `watch`, `get`
   показника, `set` і `cmd` теж завершуються цією причиною й кодом 1. Будь ласка,
-  [напишіть нам про неї](https://github.com/thebitrock/jk-pulse/issues) і додайте, що надрукував `info`.
+  [напишіть нам про неї](https://github.com/thebitrock/jk-pulse/issues): модель, версії й причина, без
+  назви пристрою в Bluetooth і його адреси.
 - `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується. Стовпці
   однакові для всіх BMS: порожня клітинка — значення, якого BMS не надсилає, `NA` — датчик
   температури, який не під'єднано.

@@ -32,7 +32,8 @@ paths:
 - A BMS of an unknown protocol hands on no settings and no telemetry (`protocol.md`): `info` prints `model`,
   `hardware_version` and `firmware_version`, then ends with the reason and 1; `watch` and `get` of a reading
   end with the reason and 1 instead of waiting. `get model` works. Behind the reason, of `set` and `cmd`
-  too, stands where to write (`ISSUES`, `tell_us`): a test holds it.
+  too, stands where to write (`ISSUES`, `tell_us`): a test holds it. A text that asks for
+  what `info` or `scan` prints says to leave out the Bluetooth name and address: an issue is public.
 - Output: `key = value (name)` for a coded value; a script takes the first word after `= `. Passcodes are
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the

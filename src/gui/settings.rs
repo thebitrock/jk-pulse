@@ -747,22 +747,23 @@ mod tests {
         pick(&mut e, f, 0);
         let mut typed = Edit::new(0, f, &f.read(SETTINGS));
         typed.text = "0".into();
-        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
-        let t = typed.check(SETTINGS, INFO, "JK-TEST", None);
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None);
+        let t = typed.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None);
         assert_eq!((&c.value, &c.warnings), (&t.value, &t.warnings));
         assert_eq!(c.value, Ok(Some(Value::Num(0.0))));
         assert!(c.need_understood && !c.can_write, "Careful: the tick first");
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, INFO, "JK-TEST", None).can_write);
+        assert!(e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None).can_write);
         pick(&mut e, f, 1);
-        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None);
         assert!(!c.understood && !c.can_write, "another value: the tick again");
         // A protocol from its list: the request is the typed one's.
         let f = field("uart1_protocol").unwrap();
         let mut e = Edit::new(0, f, &f.read(INFO));
         pick(&mut e, f, 4);
         assert_eq!(e.text, "4");
-        let v = e.check(SETTINGS, INFO, "JK-TEST", None).value.unwrap().unwrap();
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None);
+        let v = c.value.unwrap().unwrap();
         assert_eq!(f.request(&v), f.request(&f.parse("4").unwrap()));
     }
 
@@ -773,18 +774,18 @@ mod tests {
         let f = field("uart1_protocol").unwrap();
         let mut e = Edit::new(0, f, &f.read(INFO));
         pick(&mut e, f, 4);
-        let c = e.check(SETTINGS, INFO, "JK-TEST", None);
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None);
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, INFO, "JK-TEST", None).can_write);
+        assert!(e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None).can_write);
         let mut newer = *INFO;
         let b = jkpulse::fields::byte(Block::Info, 0x14B4);
         newer[b..b + 4].copy_from_slice(&0b11u32.to_le_bytes()); // 0 and 1 only
-        let c = e.check(SETTINGS, &newer, "JK-TEST", None);
+        let c = e.check(&(*SETTINGS).into(), &newer.into(), "JK-TEST", None);
         assert!(c.warnings.contains(&jkpulse::fields::Warning::NotOffered { value: 4 }));
         assert!(!c.understood && !c.can_write, "{:?}", c.warnings);
         // Ticked again for what is shown now: it may go.
         e.understand(true, &c.warnings);
-        assert!(e.check(SETTINGS, &newer, "JK-TEST", None).can_write);
+        assert!(e.check(&(*SETTINGS).into(), &newer.into(), "JK-TEST", None).can_write);
     }
 
     /// The bitmaps are read for the protocol lists, never rows of the Data group.

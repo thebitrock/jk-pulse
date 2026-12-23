@@ -650,7 +650,7 @@ fn set_on(
     service: Option<&str>,
 ) -> Result<(), String> {
     d.may_send(&req)?;
-    let frames = (&**d.read(Block::Settings)?, &**d.read(Block::Info)?);
+    let frames = (d.read(Block::Settings)?, d.read(Block::Info)?);
     let (lines, ok) = before_set(f, v, frames, confirm, service, &d.found.name);
     for l in lines {
         println!("{l}");
@@ -665,7 +665,7 @@ fn set_on(
 fn before_set(
     f: &Field,
     v: &Value,
-    (settings, info): (&[u8; 300], &[u8; 300]),
+    (settings, info): (&Frame, &Frame),
     confirm: Option<&str>,
     service: Option<&str>,
     name: &str,
@@ -1158,7 +1158,7 @@ mod tests {
         let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
         let settings: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-settings.bin");
         let f = field("uart1_protocol").unwrap();
-        let frames = (&settings, &info);
+        let frames = (&settings.into(), &info.into());
         let (lines, ok) = before_set(f, &f.parse("2").unwrap(), frames, None, None, "JK-TEST");
         assert_eq!(lines[0], "uart1_protocol: 1 (JK BMS RS485 Modbus V1.0) → 2 (NIU U SERIES)");
         let why = "warning: This BMS does not offer 2 here";

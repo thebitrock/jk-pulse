@@ -17,7 +17,8 @@ paths:
   Service `{ why }` (the device's advertised name typed). Passcode and cell-count writes are Careful by the
   user's decision.
 - `Field::warnings` returns `Warning`s, values the window and the CLI word themselves: out of the BMS's range,
-  a broken link of the voltage chain (`chain`), a code this BMS's command map does not list, above the board's
+  a broken link of the voltage chain (`chain`; between the nearest places this BMS sends: 11.17 has UVP < UVP
+  recovery, as it sends no SOC 0 %), a code this BMS's command map does not list, above the board's
   `max_cells`, a wire slot past the cell count, a protocol value the port's bitmap does not offer
   (`NotOffered`). Any warning needs the same tick / `--confirm KEY`; the tick belongs to the set of warnings
   it was given under (a new Info frame that changes them takes it back).

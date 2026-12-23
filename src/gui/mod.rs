@@ -1046,7 +1046,7 @@ fn demo_cmd(key: &str, text: &str, typed: &str) -> Edit {
     let c = jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"));
     let mut e = Edit::new_command(0, c);
     (e.text, e.typed_name) = (text.into(), typed.into());
-    let shown = e.check(SETTINGS, INFO, typed, None).warnings;
+    let shown = e.check(&(*SETTINGS).into(), &(*INFO).into(), typed, None).warnings;
     e.understand(true, &shown);
     e
 }
@@ -1215,7 +1215,7 @@ fn shot_list() -> Vec<Shot> {
         v.push(settings("edit-", theme, lang, demo_edit("cell_rcv", "3.620")));
     }
     let mut ticked = demo_edit("cell_rcv", "3.620");
-    let shown = ticked.check(SETTINGS, INFO, "", None).warnings;
+    let shown = ticked.check(&(*SETTINGS).into(), &(*INFO).into(), "", None).warnings;
     ticked.understand(true, &shown);
     v.push(settings("ticked-", Dark, Lang::En, ticked));
     for lang in [Lang::Uk, Lang::En] {
@@ -1238,7 +1238,7 @@ fn shot_list() -> Vec<Shot> {
         }
         v.push(settings("switch-", Light, lang, demo_edit("heating", "1")));
         let mut mos = demo_edit("charge_mos_enable", "0");
-        let shown = mos.check(SETTINGS, INFO, "", None).warnings;
+        let shown = mos.check(&(*SETTINGS).into(), &(*INFO).into(), "", None).warnings;
         mos.understand(true, &shown);
         v.push(settings("switch-ticked-", Light, lang, mos));
         // The value chosen: another protocol, the one read (21), another source.
@@ -1923,7 +1923,7 @@ mod tests {
         let mut e = Edit::new_command(0, command("restart")); // 0x66, not listed
         e.typed_name = name.clone();
         assert_eq!(sent(&mut e, &mut hub), None, "unticked");
-        let shown = e.check(SETTINGS, INFO, &name, None).warnings;
+        let shown = e.check(&(*SETTINGS).into(), &(*INFO).into(), &name, None).warnings;
         e.understand(true, &shown);
         e.typed_name = "JK-TES".into();
         assert_eq!(sent(&mut e, &mut hub), None, "a wrong name");
@@ -2772,7 +2772,9 @@ mod tests {
             assert_eq!(went, e.stage != before, "{}", e.key);
             went
         };
-        let warnings = |e: &Edit| e.check(SETTINGS, INFO, "JK-TEST", None).warnings;
+        let warnings = |e: &Edit| {
+            e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None).warnings
+        };
         // Careful (cell count) and a warning (RCV above OVP; a Normal field out of range):
         // nothing without the tick, one request with it.
         let guarded = [("cell_count", "17"), ("cell_rcv", "3.7"), ("balance_trigger_delta", "1.5")];

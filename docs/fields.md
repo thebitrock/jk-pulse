@@ -1589,7 +1589,7 @@ The average of the cell voltages, as the BMS computes it, in V. The Cells page d
 
 `cell_delta`
 
-The difference between the highest and the lowest cell, in V. The balancer starts when it exceeds the balance trigger delta while the cells are above the balance start voltage. A difference that grows near full charge is the first sign that the cells drift apart.
+The difference between the highest and the lowest cell, in V. The balancer starts when it exceeds the balance trigger delta while the cells are above the balance start voltage. The device measures it itself: it may differ by a few mV from the highest less the lowest voltage shown. A difference that grows near full charge is the first sign that the cells drift apart.
 
 <sub>unit V · read only · register 0x1246 · meaning: seen on a device</sub>
 
@@ -1597,7 +1597,7 @@ The difference between the highest and the lowest cell, in V. The balancer start
 
 `cell_max_index`
 
-Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.
+Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in orange the highest of the voltages they show, which may be another cell.
 
 <sub>read only · register 0x1248 · meaning: seen on a device</sub>
 
@@ -1605,7 +1605,7 @@ Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1);
 
 `cell_min_index`
 
-Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.
+Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in blue the lowest of the voltages they show, which may be another cell.
 
 <sub>read only · register 0x1249 · meaning: seen on a device</sub>
 

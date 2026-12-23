@@ -372,23 +372,27 @@ static TABLE: &[(&str, Help)] = &[
     ("cell_delta", h(V, "register-map 2.1, 3 (0x1246); device-behaviour 6; article homeCells",
         "The difference between the highest and the lowest cell, in V. The balancer starts when \
          it exceeds the balance trigger delta while the cells are above the balance start \
-         voltage. A difference that grows near full charge is the first sign that the cells drift \
+         voltage. The device measures it itself: it may differ by a few mV from the highest less \
+         the lowest voltage shown. A difference that grows near full charge is the first sign that the cells drift \
          apart.",
         "Різниця між найвищою і найнижчою коміркою, у В. Балансир вмикається, коли вона перевищує \
-         різницю для запуску, поки комірки вище за напругу початку балансування. Різниця, що \
-         росте біля повного заряду, — перша ознака, що комірки розходяться.")),
+         різницю для запуску, поки комірки вище за напругу початку балансування. Пристрій \
+         вимірює її сам, тож вона може на кілька мВ відрізнятися від різниці показаних напруг. \
+         Різниця, що росте біля повного заряду, — перша ознака, що комірки розходяться.")),
     ("cell_max_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.",
+         run confirmed that the count starts at 0. The pages mark in orange the highest of the \
+         voltages they show, which may be another cell.",
         "Яка комірка зараз найвища, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         помаранчевим.")),
+         перевірка на стенді підтвердила відлік від 0. Сторінки позначають помаранчевим найвищу з \
+         показаних напруг, і це може бути інша комірка.")),
     ("cell_min_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.",
+         run confirmed that the count starts at 0. The pages mark in blue the lowest of the \
+         voltages they show, which may be another cell.",
         "Яка комірка зараз найнижча, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         синім.")),
+         перевірка на стенді підтвердила відлік від 0. Сторінки позначають синім найнижчу з \
+         показаних напруг, і це може бути інша комірка.")),
     ("lead_resistance_", h(V, "register-map 3 (0x124A); device-behaviour 6",
         "The resistance of one cell's balance lead (the thin sense wire from the BMS to the \
          cell), as the BMS measures it, in mΩ. A high value points to a poor crimp or a loose \

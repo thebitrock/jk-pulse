@@ -808,6 +808,9 @@ fn balancer_doing(state: u8, on: bool) -> Hub {
     let (mut s, mut t) = (*S, *T);
     let mut info = *include_bytes!("../../tests/vectors/jk04-3.3-info.bin");
     (s[114], t[220]) = (on as u8, state);
+    if state == 0 {
+        t[222..226].fill(0); // at rest: no current
+    }
     poke(&mut info, "model", b"JK-B5A24S");
     poke(&mut info, "firmware_version", b"8.0.3M\0\0");
     for f in [&mut s, &mut t, &mut info] {
@@ -2235,6 +2238,35 @@ mod tests {
         has(&mut App::with(Lang::En, Page::Cells, hub, Some(0)), "idle", "off");
     }
 
+    /// The highest and the lowest cell are those of the voltages shown, the first of equal ones,
+    /// not the device's own indexes (10.07 names #1 and #4).
+    #[test]
+    fn extremes_are_of_the_voltages_shown() {
+        let hub = vector_hub!("jk02_24s-10.07");
+        let c = model::cells(hub.devices[0].telemetry.as_ref().unwrap(), None);
+        let first = |v: f64| c.cells.iter().find(|x| x.volts == v).map(|x| x.n);
+        let of = |f: fn(&model::Cell) -> bool| {
+            c.cells.iter().filter(|x| f(x)).map(|x| (x.n, x.volts)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(|x| x.is_max), [(23, 3.285)]);
+        assert_eq!(of(|x| x.is_min), [(first(3.279).unwrap(), 3.279)]);
+    }
+
+    /// The balance current has one sign and unit on the balancer's Overview and on Cells; the
+    /// large number of that Overview has its name.
+    #[test]
+    fn balance_current_reads_alike_on_every_page() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (page, name) in [(Page::Overview, "Cell difference"), (Page::Cells, "Balancer")] {
+            let mut app = App::with(Lang::En, page, balancer_hub(), Some(0));
+            let all = drawn(&ctx, &mut app);
+            for want in ["\u{2212}2.60 A", name] {
+                assert!(all.lines().any(|t| t == want), "{page:?}, no {want:?}: {all}");
+            }
+        }
+    }
+
     /// The Charts page has a plot only of what the device sends: the rest is NaN in the history
     /// (the hub's test `history_has_no_zero_for_what_is_not_sent`).
     #[test]
@@ -2266,8 +2298,6 @@ mod tests {
             let all = model::cells(t, None);
             let mut keys: Vec<String> = [
                 "cell_mask",
-                "cell_min_index",
-                "cell_max_index",
                 "lead_resistance_alarms",
                 "cell_average",
                 "cell_delta",

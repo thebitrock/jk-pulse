@@ -72,14 +72,13 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
 
 /// Spread, average, the lowest and highest cells, the balancer.
 fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
-    // "№n" ("#n" in English) of the first cell `f` picks; "—" when the BMS names a cell that
-    // is not present.
+    // "№n" ("#n" in English) of the cell `f` picks.
     let no = |f: fn(&Cell) -> bool| match c.cells.iter().find(|x| f(x)) {
         Some(x) => format!("{}{}", l.t("#", "№"), x.n),
         None => "—".into(),
     };
     let balancer = if c.balancing {
-        format!("{:.0} {}", c.balance_a.abs() * 1000.0, l.unit("mA"))
+        c.balance_amps(l)
     } else if c.balancer_off {
         l.t("off", "вимкнено").into()
     } else {

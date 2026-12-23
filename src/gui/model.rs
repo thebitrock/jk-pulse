@@ -1,11 +1,11 @@
 //! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
 //! egui in here: the V19.30 vectors test it.
 
-use super::i18n::Lang;
+use super::i18n::{Lang, signed};
 use jkpulse::fields::{Block, FIELDS, Field, Value, field};
 use jkpulse::frame::Frame;
 use jkpulse::proto::Protocol;
-use jkpulse::values::{ALARMS, CHARGE_STAGES};
+use jkpulse::values::{ALARMS, CHARGE_STAGES, extremes};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,7 @@ pub struct Cell {
     pub lead_mohm: f64,
     /// The lead's resistance alarm (its bit of 0x128C).
     pub lead_fault: bool,
+    /// The lowest and the highest by the voltages shown (`values::extremes`).
     pub is_min: bool,
     pub is_max: bool,
 }
@@ -95,6 +96,8 @@ pub enum Balance {
 pub struct Cells {
     pub cells: Vec<Cell>,
     pub avg: f64,
+    /// As the BMS sends it (the balancer works by it): it may differ by a few mV from the highest
+    /// less the lowest of `cells`.
     pub spread_mv: f64,
     /// The deviation bars' end: at least 6 mV, else the largest deviation rounded up.
     pub scale_mv: f64,
@@ -106,6 +109,13 @@ pub struct Cells {
     pub balancer_off: bool,
     /// The balancing current (`balance_current`), signed as the BMS reports it.
     pub balance_a: f64,
+}
+
+impl Cells {
+    /// The balancing current in words, with its sign: one wording for every page.
+    pub fn balance_amps(&self, l: Lang) -> String {
+        format!("{} {}", signed(self.balance_a, 2), l.unit("A"))
+    }
 }
 
 /// A frame's number by its table key; the keys are the table's, so a wrong one is a bug.
@@ -239,7 +249,7 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
 /// balancer is switched on.
 pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
     let mask = num(t, "cell_mask") as u32;
-    let (min_i, max_i) = (num(t, "cell_min_index") as usize, num(t, "cell_max_index") as usize);
+    let ends = extremes(t);
     let faults = num(t, "lead_resistance_alarms") as u32;
     let mut cells: Vec<Cell> = (0..32usize)
         .filter(|i| mask >> i & 1 == 1)
@@ -249,8 +259,8 @@ pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
             dev_mv: 0.0,
             lead_mohm: num(t, &format!("lead_resistance_{:02}", i + 1)),
             lead_fault: faults >> i & 1 == 1,
-            is_min: i == min_i,
-            is_max: i == max_i,
+            is_min: ends.is_some_and(|e| e.0 == i),
+            is_max: ends.is_some_and(|e| e.1 == i),
         })
         .collect();
     // The BMS's average; a frame without one (0) gets the mean of the present cells.
@@ -467,7 +477,7 @@ mod tests {
         close(one.volts, 3.326);
         close(one.dev_mv, -1.0);
         close(one.lead_mohm, 65.0);
-        // The vector's indexes: lowest 0, highest 7 (numbers #1 and #8).
+        // The first of the equal ones.
         let min: Vec<_> = c.cells.iter().filter(|c| c.is_min).map(|c| c.n).collect();
         let max: Vec<_> = c.cells.iter().filter(|c| c.is_max).map(|c| c.n).collect();
         assert_eq!((min, max), (vec![1], vec![8]));

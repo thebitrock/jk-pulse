@@ -26,6 +26,23 @@ pub enum Words {
     Indexes { from: u32 },
 }
 
+/// The lowest and the highest cell of a telemetry frame, as indexes from 0: by the voltages the
+/// frame has for the cells of its mask, the first of equal ones. Not the device's own indexes
+/// (`cell_min_index`, `cell_max_index`), which may name another cell than the voltages beside
+/// them. `None`: no cell in the mask.
+pub fn extremes(t: &[u8; 300]) -> Option<(usize, usize)> {
+    let num = |key: &str| match field(key).expect("in the table").read(t) {
+        Value::Num(n) => n,
+        Value::Text(_) => unreachable!("{key} is a number"),
+    };
+    let mask = num("cell_mask") as u32;
+    let cells = (0..32usize).filter(|i| mask >> i & 1 == 1);
+    let volts: Vec<_> = cells.map(|i| (i, num(&format!("cell_{:02}", i + 1)))).collect();
+    let low = volts.iter().min_by(|a, b| a.1.total_cmp(&b.1))?;
+    let high = volts.iter().min_by(|a, b| b.1.total_cmp(&a.1))?;
+    Some((low.0, high.0))
+}
+
 const SWITCH: &[Name] = &[(0, "Off", "Вимкнено"), (1, "On", "Увімкнено")];
 const YES_NO: &[Name] = &[(0, "No", "Ні"), (1, "Yes", "Так")];
 

@@ -18,6 +18,7 @@ use jkpulse::help::{facts, help};
 use jkpulse::link::{DeviceEvent, drive};
 use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::session::Event;
+use jkpulse::values::extremes;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
@@ -841,21 +842,19 @@ fn reconnect_with<T>(
 fn watch_line(t: &Frame) -> String {
     let sent = |k: &str| field(k).filter(|f| t.reports(f));
     let show = |name: &str, k: &str| Some(format!("{name}{}", sent(k)?.show(t, false)));
-    // The lowest / highest cell: its voltage and number (the frame gives its index from 0).
-    let cell = |name: &str, k: &str| match sent(k)?.read(t) {
-        Value::Num(i) => {
-            let n = i as usize + 1;
-            Some(format!("{} #{n}", show(name, &format!("cell_{n:02}"))?))
-        }
-        Value::Text(_) => None,
+    // The lowest / highest cell: its voltage and number, the window's (`values::extremes`).
+    let ends = extremes(t);
+    let cell = |name: &str, i: Option<usize>| {
+        let n = i? + 1;
+        Some(format!("{} #{n}", show(name, &format!("cell_{n:02}"))?))
     };
     let parts = [
         show("", "pack_voltage"),
         show("", "pack_current"),
         show("", "pack_power"),
         show("SOC ", "soc"),
-        cell("min ", "cell_min_index"),
-        cell("max ", "cell_max_index"),
+        cell("min ", ends.map(|e| e.0)),
+        cell("max ", ends.map(|e| e.1)),
         show("delta ", "cell_delta"),
         show("MOS ", "mos_temperature"),
     ];
@@ -1500,12 +1499,12 @@ mod tests {
         assert_eq!(of("jk04-3.3"), "53.800 V  min 3.357 V #2  max 3.367 V #1  delta 0.010 V");
         assert_eq!(
             of("jk02_24s-10.07"),
-            "78.735 V  0.000 A  0.000 W  SOC 85 %  min 3.280 V #4  max 3.284 V #1  delta 0.005 V  \
+            "78.735 V  0.000 A  0.000 W  SOC 85 %  min 3.279 V #3  max 3.285 V #23  delta 0.005 V  \
              MOS 23.4 °C  T1 20.7 °C  T2 20.7 °C"
         );
         assert_eq!(
             of("v11.17"),
-            "26.052 V  0.000 A  0.000 W  SOC 60 %  min 3.216 V #1  max 3.297 V #8  delta 0.085 V  \
+            "26.052 V  0.000 A  0.000 W  SOC 60 %  min 3.215 V #7  max 3.299 V #5  delta 0.085 V  \
              MOS 30.9 °C  T1 28.4 °C  T2 29.6 °C"
         );
     }

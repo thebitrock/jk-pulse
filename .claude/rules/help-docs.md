@@ -44,6 +44,10 @@ help never shows a value. Composite Overview / Cells rows show their main field'
   own ATT socket, the supervision timeout — inferred, not measured), Windows and macOS notes, issues at
   github.com/thebitrock/jk-pulse/issues, the protocol at github.com/thebitrock/jkbms. Keep them in step with
   `scan_message` and the README, and say what was measured and what was inferred.
+- The CSV is described in `README.md` («The CSV file», both languages), from `src/csv.rs`: keep it in
+  step, the units and the size (a 19.30 row, ~540 bytes every ~0.37 s) included.
+- Ukrainian wording: «Приватність і безпека» (the macOS menu), «працює напряму через ATT / GATT», not
+  «говорить».
 - `docs/devices.md` / `.uk.md` are hand-written: the protocol rule, what each one reads and changes, and
   the models with the firmware syssi/esphome-jk-bms's README reports (commit `aeb83c2`). ✅ only for what
   was run on a device (19.30), ◇ for published frames; no list of what was not tested, an invitation to

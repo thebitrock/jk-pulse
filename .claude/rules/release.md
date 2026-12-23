@@ -39,10 +39,12 @@ paths:
 
 ## Licences (`tools/notices.py`)
 
-Python 3 standard library only (`python3`, on the Windows runner `python`): `cargo metadata` for the target,
-each dependency's licence expression and licence / notice files from the cargo registry, the fonts egui
-embeds (OFL, Ubuntu Font Licence, …) and, on Linux, the vendored libdbus (AFL-2.1 / GPL-2.0+). It fails when a
-package has no licence text. The output is git-ignored. The project itself is MIT (`LICENSE`).
+Python 3 standard library only (`python3`, on the Windows runner `python`): the packages `cargo tree -e
+normal,build` names for the target (`cargo metadata` alone adds optional ones no feature turns on), each
+one's licence expression and licence / notice files from the cargo registry, the Rust standard library of
+the `rustc` that runs, the fonts egui embeds (OFL, Ubuntu Font Licence, …) and, on Linux, the vendored
+libdbus (AFL-2.1 / GPL-2.0+). It fails when the list differs from `cargo tree`'s or a package has no licence
+text. The output is git-ignored. The project itself is MIT (`LICENSE`).
 
 ## Dependencies
 

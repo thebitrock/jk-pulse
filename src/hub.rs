@@ -375,7 +375,7 @@ impl Device {
     }
 
     /// A CSV row of telemetry `t`, if recording. A failed write stops the recording, and says so.
-    fn row(&mut self, t: &[u8; 300], wall: SystemTime) {
+    fn row(&mut self, t: &Frame, wall: SystemTime) {
         let Some((_, file)) = &mut self.csv else { return };
         let unix = wall.duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
         // One write per row: a crash leaves no half line.
@@ -1279,7 +1279,7 @@ mod tests {
         assert_eq!(lines.len(), 3, "the header and the two rows while recording");
         assert_eq!(lines[0], csv::header());
         let values = |r: &str| r.split_once(',').unwrap().1.to_string();
-        let want = values(&csv::row(0.0, TELEMETRY));
+        let want = values(&csv::row(0.0, &frame(TELEMETRY)));
         assert!(lines[1..].iter().all(|r| values(r) == want));
         // An earlier capture is never overwritten.
         let e = hub.record(0, Some(&path)).unwrap_err();

@@ -43,7 +43,8 @@ paths:
 ## `csv.rs` and recording
 
 - One row per telemetry frame: `time`, then every telemetry field. Nothing from the settings or the Info
-  frame, so never a passcode, serial or name. A new file only: an existing one is refused, never overwritten.
+  frame, so never a passcode, serial or name. The columns are the same for every BMS: an empty cell is a
+  field it does not send (`Frame::reports`), `NA` a sensor that is not connected. A new file only: an existing one is refused, never overwritten.
 - Each row is formatted first and written with one `write_all`. The window's recording picks the file with
   rfd's save dialog (parented to the window; no portal and no zenity → a note under the button), shows the
   file and Stop, and a recording of an Off / Lost device shows that state and can still be stopped.

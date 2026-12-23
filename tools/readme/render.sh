@@ -15,8 +15,9 @@ if [ -z "$shots" ]; then
     tools/shots.sh "$shots" show-
 fi
 
-# A shot ($1, a PNG, or a PPM of the old way) resized to $2's width, its top $2 (W x H) kept, as a PNG $3. The window
-# asks for 1280 x 860 pt; a screen may clamp it (here to 16:10), so only the width is relied on.
+# A shot ($1, a PNG, or a PPM of the old way) resized to $2's width, its top $2 (W x H) kept, as a
+# PNG $3. The window asks for 1280 x 860 pt; a screen may clamp it (here to 16:10), so only the
+# width is relied on.
 shot() {
     f=$shots/$1.png
     [ -f "$f" ] || f=$shots/$1.ppm

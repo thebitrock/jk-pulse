@@ -64,7 +64,7 @@ own file; the program calls them through `Protocol`:
   translated frame of the field's block (for some fields 0 means "not sent"). JK02_32S also gets the
   firmware's major number, which `Protocol::Jk02_32s` carries. What is not sent is 0 in the translated
   frame, so ask before showing it.
-- Until its own task writes it, one of the two older modules reads no frame and reports nothing.
+- All three are written. The two older ones read no frame whose type is not 1, 2 or 3 (`None`).
 - Their tests take the raw frames with `super::tests::vector("jk02_24s-10.07-telemetry")`.
 
 ### JK02_32S by firmware (`jk02_32s.rs`)

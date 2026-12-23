@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::thread::{self, Thread};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Opens a link to a BMS a scan found (production: `bt::open`).
@@ -132,18 +132,22 @@ fn sample(t: &[u8; 300], at: Instant) -> Sample {
     Sample { t: at, v }
 }
 
+/// What the module added to its Bluetooth name `name` when it advertised `advertised`: nothing, or
+/// `-NN` (the pack address; jkbms docs). None: `advertised` is not that name.
+fn suffix<'a>(advertised: &'a str, name: &str) -> Option<&'a str> {
+    let suffix = advertised.strip_prefix(name)?;
+    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
+    (suffix.is_empty() || suffix.strip_prefix('-').is_some_and(digits)).then_some(suffix)
+}
+
 /// The name a module advertises once renamed from `old` to `new` (the Bluetooth name in two
-/// Info frames), if it advertised `advertised`: the module adds a suffix to the name (`-NN`, the
-/// pack address; jkbms docs), kept here. None: not renamed, or `advertised` is not `old` with no
-/// suffix or `-` and digits (what the module adds is not known then).
+/// Info frames), if it advertised `advertised`: its `suffix` is kept. None: not renamed, or
+/// `advertised` is not `old` (what the module adds is not known then).
 fn renamed(advertised: &str, old: &str, new: &str) -> Option<String> {
     if old.is_empty() || new.is_empty() || old == new {
         return None;
     }
-    let suffix = advertised.strip_prefix(old)?;
-    let digits = |n: &str| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit());
-    let pack = suffix.strip_prefix('-').is_some_and(digits);
-    (suffix.is_empty() || pack).then(|| format!("{new}{suffix}"))
+    suffix(advertised, old).map(|s| format!("{new}{s}"))
 }
 
 /// The Bluetooth name in Info frame `f`.
@@ -208,8 +212,9 @@ pub struct Device {
     msgs: Receiver<Msg>,
     /// The open link's requests; `None` between links.
     requests: Option<Sender<Request>>,
-    /// The thread's stop flag and handle; `None` for the demo device.
-    worker: Option<(Arc<AtomicBool>, Thread)>,
+    /// The last thread's stop flag and handle, kept once it is stopped or has ended: the next one
+    /// waits for it (`start`). `None` for the demo device.
+    worker: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
     csv: Option<(PathBuf, File)>,
 }
 
@@ -266,9 +271,9 @@ impl Device {
             }
             Msg::Failed(e) => {
                 if e.lasting {
-                    // The thread has returned: nothing more comes, nothing is retried.
+                    // The thread returns: nothing more comes, nothing is retried.
                     self.link_gone();
-                    (self.state, self.worker) = (LinkState::Off, None);
+                    self.state = LinkState::Off;
                 }
                 self.connect_error = Some(e);
             }
@@ -316,9 +321,9 @@ impl Device {
     /// Windows: the same, or up to 5 s after a write in flight, not measured; btleplug on macOS: a
     /// second or so more, then its disconnect), or once an open in progress returns.
     fn stop(&mut self) {
-        if let Some((stop, thread)) = self.worker.take() {
+        if let Some((stop, t)) = &self.worker {
             stop.store(true, Relaxed);
-            thread.unpark();
+            t.thread().unpark();
         }
     }
 
@@ -394,7 +399,9 @@ impl Drop for Device {
 }
 
 /// Starts `d`'s thread: it connects to `d.found` and keeps it connected (open, `drive`, then after
-/// a drop a wait of 3 s, 10 s, then 30 s each time, the count reset by a Ready).
+/// a drop a wait of 3 s, 10 s, then 30 s each time, the count reset by a Ready). Only for an `Off`
+/// device: its thread before this one is stopped or gave up, and this one waits for it to end
+/// (`Connecting` meanwhile), for a BMS takes one connection.
 fn start(d: &mut Device, opener: &Opener, waits: [Duration; 3]) {
     // ponytail: unbounded while nobody polls (~3 events/s per device; the window repaints every
     // 250 ms while connected, also minimized): a bound if a window ever stops polling.
@@ -402,10 +409,17 @@ fn start(d: &mut Device, opener: &Opener, waits: [Duration; 3]) {
     let stop = Arc::new(AtomicBool::new(false));
     d.connect_error = None;
     let (found, open, flag) = (d.found.clone(), opener.clone(), stop.clone());
-    let opened = d.opened;
-    let t = thread::spawn(move || run(found, open, tx, flag, waits, opened));
+    let (opened, before) = (d.opened, d.worker.take());
+    let t = thread::spawn(move || {
+        // Also when this one is stopped meanwhile: the next one waits for this one only. A thread
+        // that panicked has dropped its link too.
+        if let Some((_, t)) = before {
+            let _ = t.join();
+        }
+        run(found, open, tx, flag, waits, opened)
+    });
     (d.msgs, d.state) = (msgs, LinkState::Connecting);
-    d.worker = Some((stop, t.thread().clone()));
+    d.worker = Some((stop, t));
 }
 
 /// Every BMS the window connected to. `poll` it often (every frame): nothing here waits.
@@ -457,8 +471,11 @@ impl Hub {
             let d = &self.devices[i];
             if d.state == LinkState::Off {
                 // The search's id, RSSI and address type; its name unless none was heard yet or
-                // the search is older than the Info frame (from before a rename: W-5).
-                let older = |x: &Frame| !f.name.starts_with(&bt_name(x));
+                // it is not the Info frame's (the search is from before a rename: W-5).
+                let older = |x: &Frame| {
+                    let now = bt_name(x);
+                    !now.is_empty() && suffix(&f.name, &now).is_none()
+                };
                 let stale = !d.found.name.is_empty() && d.info.as_ref().is_some_and(older);
                 let name = if f.name.is_empty() || stale { d.found.name.clone() } else { f.name };
                 self.devices[i].found = Found { name, ..f };
@@ -569,8 +586,8 @@ fn run(
     let mut fails = 0;
     while !stopped() && msgs.send(Msg::State(LinkState::Connecting)).is_ok() {
         // ponytail: an open in progress is not cancelled (`bt::open` may take ~30 s, on Windows
-        // up to its 45 s deadline); the stop is seen when it returns. A cancellable opener if a
-        // disconnect must free the BMS sooner.
+        // up to its 45 s deadline); the stop is seen when it returns, and a Connect pressed
+        // meanwhile waits for that. A cancellable opener if a disconnect must free the BMS sooner.
         let reason = match open(&found) {
             Err(e) => {
                 // A module that worked once cannot become unsupported: the OS stack failed.
@@ -652,7 +669,7 @@ mod tests {
     use crate::frame::sum8;
     use crate::link::unsupported;
     use std::sync::Mutex;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
     const INFO: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-info.bin");
     const SETTINGS: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-settings.bin");
@@ -1076,6 +1093,143 @@ mod tests {
         rig.shut(hub);
     }
 
+    /// How many links there are to the BMS, from the start of an open until the link is dropped
+    /// (now, the most at once): one of these is held by each.
+    struct Held(Arc<[AtomicUsize; 2]>);
+
+    impl Held {
+        fn new(n: &Arc<[AtomicUsize; 2]>) -> Held {
+            let now = n[0].fetch_add(1, SeqCst) + 1;
+            n[1].fetch_max(now, SeqCst);
+            Held(n.clone())
+        }
+    }
+
+    impl Drop for Held {
+        fn drop(&mut self) {
+            self.0[0].fetch_sub(1, SeqCst);
+        }
+    }
+
+    /// A link that takes a while to close.
+    struct Slow {
+        link: Fake,
+        _held: Held,
+    }
+
+    impl Link for Slow {
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.link.send(req)
+        }
+
+        fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            self.link.recv(wait)
+        }
+    }
+
+    impl Drop for Slow {
+        fn drop(&mut self) {
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A battery takes one connection: Disconnect and Connect pressed four times, while the link
+    /// is being opened and again while it is up, never make a second link beside the first. The
+    /// window does not wait for it: it says "Connecting".
+    #[test]
+    fn one_link_at_a_time() {
+        let links = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let opens = Arc::new(AtomicUsize::new(0));
+        let (n, count) = (links.clone(), opens.clone());
+        let opener: Opener = Arc::new(move |_: &Found| {
+            let _held = Held::new(&n);
+            count.fetch_add(1, SeqCst);
+            thread::sleep(Duration::from_millis(300));
+            let link = Fake {
+                bms: Bms::Accepts,
+                pending: VecDeque::new(),
+                lost: false,
+                sent: Arc::default(),
+            };
+            Ok(Box::new(Slow { link, _held }) as Box<dyn Link>)
+        });
+        let mut hub = Hub::with_timing(opener.clone(), [Duration::from_millis(10); 3], HISTORY);
+        hub.connect(found());
+        assert!(wait(|| opens.load(SeqCst) == 1), "the first open");
+        for round in ["while it opens", "while it is up"] {
+            let pressed = Instant::now();
+            for _ in 0..4 {
+                hub.disconnect(0);
+                hub.connect(found());
+                hub.poll(Instant::now());
+                assert_eq!(hub.devices[0].state, LinkState::Connecting, "{round}");
+            }
+            assert!(pressed.elapsed() < Duration::from_millis(600), "{round}: the window waited");
+            assert!(until(&mut hub, |d| d.state == LinkState::Ready), "{round}");
+            assert_eq!(links[1].load(SeqCst), 1, "{round}: the most links at once");
+        }
+        drop(hub);
+        assert!(wait(|| Arc::strong_count(&opener) == 1), "a device thread still runs");
+        assert_eq!(links[0].load(SeqCst), 0, "a link is still open");
+    }
+
+    /// A thread stopped while it waits for the one before it opens nothing, and ends only after
+    /// that one: else the next would open beside it.
+    #[test]
+    fn a_waiting_thread_that_is_stopped_opens_nothing() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        assert!(wait(|| rig.opens.load(Relaxed) == 1), "the first open");
+        for _ in 0..2 {
+            hub.disconnect(0);
+            hub.reconnect(0);
+        }
+        // Time for a thread that does not wait to end or to open (nothing tells of a wait).
+        thread::sleep(Duration::from_millis(50));
+        assert_eq!(rig.opens.load(Relaxed), 1, "an open beside the first");
+        // The rig, the hub and three threads: the one opening, the stopped one, the last.
+        assert_eq!(Arc::strong_count(&rig.opener), 5, "the stopped one did not wait");
+        rig.refuse("the first open ends");
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        assert_eq!(rig.opens.load(Relaxed), 2, "the stopped one opened a link");
+        rig.shut(hub);
+    }
+
+    /// Disconnect while the link is being opened: the link that then opens is closed at once and
+    /// nothing is sent on it.
+    #[test]
+    fn a_link_that_opens_after_disconnect_is_dropped() {
+        let rig = rig();
+        let mut hub = rig.hub([10, 10, 10]);
+        hub.connect(found());
+        assert!(wait(|| rig.opens.load(Relaxed) == 1), "the open is in progress");
+        hub.disconnect(0);
+        let sent = rig.link(Bms::Accepts);
+        assert!(wait(|| Arc::strong_count(&rig.opener) == 2), "the thread still runs");
+        assert_eq!(Arc::strong_count(&sent), 1, "the link is still open");
+        assert!(sent.lock().unwrap().is_empty(), "nothing was sent");
+        assert_eq!((&hub.devices[0].state, rig.opens.load(Relaxed)), (&LinkState::Off, 1));
+        rig.shut(hub);
+    }
+
+    /// Once the device is stopped nothing goes to the BMS, not even a write `drive` had taken
+    /// before the stop.
+    #[test]
+    fn a_stopped_link_sends_nothing() {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let (bms, pending) = (Bms::Accepts, VecDeque::new());
+        let link = Box::new(Fake { bms, pending, lost: false, sent: sent.clone() });
+        let stop = Arc::new(AtomicBool::new(false));
+        let mut link = Stoppable { link, stop: stop.clone() };
+        link.send(&write()).unwrap();
+        assert_eq!(*sent.lock().unwrap(), [write().code()]);
+        stop.store(true, Relaxed);
+        assert!(link.send(&write()).is_err() && link.recv(Duration::ZERO).is_err());
+        assert_eq!(sent.lock().unwrap().len(), 1, "written after the stop");
+    }
+
     /// A lasting failure (the module can never be used: `link::lasting`) ends the reconnects: the
     /// device is `Off` and its thread has ended, whatever the waits; Connect again (`reconnect`)
     /// tries by hand, once.
@@ -1378,6 +1532,31 @@ mod tests {
         assert_eq!(fresh, "JK-NEW-02", "a fresh search, another pack address");
         hub.devices[0].found.name = String::new();
         assert_eq!(again(&mut hub, "JK-TEST-01").0, "JK-TEST-01", "an empty name repaired");
+    }
+
+    /// A rename to the beginning of the old name: the old name starts with the new one, and is
+    /// not taken for it all the same. (The Service page asks to type this name.)
+    #[test]
+    fn connect_again_after_a_rename_to_a_shorter_name() {
+        for (old, new) in [("JK-TEST", "JK"), ("JK-TEST-01", "JK-01")] {
+            let (mut hub, tx) = fed();
+            hub.devices[0].found.name = old.into();
+            tx.send(event(info_named(b"JK-TEST"), Instant::now())).unwrap();
+            tx.send(event(info_named(b"JK"), Instant::now())).unwrap();
+            hub.poll(Instant::now());
+            assert_eq!(hub.devices[0].found.name, new);
+            hub.disconnect(0);
+            hub.connect(Found { name: old.into(), ..found() });
+            assert_eq!(hub.devices[0].found.name, new, "an older search");
+        }
+        // As before, the search's name is taken: no Info frame, or no Bluetooth name in it.
+        for info in [None, Some(info_named(b""))] {
+            let (mut hub, _tx) = fed();
+            hub.devices[0].info = info;
+            hub.disconnect(0);
+            hub.connect(Found { name: "JK-OTHER".into(), ..found() });
+            assert_eq!(hub.devices[0].found.name, "JK-OTHER");
+        }
     }
 
     #[test]

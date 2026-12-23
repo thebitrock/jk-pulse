@@ -550,7 +550,9 @@ mod tests {
     #[test]
     fn unoffered_value_warns() {
         let (i, s) = (info(), *include_bytes!("../tests/vectors/v19.30-settings.bin"));
-        let warns = |key: &str, n: f64, i: &[u8; 300]| f(key).warnings(&Value::Num(n), &s, i);
+        let warns = |key: &str, n: f64, i: &[u8; 300]| {
+            f(key).warnings(&Value::Num(n), &s.into(), &(*i).into())
+        };
         let not = |n| Warning::NotOffered { value: n };
         assert!(warns("uart1_protocol", 2.0, &i).contains(&not(2)), "0x14B4 lacks 2");
         assert!(!warns("uart1_protocol", 4.0, &i).contains(&not(4)));

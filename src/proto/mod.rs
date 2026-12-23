@@ -161,7 +161,7 @@ impl Protocol {
     }
 
     /// Whether the device sends `f` at all. `frame` is the newest translated frame of `f`'s
-    /// block: for some fields a value of 0 means "not sent".
+    /// block.
     pub fn reports(self, f: &Field, frame: &[u8; 300]) -> bool {
         match self {
             Protocol::Jk02_24s => jk02_24s::reports(f, frame),

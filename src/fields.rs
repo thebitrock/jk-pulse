@@ -10,7 +10,7 @@
 //! 0x3C–0x3F, 0xA4–0xA6, 0xA8, 0xB8); ranges from `register-map.md` where it gives them, else the
 //! app's. A range or a rule only warns: the BMS is the judge (status 0).
 
-use crate::frame::{Request, build};
+use crate::frame::{Frame, Request, build};
 use crate::values::{
     ALARMS, BALANCE_STATES, CAN, CAN_HIDDEN, CHARGE_STAGES, Name, PLUGGED, SENSORS, SERIAL,
     SERIAL_HIDDEN, SHARED_PORT, SOURCES, USER_ALARMS_2, Words,
@@ -130,23 +130,16 @@ pub struct Write {
     pub guard: Guard,
     /// What the BMS accepts, in shown units: outside it the client warns.
     pub range: Option<(f64, f64)>,
-    /// Place in the rule chain: 0 power-off … 7 OVP (`RULES`).
+    /// Place in the rule chain: 0 power-off … 7 OVP (`CHAIN`).
     pub chain: Option<u8>,
     /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
-/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true. The links of
-/// that chain, in order: link `i` joins the fields at chain places `i` and `i + 1`.
-const RULES: [&str; 7] = [
-    "power-off < UVP",
-    "UVP < SOC0%",
-    "SOC0% < UVP recovery",
-    "UVP recovery < OVP recovery",
-    "OVP recovery < SOC100%",
-    "SOC100% < RCV",
-    "RCV < OVP",
-];
+/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true. The places of
+/// that chain, in order.
+const CHAIN: [&str; 8] =
+    ["power-off", "UVP", "SOC0%", "UVP recovery", "OVP recovery", "SOC100%", "RCV", "OVP"];
 
 /// Why a write may be refused or do harm (`Field::warnings`). A value, not a text: the CLI
 /// words it in English, the window in either language (`text`).
@@ -154,8 +147,9 @@ const RULES: [&str; 7] = [
 pub enum Warning {
     /// Outside the range the BMS accepts (`lo` to `hi`, in shown units).
     OutOfRange { lo: f64, hi: f64, unit: &'static str },
-    /// Breaks a link of the rule chain; `other` is the value on the other side of the link.
-    Chain { rule: &'static str, other: f64, unit: &'static str },
+    /// Breaks the rule `low < high`, two places of the chain next to each other among the fields
+    /// this BMS sends; `other` is the value on the other side.
+    Chain { low: &'static str, high: &'static str, other: f64, unit: &'static str },
     /// The write's code is not in this BMS's list of supported codes.
     NotListed { code: u8 },
     /// A cell count above the board's own maximum (`max_cells`).
@@ -230,11 +224,12 @@ impl Warning {
             (Warning::OutOfRange { lo, hi, unit }, true) => {
                 format!("Поза межами {lo}…{}", shown(hi, unit))
             }
-            (Warning::Chain { rule, other, unit }, false) => {
-                format!("Breaks the rule {rule} (the other value is {})", shown(other, unit))
+            (Warning::Chain { low, high, other, unit }, false) => {
+                let other = shown(other, unit);
+                format!("Breaks the rule {low} < {high} (the other value is {other})")
             }
-            (Warning::Chain { rule, other, unit }, true) => {
-                format!("Порушує правило {rule} (інше значення — {})", shown(other, unit))
+            (Warning::Chain { low, high, other, unit }, true) => {
+                format!("Порушує правило {low} < {high} (інше значення — {})", shown(other, unit))
             }
             (Warning::NotListed { code }, false) => format!(
                 "Code 0x{code:02X} is not listed by this BMS: it may answer \"not supported\""
@@ -444,15 +439,21 @@ impl Field {
         encode(w.code, w.enc, v, self.scale)
     }
 
-    /// Why writing `v` may be refused or do harm, judged with the frames last read: outside the
-    /// range, a broken link of the rule chain, a wire slot past the cell count, a code this BMS
-    /// does not list. Warnings only: a write is never refused for them.
-    pub fn warnings(&self, v: &Value, settings: &[u8; 300], info: &[u8; 300]) -> Vec<Warning> {
+    /// Why writing `v` may be refused or do harm, judged with the frames last read and never with
+    /// a field this BMS does not send (`Frame::reports`): outside the range, a broken link of the
+    /// rule chain, a wire slot past the cell count, a code this BMS does not list. Warnings only:
+    /// a write is never refused for them.
+    pub fn warnings(&self, v: &Value, settings: &Frame, info: &Frame) -> Vec<Warning> {
         let Some(w) = &self.write else { return vec![] };
         let mut out = Vec::new();
+        // The number `frame` holds for `f`; `None` where this BMS does not send it.
+        let sent = |f: &Field, frame: &Frame| match f.read(frame) {
+            Value::Num(n) if frame.reports(f) => Some(n),
+            _ => None,
+        };
         // The cell count's top is the board's maximum (0x140F; "2–16 on 16S boards"), when known.
-        let max = match (w.code, field("max_cells").map(|f| f.read(info))) {
-            (0x1C, Some(Value::Num(m))) if m > 0.0 => Some(m),
+        let max = match (w.code, field("max_cells").and_then(|f| sent(f, info))) {
+            (0x1C, Some(m)) if m > 0.0 => Some(m),
             _ => None,
         };
         let range = match (max, w.range) {
@@ -469,31 +470,24 @@ impl Field {
         }
         if let (Some(k), &Value::Num(n)) = (w.chain, v) {
             let at = |i: u8| {
-                if i == k {
-                    return Some(n);
-                }
                 let holds = |f: &&Field| f.write.as_ref().is_some_and(|w| w.chain == Some(i));
-                match FIELDS.iter().find(holds)?.read(settings) {
-                    Value::Num(n) => Some(n),
-                    Value::Text(_) => None,
-                }
+                Some((CHAIN[i as usize], sent(FIELDS.iter().find(holds)?, settings)?))
             };
-            // The two links that hold this field: (k − 1, k) and (k, k + 1).
-            for i in k.saturating_sub(1)..=k.min(RULES.len() as u8 - 1) {
-                if let (Some(a), Some(b)) = (at(i), at(i + 1)) {
-                    if a >= b {
-                        // This field is one side of the link; the other side is what is shown.
-                        let other = if i == k { b } else { a };
-                        let rule = RULES[i as usize];
-                        out.push(Warning::Chain { rule, other, unit: self.unit });
-                    }
-                }
+            // The nearest place on either side that this BMS sends; 0 V is no threshold.
+            let at = |i| at(i).filter(|x| x.1 > 0.0);
+            let (this, unit) = (CHAIN[k as usize], self.unit);
+            if let Some((low, other)) = (0..k).rev().find_map(at).filter(|x| x.1 >= n) {
+                out.push(Warning::Chain { low, high: this, other, unit });
+            }
+            let mut above = k + 1..CHAIN.len() as u8;
+            if let Some((high, other)) = above.find_map(at).filter(|x| n >= x.1) {
+                out.push(Warning::Chain { low: this, high, other, unit });
             }
         }
         // register-map.md 2.5: a write of slot 16 (`wire_resistance_17`) on a 16S pack once
         // coincided with both MOS switching off for about a second.
-        if let (Enc::WireRes { cell }, Some(Value::Num(n))) =
-            (w.enc, field("cell_count").map(|f| f.read(settings)))
+        if let (Enc::WireRes { cell }, Some(n)) =
+            (w.enc, field("cell_count").and_then(|f| sent(f, settings)))
         {
             if cell as f64 >= n {
                 out.push(Warning::WireSlotPastCells { cells: n as u32 });
@@ -762,7 +756,7 @@ const fn celsius8(code: u8) -> Write {
 const fn flag(code: u8) -> Write {
     Write { code, enc: Enc::Flag, range: Some((0.0, 1.0)), ..W }
 }
-/// A link of the rule chain (`RULES`): a cell voltage, 1.2–4.4 V.
+/// A place in the rule chain (`CHAIN`): a cell voltage, 1.2–4.4 V.
 const fn link(code: u8, chain: u8) -> Write {
     Write { code, guard: VOLTS, range: Some((1.2, 4.4)), chain: Some(chain), ..W }
 }
@@ -1699,7 +1693,7 @@ mod tests {
     }
     fn warns(key: &str, s: &str) -> Vec<Warning> {
         let f = field(key).unwrap();
-        f.warnings(&f.parse(s).unwrap(), &settings(), &info())
+        f.warnings(&f.parse(s).unwrap(), &settings().into(), &info().into())
     }
 
     #[test]
@@ -1795,15 +1789,16 @@ mod tests {
         close(num("cell_rcv", &s), 3.45);
         close(num("cell_ovp", &s), 3.6);
         let w = warns("cell_rcv", "3.7");
-        assert!(matches!(w[..], [Warning::Chain { rule: "RCV < OVP", other, unit: "V" }]
+        assert!(matches!(w[..], [Warning::Chain { low: "RCV", high: "OVP", other, unit: "V" }]
             if (other - 3.6).abs() < 1e-9), "{w:?}");
         assert!(warns("cell_rcv", "3.5").is_empty());
         // The edited value is the upper side of its first link and the lower of the second.
         let w = warns("cell_ovp", "3.4");
-        assert!(matches!(w[..], [Warning::Chain { rule: "RCV < OVP", other, .. }]
+        assert!(matches!(w[..], [Warning::Chain { low: "RCV", high: "OVP", other, .. }]
             if (other - 3.45).abs() < 1e-9), "{w:?}");
         let w = warns("power_off_voltage", "3");
-        assert!(w.iter().any(|w| matches!(w, Warning::Chain { rule: "power-off < UVP", .. })));
+        let off = |w: &Warning| matches!(w, Warning::Chain { low: "power-off", high: "UVP", .. });
+        assert!(w.iter().any(off));
     }
 
     #[test]
@@ -1811,6 +1806,66 @@ mod tests {
         let w = warns("device_address", "1");
         assert!(w.contains(&Warning::NotListed { code: 0x24 }), "{w:?}");
         assert!(field("device_address").unwrap().request(&Value::Num(1.0)).is_ok());
+    }
+
+    /// The warnings of a device that speaks JK02_32S with this firmware, on its own frames.
+    fn warns_on(name: &str, firmware: u32, key: &str, n: f64) -> Vec<Warning> {
+        let frame = |block| {
+            Frame::from(crate::proto::tests::vector(&format!("{name}-{block}")))
+                .from_device(Ok(crate::proto::Protocol::Jk02_32s { firmware }))
+        };
+        field(key).unwrap().warnings(&Value::Num(n), &frame("settings"), &frame("info"))
+    }
+
+    /// 11.17 sends no SOC 0 %, SOC 100 % and RCV thresholds: 0 V there is no neighbour. The
+    /// links close over them, so an order that is wrong between those it sends still warns.
+    #[test]
+    fn a_warning_never_compares_with_a_field_that_is_not_sent() {
+        let texts = |key, n| -> Vec<String> {
+            let w = warns_on("v11.17", 11, key, n);
+            w.iter().filter(|w| matches!(w, Warning::Chain { .. })).map(|w| w.text(false)).collect()
+        };
+        let broken = |rule: &str, key: &str| {
+            let Value::Num(n) = field(key).unwrap().read(&crate::proto::tests::vector(
+                "v11.17-settings",
+            )) else { panic!("{key}") };
+            format!("Breaks the rule {rule} (the other value is {n} V)")
+        };
+        assert_eq!(texts("cell_uvp", 2.6), [""; 0]);
+        // 2.7 V is above its own UVP recovery, 2.65 V: that is the rule it breaks.
+        assert_eq!(texts("cell_uvp", 2.7), [broken("UVP < UVP recovery", "cell_uvp_recovery")]);
+        assert_eq!(texts("cell_uvp_recovery", 2.0), [broken("UVP < UVP recovery", "cell_uvp")]);
+        assert_eq!(texts("cell_ovp", 3.4), [broken("OVP recovery < OVP", "cell_ovp_recovery")]);
+        assert_eq!(texts("cell_ovp_recovery", 4.3), [broken("OVP recovery < OVP", "cell_ovp")]);
+        // Its own values break nothing, whichever is written again.
+        let s = crate::proto::tests::vector("v11.17-settings");
+        for key in ["power_off_voltage", "cell_uvp", "cell_uvp_recovery", "cell_ovp_recovery",
+            "cell_ovp"] {
+            assert_eq!(texts(key, num(key, &s)), [""; 0], "{key}");
+        }
+        // Sent at 0 V, a neighbour is no threshold either (issue #63).
+        let mut z = settings();
+        for key in ["soc_100_voltage", "soc_0_voltage", "cell_rcv", "cell_rfv"] {
+            z[byte(Block::Settings, field(key).unwrap().addr)..][..4].fill(0);
+        }
+        let on_zeros = |key, n| {
+            let f = field(key).unwrap();
+            let rule = |w: &Warning| w.text(false).split(" (").next().unwrap().to_owned();
+            let w = f.warnings(&Value::Num(n), &z.into(), &info().into());
+            w.iter().map(rule).collect::<Vec<_>>()
+        };
+        for key in ["power_off_voltage", "cell_uvp", "cell_uvp_recovery", "cell_ovp_recovery",
+            "cell_ovp"] {
+            assert_eq!(on_zeros(key, num(key, &z)), [""; 0], "{key}");
+        }
+        assert_eq!(on_zeros("cell_rcv", 3.5), [""; 0]);
+        assert_eq!(on_zeros("cell_rcv", 3.7), ["Breaks the rule RCV < OVP"]);
+        assert_eq!(on_zeros("cell_uvp", 3.3), ["Breaks the rule UVP < UVP recovery"]);
+        // 19.30 sends them all: the same as frames taken as they stand.
+        for (key, v) in [("cell_uvp", "3.3"), ("cell_rcv", "3.7"), ("cell_ovp", "3.4")] {
+            let n = v.parse().unwrap();
+            assert_eq!(warns_on("v19.30", 19, key, n), warns(key, v), "{key}");
+        }
     }
 
     #[test]
@@ -1852,8 +1907,8 @@ mod tests {
         let mut i = info();
         i[byte(Block::Info, 0x140F)] = 0; // unknown: back to 2–32
         let f = field("cell_count").unwrap();
-        assert!(f.warnings(&Value::Num(17.0), &settings(), &i).is_empty());
-        let w = f.warnings(&Value::Num(33.0), &settings(), &i);
+        assert!(f.warnings(&Value::Num(17.0), &settings().into(), &i.into()).is_empty());
+        let w = f.warnings(&Value::Num(33.0), &settings().into(), &i.into());
         assert_eq!(w, [Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" }]);
     }
 
@@ -1869,7 +1924,7 @@ mod tests {
         let all = [
             Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" },
             Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" },
-            Warning::Chain { rule: "RCV < OVP", other: 3.6, unit: "V" },
+            Warning::Chain { low: "RCV", high: "OVP", other: 3.6, unit: "V" },
             Warning::NotListed { code: 0x1C },
             Warning::AboveMaxCells { max: 16 },
             Warning::WireSlotPastCells { cells: 16 },

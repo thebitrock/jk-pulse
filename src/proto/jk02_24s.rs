@@ -14,7 +14,7 @@ const SETTINGS: &[Run] = &[
     // Offset 6 is a cell recognition voltage here, not the smart sleep voltage; 30..45 are 0.
     (10, 10, 20),   // cell UVP to the balance trigger
     (46, 46, 96),   // power-off voltage to the balance start voltage
-    (158, 142, 96), // wire resistances 1 to 24
+    (158, 142, 96), // wire resistances 1 to 24: 0, no compensation, is the default
 ];
 const TELEMETRY: &[Run] = &[
     (6, 6, 48),     // cells 1 to 24

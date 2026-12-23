@@ -4,7 +4,7 @@
 //! after the answer. The window has one: a write or a command at a time.
 
 use jkpulse::fields::{Command, Field, Value, Warning, command_request, listed};
-use jkpulse::frame::{AckStatus, Request};
+use jkpulse::frame::{AckStatus, Frame, Request};
 use jkpulse::guard::{Missing, command_ok, guard_ok};
 use jkpulse::hub::WriteState;
 use std::fmt;
@@ -198,8 +198,8 @@ impl Edit {
     /// want the name?); a command's are `command_ok`.
     pub fn check(
         &self,
-        settings: &[u8; 300],
-        info: &[u8; 300],
+        settings: &Frame,
+        info: &Frame,
         device_name: &str,
         left: Option<f64>,
     ) -> Check {
@@ -351,7 +351,7 @@ mod tests {
 
     /// Judged with the vectors and the emergency start not running (0 s left).
     fn check(e: &Edit) -> Check {
-        e.check(SETTINGS, INFO, NAME, Some(0.0))
+        e.check(&(*SETTINGS).into(), &(*INFO).into(), NAME, Some(0.0))
     }
 
     fn can(e: &Edit) -> bool {
@@ -400,7 +400,7 @@ mod tests {
         // 3.7 V is above OVP (3.6 V): the chain's RCV < OVP.
         let mut e = edit("cell_rcv", "3.7");
         let c = check(&e);
-        let rule = Warning::Chain { rule: "RCV < OVP", other: 3.6, unit: "V" };
+        let rule = Warning::Chain { low: "RCV", high: "OVP", other: 3.6, unit: "V" };
         assert!(c.warnings.contains(&rule), "{:?}", c.warnings);
         assert!(c.need_understood && !c.can_write);
         e.understand(true, &c.warnings);
@@ -433,7 +433,7 @@ mod tests {
         e.typed_name = NAME.into();
         assert!(can(&e));
         // A device that advertises no name cannot confirm a Service write.
-        let c = e.check(SETTINGS, INFO, "", Some(0.0));
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "", Some(0.0));
         assert_eq!((c.can_write, c.missing), (false, Some(Missing::NoName)));
     }
 
@@ -504,7 +504,7 @@ mod tests {
             e
         };
         let (on, off) = (named("emergency_on"), named("emergency_off"));
-        let go = |e: &Edit, left| e.check(SETTINGS, INFO, NAME, left);
+        let go = |e: &Edit, left| e.check(&(*SETTINGS).into(), &(*INFO).into(), NAME, left);
         assert!(go(&on, Some(0.0)).can_write && go(&off, Some(754.0)).can_write);
         for (e, left, why) in [
             (&on, Some(754.0), Toggle::Running),
@@ -568,11 +568,11 @@ mod tests {
         e.understand(true, &c.warnings);
         assert!(can(&e) && check(&e).understood);
         // OVP now 3.4 V: RCV < OVP is broken; the tick was not given for that.
-        let lower = settings_with("cell_ovp", 3400);
-        let c = e.check(&lower, INFO, NAME, None);
+        let lower = settings_with("cell_ovp", 3400).into();
+        let c = e.check(&lower, &(*INFO).into(), NAME, None);
         assert!(!c.warnings.is_empty() && !c.understood && !c.can_write);
         e.understand(true, &c.warnings);
-        assert!(e.check(&lower, INFO, NAME, None).can_write);
+        assert!(e.check(&lower, &(*INFO).into(), NAME, None).can_write);
         assert!(!can(&e), "back to the first frames: other warnings again");
         // Set straight, without its warnings, the tick counts only where there are none.
         let mut far = edit(DELTA, "1.5");
@@ -606,7 +606,8 @@ mod tests {
         }
         e.typed_name = NAME.into();
         assert!(can(&e));
-        assert_eq!(e.check(SETTINGS, INFO, "", Some(0.0)).missing, Some(Missing::NoName));
+        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "", Some(0.0));
+        assert_eq!(c.missing, Some(Missing::NoName));
         let mut e = cmd("restart"); // 0x66: not listed
         e.typed_name = NAME.into();
         let c = check(&e);

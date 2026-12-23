@@ -25,10 +25,10 @@ An older BMS and an older firmware send only a part of the field table; the rest
 - The pages take a `Frame`, not its bytes: only a frame knows what the device sends (`Frame::reports`), and
   one made of bytes reports everything. Ask before showing a value, with `model.rs`'s `sent`; plain `num` is
   for what every protocol sends (the Cells page, pinned by a test).
-- Settings, Status, Device, Service: no row for such a field, no tab or card without rows; the voltage chain's
-  note names the links there are. The Overview of a BMS keeps its rows and has «—»: `None` in
-  `model::Overview` is "not sent", and `Some(None)` of a temperature is a sensor that is not connected ("NA").
-  No alarm word is not "no alarms", and an OVP that is not sent gives no "likely LFP".
+- Settings, Status, Device, Service: no row for such a field, no tab or card without rows; the note of a
+  group's rules (`fields::rules`) names the links there are. The Overview of a BMS keeps its rows and has
+  «—»: `None` in `model::Overview` is "not sent", and `Some(None)` of a temperature is a sensor that is not
+  connected ("NA"). No alarm word is not "no alarms", and an OVP that is not sent gives no "likely LFP".
 - A device that sends no charge level (JK04) has another Overview, with no «—»: the large number is the
   difference between the cells, beside it whether it balances and which way, under it the pack voltage, the
   average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`). Charts

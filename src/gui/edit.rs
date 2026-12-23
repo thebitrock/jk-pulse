@@ -400,8 +400,20 @@ mod tests {
         // 3.7 V is above OVP (3.6 V): the chain's RCV < OVP.
         let mut e = edit("cell_rcv", "3.7");
         let c = check(&e);
-        let rule = Warning::Chain { low: "RCV", high: "OVP", other: 3.6, unit: "V" };
+        let rule = Warning::Chain {
+            low: ("RCV", "RCV"),
+            high: ("OVP", "OVP"),
+            other: 3.6,
+            unit: "V",
+        };
         assert!(c.warnings.contains(&rule), "{:?}", c.warnings);
+        assert!(c.need_understood && !c.can_write);
+        e.understand(true, &c.warnings);
+        assert!(can(&e));
+        // Charging again below 95 °C with the protection below that: a Normal field, in its range.
+        let mut e = edit("charge_otp_recovery", "95");
+        let c = check(&e);
+        assert!(matches!(c.warnings[..], [Warning::Chain { .. }]), "{:?}", c.warnings);
         assert!(c.need_understood && !c.can_write);
         e.understand(true, &c.warnings);
         assert!(can(&e));

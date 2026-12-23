@@ -119,7 +119,7 @@ pub enum Guard {
 /// ```compile_fail
 /// use jkpulse::fields::{Enc, Guard, Write};
 /// let _ = Write {
-///     code: 0x01, enc: Enc::U32, guard: Guard::Normal, range: None, chain: None, verified: false,
+///     code: 0x01, enc: Enc::U32, guard: Guard::Normal, range: None, verified: false,
 /// };
 /// ```
 #[derive(Debug)]
@@ -130,16 +130,64 @@ pub struct Write {
     pub guard: Guard,
     /// What the BMS accepts, in shown units: outside it the client warns.
     pub range: Option<(f64, f64)>,
-    /// Place in the rule chain: 0 power-off … 7 OVP (`CHAIN`).
-    pub chain: Option<u8>,
     /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
-/// `register-map.md` 2.1: every write must keep `power-off < UVP < … < OVP` true. The places of
-/// that chain, in order.
-const CHAIN: [&str; 8] =
-    ["power-off", "UVP", "SOC0%", "UVP recovery", "OVP recovery", "SOC100%", "RCV", "OVP"];
+/// A place of a rule: the field's key and its short name (English, Ukrainian).
+pub type Place = (&'static str, (&'static str, &'static str));
+
+/// The orders the settings must keep, each from its lowest place to its highest: every write must
+/// leave `a < b < …` true. The cell voltages' is `register-map.md` 2.1; the temperatures' are
+/// each protection against its recovery (2.3, 2.6), under their rows' names. One source for the
+/// warning (`Field::warnings`) and the line under a group's title (`rules`).
+const RULES: [&[Place]; 6] = [
+    &[
+        ("power_off_voltage", ("power-off", "вимкнення")),
+        ("cell_uvp", ("UVP", "UVP")),
+        ("soc_0_voltage", ("SOC 0 %", "SOC 0 %")),
+        ("cell_uvp_recovery", ("UVP recovery", "відновлення UVP")),
+        ("cell_ovp_recovery", ("OVP recovery", "відновлення OVP")),
+        ("soc_100_voltage", ("SOC 100 %", "SOC 100 %")),
+        ("cell_rcv", ("RCV", "RCV")),
+        ("cell_ovp", ("OVP", "OVP")),
+    ],
+    &[
+        ("charge_utp", ("charge under-temperature", "занизька температура для заряду")),
+        ("charge_utp_recovery",
+            ("charge under-temperature recovery", "відновлення після холоду заряду")),
+        ("charge_otp_recovery",
+            ("charge over-temperature recovery", "відновлення після перегріву заряду")),
+        ("charge_otp", ("charge over-temperature", "перегрів під час заряду")),
+    ],
+    &[
+        ("discharge_otp_recovery",
+            ("discharge over-temperature recovery", "відновлення після перегріву розряду")),
+        ("discharge_otp", ("discharge over-temperature", "перегрів під час розряду")),
+    ],
+    &[
+        ("discharge_utp", ("discharge under-temperature", "занизька температура для розряду")),
+        ("discharge_utp_recovery",
+            ("discharge under-temperature recovery", "відновлення після холоду розряду")),
+    ],
+    &[
+        ("mos_otp_recovery",
+            ("MOS over-temperature recovery", "відновлення після перегріву MOS")),
+        ("mos_otp", ("MOS over-temperature", "перегрів MOS")),
+    ],
+    &[
+        ("heating_start", ("heating start temperature", "температура увімкнення підігріву")),
+        ("heating_stop", ("heating stop temperature", "температура вимкнення підігріву")),
+    ],
+];
+
+/// The rules of a settings group (`RULES`) with the places this BMS sends; a rule with fewer
+/// than two of them is left out.
+pub fn rules(group: &str, settings: &Frame) -> Vec<Vec<Place>> {
+    let here = |key| field(key).filter(|f| f.group == group && settings.reports(f)).is_some();
+    let sent = RULES.iter().map(|r| r.iter().copied().filter(|x| here(x.0)).collect::<Vec<_>>());
+    sent.filter(|r| r.len() > 1).collect()
+}
 
 /// Why a write may be refused or do harm (`Field::warnings`). A value, not a text: the CLI
 /// words it in English, the window in either language (`text`).
@@ -147,9 +195,15 @@ const CHAIN: [&str; 8] =
 pub enum Warning {
     /// Outside the range the BMS accepts (`lo` to `hi`, in shown units).
     OutOfRange { lo: f64, hi: f64, unit: &'static str },
-    /// Breaks the rule `low < high`, two places of the chain next to each other among the fields
-    /// this BMS sends; `other` is the value on the other side.
-    Chain { low: &'static str, high: &'static str, other: f64, unit: &'static str },
+    /// Breaks the rule `low < high` (names in English and Ukrainian), two places of an order
+    /// (`RULES`) next to each other among the fields this BMS sends; `other` is the value on the
+    /// other side.
+    Chain {
+        low: (&'static str, &'static str),
+        high: (&'static str, &'static str),
+        other: f64,
+        unit: &'static str,
+    },
     /// The write's code is not in this BMS's list of supported codes.
     NotListed { code: u8 },
     /// A cell count above the board's own maximum (`max_cells`).
@@ -226,10 +280,11 @@ impl Warning {
             }
             (Warning::Chain { low, high, other, unit }, false) => {
                 let other = shown(other, unit);
-                format!("Breaks the rule {low} < {high} (the other value is {other})")
+                format!("Breaks the rule {} < {} (the other value is {other})", low.0, high.0)
             }
             (Warning::Chain { low, high, other, unit }, true) => {
-                format!("Порушує правило {low} < {high} (інше значення — {})", shown(other, unit))
+                let other = shown(other, unit);
+                format!("Порушує правило «{} < {}» (інше значення — {other})", low.1, high.1)
             }
             (Warning::NotListed { code }, false) => format!(
                 "Code 0x{code:02X} is not listed by this BMS: it may answer \"not supported\""
@@ -440,8 +495,8 @@ impl Field {
     }
 
     /// Why writing `v` may be refused or do harm, judged with the frames last read and never with
-    /// a field this BMS does not send (`Frame::reports`): outside the range, a broken link of the
-    /// rule chain, a wire slot past the cell count, a code this BMS does not list. Warnings only:
+    /// a field this BMS does not send (`Frame::reports`): outside the range, a broken rule
+    /// (`RULES`), a wire slot past the cell count, a code this BMS does not list. Warnings only:
     /// a write is never refused for them.
     pub fn warnings(&self, v: &Value, settings: &Frame, info: &Frame) -> Vec<Warning> {
         let Some(w) = &self.write else { return vec![] };
@@ -468,19 +523,19 @@ impl Field {
                 });
             }
         }
-        if let (Some(k), &Value::Num(n)) = (w.chain, v) {
-            let at = |i: u8| {
-                let holds = |f: &&Field| f.write.as_ref().is_some_and(|w| w.chain == Some(i));
-                Some((CHAIN[i as usize], sent(FIELDS.iter().find(holds)?, settings)?))
+        let place = |r: &[Place]| r.iter().position(|x| x.0 == self.key);
+        let rule = RULES.iter().find_map(|r| Some((r, place(r)?)));
+        if let (Some((rule, k)), &Value::Num(n)) = (rule, v) {
+            let (this, unit) = (rule[k].1, self.unit);
+            // The nearest place on either side that this BMS sends. 0 V is no threshold; 0 °C is.
+            let at = |x: &Place| {
+                let other = sent(field(x.0)?, settings).filter(|&o| unit != "V" || o > 0.0)?;
+                Some((x.1, other))
             };
-            // The nearest place on either side that this BMS sends; 0 V is no threshold.
-            let at = |i| at(i).filter(|x| x.1 > 0.0);
-            let (this, unit) = (CHAIN[k as usize], self.unit);
-            if let Some((low, other)) = (0..k).rev().find_map(at).filter(|x| x.1 >= n) {
+            if let Some((low, other)) = rule[..k].iter().rev().find_map(at).filter(|x| x.1 >= n) {
                 out.push(Warning::Chain { low, high: this, other, unit });
             }
-            let mut above = k + 1..CHAIN.len() as u8;
-            if let Some((high, other)) = above.find_map(at).filter(|x| n >= x.1) {
+            if let Some((high, other)) = rule[k + 1..].iter().find_map(at).filter(|x| n >= x.1) {
                 out.push(Warning::Chain { low: this, high, other, unit });
             }
         }
@@ -715,7 +770,6 @@ const W: Write = Write {
     enc: Enc::U32,
     guard: Guard::Normal,
     range: None,
-    chain: None,
     verified: false,
 };
 
@@ -756,9 +810,9 @@ const fn celsius8(code: u8) -> Write {
 const fn flag(code: u8) -> Write {
     Write { code, enc: Enc::Flag, range: Some((0.0, 1.0)), ..W }
 }
-/// A place in the rule chain (`CHAIN`): a cell voltage, 1.2–4.4 V.
-const fn link(code: u8, chain: u8) -> Write {
-    Write { code, guard: VOLTS, range: Some((1.2, 4.4)), chain: Some(chain), ..W }
+/// A cell voltage of the voltage chain (`RULES`), 1.2–4.4 V.
+const fn link(code: u8) -> Write {
+    Write { code, guard: VOLTS, range: Some((1.2, 4.4)), ..W }
 }
 /// A string.
 const fn string(code: u8) -> Write {
@@ -1140,32 +1194,32 @@ pub static FIELDS: &[Field] = &[
     Field { key: "cell_ovp", addr: 0x100C, scale: 0.001, unit: "V",
         label: ("Cell OVP (over-voltage protection)", "Захист комірки від перенапруги (OVP)"),
         group: VOLTAGE,
-        write: Some(link(0x04, 7)), ..SET },
+        write: Some(link(0x04)), ..SET },
     Field { key: "cell_rcv", addr: 0x1020, scale: 0.001, unit: "V",
         label: ("Cell RCV (charge voltage)", "Напруга заряду комірки (RCV)"),
         group: VOLTAGE,
-        write: Some(link(0x09, 6)), ..SET },
+        write: Some(link(0x09)), ..SET },
     Field { key: "soc_100_voltage", addr: 0x1018, scale: 0.001, unit: "V",
         label: ("SOC 100 % voltage", "Напруга SOC 100 %"), group: VOLTAGE,
-        write: Some(link(0x07, 5)), ..SET },
+        write: Some(link(0x07)), ..SET },
     Field { key: "cell_ovp_recovery", addr: 0x1010, scale: 0.001, unit: "V",
         label: ("Cell OVP recovery", "Відновлення після перенапруги комірки"),
         group: VOLTAGE,
-        write: Some(link(0x05, 4)), ..SET },
+        write: Some(link(0x05)), ..SET },
     Field { key: "cell_uvp_recovery", addr: 0x1008, scale: 0.001, unit: "V",
         label: ("Cell UVP recovery", "Відновлення після недонапруги комірки"),
         group: VOLTAGE,
-        write: Some(link(0x03, 3)), ..SET },
+        write: Some(link(0x03)), ..SET },
     Field { key: "soc_0_voltage", addr: 0x101C, scale: 0.001, unit: "V",
         label: ("SOC 0 % voltage", "Напруга SOC 0 %"), group: VOLTAGE,
-        write: Some(link(0x08, 2)), ..SET },
+        write: Some(link(0x08)), ..SET },
     Field { key: "cell_uvp", addr: 0x1004, scale: 0.001, unit: "V",
         label: ("Cell UVP (under-voltage protection)", "Захист комірки від недонапруги (UVP)"),
         group: VOLTAGE,
-        write: Some(link(0x02, 1)), ..SET },
+        write: Some(link(0x02)), ..SET },
     Field { key: "power_off_voltage", addr: 0x1028, scale: 0.001, unit: "V",
         label: ("Power-off voltage", "Напруга вимкнення"), group: VOLTAGE,
-        write: Some(link(0x0B, 0)), ..SET },
+        write: Some(link(0x0B)), ..SET },
 
     Field { key: "charge_ocp", addr: 0x102C, scale: 0.001, unit: "A",
         label: ("Charge over-current limit", "Межа струму заряду"), group: CURRENT,
@@ -1789,15 +1843,16 @@ mod tests {
         close(num("cell_rcv", &s), 3.45);
         close(num("cell_ovp", &s), 3.6);
         let w = warns("cell_rcv", "3.7");
-        assert!(matches!(w[..], [Warning::Chain { low: "RCV", high: "OVP", other, unit: "V" }]
+        assert!(matches!(w[..],
+            [Warning::Chain { low: ("RCV", _), high: ("OVP", _), other, unit: "V" }]
             if (other - 3.6).abs() < 1e-9), "{w:?}");
         assert!(warns("cell_rcv", "3.5").is_empty());
         // The edited value is the upper side of its first link and the lower of the second.
         let w = warns("cell_ovp", "3.4");
-        assert!(matches!(w[..], [Warning::Chain { low: "RCV", high: "OVP", other, .. }]
+        assert!(matches!(w[..], [Warning::Chain { low: ("RCV", _), high: ("OVP", _), other, .. }]
             if (other - 3.45).abs() < 1e-9), "{w:?}");
         let w = warns("power_off_voltage", "3");
-        let off = |w: &Warning| matches!(w, Warning::Chain { low: "power-off", high: "UVP", .. });
+        let off = |w: &Warning| w.text(false).starts_with("Breaks the rule power-off < UVP (");
         assert!(w.iter().any(off));
     }
 
@@ -1868,6 +1923,119 @@ mod tests {
         }
     }
 
+    /// The broken rules as the CLI prints them, without the other value: "UVP < UVP recovery".
+    fn broken(name: &str, firmware: u32, key: &str, n: f64) -> Vec<String> {
+        let texts = warns_on(name, firmware, key, n).into_iter().map(|w| w.text(false));
+        let rule = |t: String| Some(t.strip_prefix("Breaks the rule ")?.split(" (").next()?.into());
+        texts.filter_map(rule).collect()
+    }
+
+    /// Each rule of the temperatures in both directions, on 19.30: a value that reaches its
+    /// partner's warns with the rule, the step beside it does not.
+    #[test]
+    fn a_temperature_that_contradicts_its_partner_warns() {
+        let s = settings();
+        for (low, high, step, rule) in [
+            ("charge_utp", "charge_utp_recovery", 0.1,
+                "charge under-temperature < charge under-temperature recovery"),
+            ("charge_utp_recovery", "charge_otp_recovery", 0.1,
+                "charge under-temperature recovery < charge over-temperature recovery"),
+            ("charge_otp_recovery", "charge_otp", 0.1,
+                "charge over-temperature recovery < charge over-temperature"),
+            ("discharge_otp_recovery", "discharge_otp", 0.1,
+                "discharge over-temperature recovery < discharge over-temperature"),
+            ("mos_otp_recovery", "mos_otp", 0.1,
+                "MOS over-temperature recovery < MOS over-temperature"),
+            ("discharge_utp", "discharge_utp_recovery", 1.0,
+                "discharge under-temperature < discharge under-temperature recovery"),
+            ("heating_start", "heating_stop", 1.0,
+                "heating start temperature < heating stop temperature"),
+        ] {
+            let (lo, hi) = (num(low, &s), num(high, &s));
+            let on = |key, n| broken("v19.30", 19, key, n);
+            assert_eq!(on(low, hi), [rule], "{low} = {hi}");
+            assert_eq!(on(low, hi + 20.0), [rule], "{low} above {hi}");
+            assert_eq!(on(low, hi - step), [""; 0], "{low} just below {hi}");
+            assert_eq!(on(high, lo), [rule], "{high} = {lo}");
+            assert_eq!(on(high, lo - 20.0), [rule], "{high} below {lo}");
+            assert_eq!(on(high, lo + step), [""; 0], "{high} just above {lo}");
+        }
+    }
+
+    /// The settings' own temperatures break nothing, whichever is written again; what 11.17
+    /// does not send (the heater, the cold limits of discharging) is compared with nothing.
+    #[test]
+    fn own_temperatures_break_no_rule() {
+        for (name, firmware) in [("v19.30", 19), ("v11.17", 11)] {
+            let s = crate::proto::tests::vector(&format!("{name}-settings"));
+            let groups = [TEMPERATURE, HEATING];
+            for f in FIELDS.iter().filter(|f| groups.contains(&f.group) && f.write.is_some()) {
+                let n = num(f.key, &s);
+                assert_eq!(broken(name, firmware, f.key, n), [""; 0], "{name} {}", f.key);
+            }
+        }
+        for key in ["heating_start", "heating_stop", "discharge_utp", "discharge_utp_recovery"] {
+            for n in [-40.0, 0.0, 60.0] {
+                assert_eq!(broken("v11.17", 11, key, n), [""; 0], "{key} = {n}");
+            }
+        }
+        // Those it sends are compared.
+        let rule = "charge over-temperature recovery < charge over-temperature";
+        assert_eq!(broken("v11.17", 11, "charge_otp_recovery", 95.0), [rule]);
+    }
+
+    /// Every place is a setting that can be written, in one rule only and of one group; the
+    /// temperatures go by their rows' names, so that the other row is found by the warning.
+    #[test]
+    fn a_rule_names_settings_of_one_group() {
+        let mut seen = std::collections::HashSet::new();
+        for rule in RULES {
+            let first = field(rule[0].0).unwrap();
+            for &(key, name) in rule {
+                let f = field(key).unwrap();
+                assert!(f.write.is_some() && f.block == Block::Settings && seen.insert(key));
+                assert_eq!((f.group, f.unit), (first.group, first.unit), "{key}");
+                if f.group != VOLTAGE {
+                    assert_eq!(name.0.to_lowercase(), f.label.0.to_lowercase());
+                    assert_eq!(name.1.to_lowercase(), f.label.1.to_lowercase());
+                }
+            }
+        }
+    }
+
+    /// The rules under a group's title name only what this BMS sends: 11.17 has five of the
+    /// voltages, no cold limits of discharging and no heater's.
+    #[test]
+    fn a_group_has_the_rules_of_what_is_sent() {
+        let keys = |name: &str, firmware, group| -> Vec<Vec<&str>> {
+            let s = Frame::from(crate::proto::tests::vector(&format!("{name}-settings")))
+                .from_device(Ok(crate::proto::Protocol::Jk02_32s { firmware }));
+            rules(group, &s).iter().map(|r| r.iter().map(|x| x.0).collect()).collect()
+        };
+        let volts = ["power_off_voltage", "cell_uvp", "cell_uvp_recovery", "cell_ovp_recovery",
+            "cell_ovp"];
+        assert_eq!(keys("v11.17", 11, VOLTAGE), [volts]);
+        let of = |name, firmware, group| keys(name, firmware, group).concat();
+        let charge = ["charge_utp", "charge_utp_recovery", "charge_otp_recovery", "charge_otp"];
+        let hot = ["discharge_otp_recovery", "discharge_otp"];
+        let mos = ["mos_otp_recovery", "mos_otp"];
+        let cold = ["discharge_utp", "discharge_utp_recovery"];
+        assert_eq!(of("v11.17", 11, TEMPERATURE), [&charge[..], &hot, &mos].concat());
+        assert_eq!(of("v19.30", 19, TEMPERATURE), [&charge[..], &hot, &cold, &mos].concat());
+        assert!(keys("v11.17", 11, HEATING).is_empty());
+        assert_eq!(of("v19.30", 19, HEATING), ["heating_start", "heating_stop"]);
+    }
+
+    /// The warning in Ukrainian names the places in Ukrainian, the voltages' too.
+    #[test]
+    fn a_broken_rule_is_named_in_either_language() {
+        let uk = |key, v| warns(key, v).iter().map(|w| w.text(true)).collect::<Vec<_>>();
+        assert_eq!(uk("heating_start", "60"), ["Порушує правило «температура увімкнення підігріву \
+            < температура вимкнення підігріву» (інше значення — 0 °C)"]);
+        assert_eq!(uk("cell_uvp_recovery", "3.5"), ["Порушує правило «відновлення UVP < \
+            відновлення OVP» (інше значення — 3.4 В)"]);
+    }
+
     #[test]
     fn rounding_value_refused() {
         let e = field("logging_period").unwrap().parse("86,400").unwrap_err();
@@ -1924,7 +2092,7 @@ mod tests {
         let all = [
             Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" },
             Warning::OutOfRange { lo: 2.0, hi: 32.0, unit: "" },
-            Warning::Chain { low: "RCV", high: "OVP", other: 3.6, unit: "V" },
+            Warning::Chain { low: ("RCV", "RCV"), high: ("OVP", "OVP"), other: 3.6, unit: "V" },
             Warning::NotListed { code: 0x1C },
             Warning::AboveMaxCells { max: 16 },
             Warning::WireSlotPastCells { cells: 16 },

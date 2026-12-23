@@ -81,6 +81,34 @@ What a firmware does not send is 0 in the frame, or something else: on 11.17 a h
   ○ The settings from 14 (no settings frame of 14.20 or 15.38 was published) and the charge stage from
   15 (0 on the 15.38 capture; aiobmsble reads it from there). ? Firmware 12 and 13: no capture.
 
+### JK02_24S (`jk02_24s.rs`)
+
+24 cells instead of 32, so what follows the voltages sits 16 bytes earlier than in JK02_32S and what follows
+the lead resistances 32 bytes earlier. From the captures of firmware 7.1 and 10.07 (the cells add up to the
+pack voltage to 2 mV on both); not run on a device. Offsets are bytes of the raw frame; one table of runs
+in the module serves `translate` and `reports`.
+
+| Telemetry, raw | Goes to | What |
+|---|---|---|
+| 6..53 | same | cells 1..24, u16 mV |
+| 54..63 | +16 | cell mask, average, difference, highest and lowest index |
+| 64..111 | +16 | lead resistances 1..24, u16 mOhm |
+| 114..133 | +32 | lead resistance alarms, pack voltage, power, current (i32, + is charging), T1, T2 |
+| 134 | 144 | MOS temperature, i16 0.1 °C |
+| 136 | 166 | alarms, u16, into the low half of the u32: the same bits 0..15 |
+| 138..159 | +32 | balance current and state, SOC, remaining and full capacity, cycles, cycle capacity, SOH, pre-charge |
+| 162..167 | +32 | run time, charge and discharge MOS |
+| 182 | +32 | which temperature sensors are there |
+
+- Settings: 10..29 and 46..141 are the same; the wire resistances 1..24 (u32) are at 158..253 and go to
+  142..237. Offset 6 is a cell recognition voltage (0.6 V), not the smart sleep voltage. 30..45 (SOC 100 % and
+  0 %, RCV, RFV in JK02_32S) are always 0. Nothing after 253.
+- Info: 6..133 are the same (to the setup passcode), nothing after them. Byte 21, `max_cells` in JK02_32S,
+  belongs to the model string: it is not copied, or a long name would read as a cell count.
+- Only what stands here is reported. Other bytes that are not 0 on the captures (raw 168..220) are left out.
+- A pack of 16 cells reports cells and leads 17..24 too, as 0: the cell mask says which are there, as in
+  JK02_32S.
+
 ## The session (`session.rs`)
 
 - Exactly one request in flight. The handshake: wait 300 ms after connecting, send 0x97 (answers with frame

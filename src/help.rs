@@ -58,6 +58,12 @@ pub fn help(key: &str) -> Option<Help> {
 /// unit, the write guard and "not verified" when the write was not tried on a device, the
 /// register and the write code, how sure the text is. Ukrainian when `uk`.
 pub fn facts(key: &str, uk: bool) -> Option<String> {
+    facts_for(key, uk, true)
+}
+
+/// `facts`, with the write and command codes only if `codes`: they are JK02_32S's, and on a BMS
+/// that speaks another protocol the same code may do something else.
+pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
     let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
     let mut out = Vec::new();
     if let Some(f) = field(key) {
@@ -89,7 +95,7 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
         if let Kind::Bit { bit, .. } = f.kind {
             at += &format!(", {} {bit}", t("bit", "біт"));
         }
-        if let Some(w) = w {
+        if let Some(w) = w.filter(|_| codes) {
             at += &format!(", {} 0x{:02X}", t("code", "код"), w.code);
         }
         out.push(at);
@@ -100,7 +106,9 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
             what += t(", not verified", ", не перевірено");
         }
         out.push(what);
-        out.push(format!("{} 0x{:02X}", t("code", "код"), c.code));
+        if codes {
+            out.push(format!("{} 0x{:02X}", t("code", "код"), c.code));
+        }
     }
     if let Some(h) = help(key) {
         out.push(match h.sure {
@@ -1979,6 +1987,16 @@ mod tests {
         assert!(f("restart", false).starts_with("Service command, not verified · code 0x66"));
         assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service, not"));
         assert_eq!(facts("nope", false), None);
+        // A BMS that is not written to: the same line without the code.
+        let bare = |k| facts_for(k, false, false).unwrap();
+        assert!(bare("cell_ovp").contains(" · register 0x100C · "), "{}", bare("cell_ovp"));
+        assert!(bare("restart").starts_with("Service command, not verified · "));
+        let all = FIELDS.iter().map(|f| f.key).chain(COMMANDS.iter().map(|c| c.key));
+        for k in all {
+            for (uk, word) in [(false, "code 0x"), (true, "код 0x")] {
+                assert!(!facts_for(k, uk, false).unwrap().contains(word), "{k}");
+            }
+        }
     }
 
     /// A passcode's help never shows a value: the line is made of the tables alone.

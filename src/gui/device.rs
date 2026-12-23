@@ -8,14 +8,15 @@ use super::Page;
 use super::edit::Edit;
 use super::help;
 use super::i18n::Lang;
-use super::model::value_of;
+use super::model::{older, value_of};
 use super::service;
 use super::settings::{
-    self, Act, busy, change, editing, frame_of, label, lock_text, locked, show_hide, small,
+    self, Act, change, closed_note, editing, label, off, show_hide, small, unknown,
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
 use jkpulse::fields::{CLOCK_EPOCH, FIELDS, Field, Value, command, field};
+use jkpulse::frame::Frame;
 use jkpulse::hub::{Hub, LinkState};
 use std::time::Duration;
 
@@ -109,17 +110,19 @@ fn drift_text(l: Lang, d: i64) -> String {
 /// The names and user data, edited on this page.
 const NAMES: [&str; 3] = ["bt_name", "device_name", "user_data"];
 
-/// What every row of the page needs: the frames, the device's name and state, the window's
-/// edit and what the clicks asked for.
+/// What every row of the page needs: the frames (the fields are all in the info one; there is no
+/// settings one for an unknown protocol, and then nothing is edited), the device's name and
+/// state, the window's edit and what the clicks asked for.
 struct Cx<'a> {
     p: Pal,
     l: Lang,
     i: usize,
-    s: &'a [u8; 300],
-    info: &'a [u8; 300],
+    s: Option<&'a Frame>,
+    info: &'a Frame,
     name: &'a str,
-    busy: Option<&'static str>,
-    /// The window's sent edit, in words: no row starts another meanwhile.
+    /// Why the open edit cannot go now (`settings::off`).
+    off: Option<String>,
+    /// Why no row starts an edit (`settings::lock`).
     lock: Option<String>,
     ready: bool,
     edit: &'a mut Option<Edit>,
@@ -139,19 +142,25 @@ pub fn show(
     reveal: &mut Reveal,
 ) {
     let d = &hub.devices[i];
-    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
+    // Of an unknown protocol the info frame is all there is (a settings frame is an older link's).
+    let unknown = unknown(d);
+    let s = d.settings.as_ref().filter(|_| !unknown);
+    let Some(info) = d.info.as_ref().filter(|_| unknown || s.is_some()) else {
         return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
     };
-    // The clock as last read, and when.
-    let rtc = match (d.telemetry.as_deref(), d.telemetry_at) {
-        (Some(t), Some(at)) => match field("rtc").map(|f| f.read(t)) {
-            Some(Value::Num(raw)) => Some((raw as u32, at.elapsed())),
-            _ => None,
+    // The clock as last read, and when; `None`: this BMS does not send it.
+    let f = field("rtc").expect("in the table");
+    let rtc = match (d.telemetry.as_ref(), d.telemetry_at) {
+        (Some(t), _) if !t.reports(f) => None,
+        (Some(t), Some(at)) => match f.read(t) {
+            Value::Num(raw) => Some(Some((raw as u32, at.elapsed()))),
+            Value::Text(_) => Some(None),
         },
-        _ => None,
+        _ => Some(None),
     };
-    let lock = locked(edit, i).map(|e| lock_text(l, e));
-    let (busy, ready) = (busy(l, d), d.state == LinkState::Ready);
+    let ready = d.state == LinkState::Ready;
+    let (off, lock) = (off(l, d, edit), settings::lock(l, d, i, edit));
+    closed_note(ui, p, l, d);
     let mut cx = Cx {
         p,
         l,
@@ -159,7 +168,7 @@ pub fn show(
         s,
         info,
         name: d.found.name.as_str(),
-        busy,
+        off,
         lock,
         ready,
         edit,
@@ -167,37 +176,48 @@ pub fn show(
         act: None,
         toggle: None,
     };
+    // The fields the BMS sends; a card with none is left out.
+    let sent = |f: &&Field| info.reports(f);
+    let names: Vec<&'static Field> =
+        NAMES.into_iter().map(|k| field(k).expect("in the table")).filter(sent).collect();
+    let secret: Vec<&'static Field> = FIELDS.iter().filter(|f| f.secret).filter(sent).collect();
+    let about: Vec<&'static Field> = FIELDS
+        .iter()
+        .filter(|f| f.group == "Device" && !f.secret && f.key != "bt_name")
+        .filter(sent)
+        .collect();
     let add = |ui: &mut egui::Ui, k: usize| {
         if k == 0 {
-            card(ui, p, |ui| {
-                title(ui, p, l.t("Names", "Назви"));
-                for (n, key) in NAMES.into_iter().enumerate() {
-                    editable(ui, &mut cx, field(key).expect("in the table"), n + 1 == NAMES.len());
-                }
-            });
-            ui.add_space(GAP);
-            card(ui, p, |ui| {
-                title(ui, p, l.t("Passcodes", "Паролі"));
-                let why = l.t(
-                    "The BMS does not check them: only the JK app asks for them",
-                    "BMS їх не перевіряє, бо їх питає лише застосунок JK",
-                );
-                note(ui, p, why, 12.5);
-                ui.add_space(4.0);
-                let secret: Vec<&'static Field> = FIELDS.iter().filter(|f| f.secret).collect();
-                for (n, &f) in secret.iter().enumerate() {
-                    editable(ui, &mut cx, f, n + 1 == secret.len());
-                }
-            });
-            ui.add_space(GAP);
-            card(ui, p, |ui| clock(ui, &mut cx, rtc));
+            if !names.is_empty() {
+                card(ui, p, |ui| {
+                    title(ui, p, l.t("Names", "Назви"));
+                    for (n, &f) in names.iter().enumerate() {
+                        editable(ui, &mut cx, f, n + 1 == names.len());
+                    }
+                });
+                ui.add_space(GAP);
+            }
+            if !secret.is_empty() {
+                card(ui, p, |ui| {
+                    title(ui, p, l.t("Passcodes", "Паролі"));
+                    let why = l.t(
+                        "The BMS does not check them: only the JK app asks for them",
+                        "BMS їх не перевіряє, бо їх питає лише застосунок JK",
+                    );
+                    note(ui, p, why, 12.5);
+                    ui.add_space(4.0);
+                    for (n, &f) in secret.iter().enumerate() {
+                        editable(ui, &mut cx, f, n + 1 == secret.len());
+                    }
+                });
+            }
+            if let Some(s) = s {
+                ui.add_space(GAP);
+                card(ui, p, |ui| clock(ui, &mut cx, s, rtc));
+            }
         } else {
             card(ui, p, |ui| {
                 title(ui, p, l.t("About the device", "Про пристрій"));
-                let about: Vec<&'static Field> = FIELDS
-                    .iter()
-                    .filter(|f| f.group == "Device" && !f.secret && f.key != "bt_name")
-                    .collect();
                 for (n, &f) in about.iter().enumerate() {
                     editable(ui, &mut cx, f, n + 1 == about.len());
                 }
@@ -251,63 +271,75 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
     let (p, l, i) = (cx.p, cx.l, cx.i);
     let shown = cx.reveal.shown(f.key);
     // Show only while the link is up: `Reveal` masks them all again as soon as it is not.
-    let off = (!cx.ready).then(|| l.t("The device is not connected", "Пристрій не підключено"));
-    match cx.edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
-        Some(e) => {
+    let down = (!cx.ready).then(|| l.t("The device is not connected", "Пристрій не підключено"));
+    match cx.edit.as_mut().filter(|e| e.key == f.key && e.device == i).zip(cx.s) {
+        Some((e, s)) => {
             let mut on = shown;
-            let reveal = f.secret.then_some((&mut on, off));
-            editing(ui, p, l, e, (cx.s, cx.info, cx.name), cx.busy, reveal, &mut cx.act);
+            let reveal = f.secret.then_some((&mut on, down));
+            editing(ui, p, l, e, (s, cx.info, cx.name), cx.off.as_deref(), reveal, &mut cx.act);
             if on != shown {
                 cx.toggle = Some(f.key);
             }
             ui.add_space(6.0);
         }
         None => help::row(ui, p, l, &label(l, f), f.key, last, |ui| {
-            let frame = frame_of(f, cx.s, cx.info);
             if f.write.is_some() && change(ui, p, l, cx.lock.as_deref()) {
-                cx.act = Some(Act::Start(Edit::new(i, f, &f.read(frame))));
+                cx.act = Some(Act::Start(Edit::new(i, f, &f.read(cx.info))));
             }
-            if f.secret && small(ui, p, show_hide(l, shown), off) {
+            if f.secret && small(ui, p, show_hide(l, shown), down) {
                 cx.toggle = Some(f.key);
             }
-            value(ui, p, shown_value(l, f, frame, shown));
+            let mut v = shown_value(l, f, cx.info, shown);
+            // The model names an older protocol, as the Overview's line does.
+            if let Some(old) = older(cx.info).filter(|_| f.key == "model") {
+                v += &format!("  ·  {old}");
+            }
+            value(ui, p, v);
         }),
     }
 }
 
 /// The BMS's clock and this PC's (UTC), the drift between them (from the last telemetry, as it
-/// came: it does not grow while the link is down) and Sync: the `clock` command, now (no value
-/// to type here).
-fn clock(ui: &mut egui::Ui, cx: &mut Cx, rtc: Option<(u32, Duration)>) {
+/// came: it does not grow while the link is down; `rtc` `None`: the BMS does not send its clock,
+/// so this PC's alone) and Sync: the `clock` command, now (no value to type here).
+fn clock(ui: &mut egui::Ui, cx: &mut Cx, s: &Frame, rtc: Option<Option<(u32, Duration)>>) {
     let (p, l, i) = (cx.p, cx.l, cx.i);
     ui.label(RichText::new(l.t("Clock", "Годинник")).size(16.0).family(bold()).color(p.text));
-    // What the UTC rows rest on (the app's clock value: unix time − 1577808000).
-    let base = l.t(
-        "The BMS counts from 2020-01-01 in UTC+8",
-        "BMS рахує час від 2020-01-01 за UTC+8",
-    );
-    note(ui, p, base, 12.5);
-    ui.add_space(4.0);
     let now = crate::unix_now();
-    let drift = rtc.map(|(raw, age)| drift(raw, (now - age.as_secs_f64()).round() as i64));
-    let bms = drift.map_or_else(|| "—".into(), |d| utc(now as i64 + d));
-    help::row(ui, p, l, l.t("BMS, UTC", "BMS, UTC"), "rtc", false, |ui| {
-        value(ui, p, bms);
-    });
-    row(ui, p, l.t("This PC, UTC", "Цей ПК, UTC"), false, |ui| {
-        value(ui, p, utc(now as i64));
-    });
-    row(ui, p, l.t("Drift", "Розбіжність"), true, |ui| {
-        value(ui, p, drift.map_or_else(|| "—".into(), |d| drift_text(l, d)));
-    });
+    let pc = |ui: &mut egui::Ui, last| {
+        row(ui, p, l.t("This PC, UTC", "Цей ПК, UTC"), last, |ui| {
+            value(ui, p, utc(now as i64));
+        });
+    };
+    if let Some(rtc) = rtc {
+        // What the UTC rows rest on (the app's clock value: unix time − 1577808000).
+        let base = l.t(
+            "The BMS counts from 2020-01-01 in UTC+8",
+            "BMS рахує час від 2020-01-01 за UTC+8",
+        );
+        note(ui, p, base, 12.5);
+        ui.add_space(4.0);
+        let drift = rtc.map(|(raw, age)| drift(raw, (now - age.as_secs_f64()).round() as i64));
+        let bms = drift.map_or_else(|| "—".into(), |d| utc(now as i64 + d));
+        help::row(ui, p, l, l.t("BMS, UTC", "BMS, UTC"), "rtc", false, |ui| {
+            value(ui, p, bms);
+        });
+        pc(ui, false);
+        row(ui, p, l.t("Drift", "Розбіжність"), true, |ui| {
+            value(ui, p, drift.map_or_else(|| "—".into(), |d| drift_text(l, d)));
+        });
+    } else {
+        ui.add_space(4.0);
+        pc(ui, true);
+    }
     ui.ctx().request_repaint_after(Duration::from_secs(1));
     ui.add_space(6.0);
     let sync = command("clock").expect("in the table");
     match cx.edit.as_mut().filter(|e| e.key == sync.key && e.device == i) {
         Some(e) => {
             // The clock reads no time left.
-            let frames = (cx.s, cx.info, cx.name, None);
-            service::command(ui, p, l, e, frames, cx.busy, service::Input::Now, &mut cx.act)
+            let (frames, off) = ((s, cx.info, cx.name, None), cx.off.as_deref());
+            service::command(ui, p, l, e, frames, off, service::Input::Now, &mut cx.act)
         }
         None => {
             ui.horizontal(|ui| {

@@ -6,10 +6,11 @@ use super::i18n::{Lang, signed};
 use super::model::{self, Balance, Cell, Cells};
 use super::theme::{self, Pal, bold, card, note};
 use eframe::egui::{
-    self, FontFamily, Frame, Label, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
+    self, FontFamily, Label, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
 };
+use jkpulse::frame::Frame;
 
-pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
+pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame) {
     let c = model::cells(t);
     if c.cells.is_empty() {
         note(ui, p, l.t("The BMS reports no cells.", "BMS не повідомляє про жодну комірку."), 14.5);
@@ -91,7 +92,7 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     ];
     ui.columns(4, |cols| {
         for (col, (label, key, v)) in cols.iter_mut().zip(tiles) {
-            let tile = Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border));
+            let tile = egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border));
             let tile = tile.corner_radius(theme::R_CARD);
             tile.inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
                 ui.set_width(ui.available_width());

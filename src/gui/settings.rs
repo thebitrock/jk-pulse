@@ -1,7 +1,8 @@
 //! The Settings page: the fields of the settings and device-info blocks by group, in the app's
-//! order; each row its value and "Edit". The row being edited (the approved mock-up's): the
-//! input, was → becomes, the firmware range, the warnings, the Careful consequence, the tick or
-//! the name, Cancel / Write; after Write, the BMS's answer and the value read back in words.
+//! order, those the BMS sends; each row its value and "Edit". The row being edited (the approved
+//! mock-up's): the input, was → becomes, the firmware range, the warnings, the Careful
+//! consequence, the tick or the name, Cancel / Write; after Write, the BMS's answer and the value
+//! read back in words.
 //!
 //! The edit row, the window's lock and the send-time gate are shared with the Device and
 //! Service pages: every write and command of the window goes through `apply` and `write`.
@@ -13,9 +14,10 @@ use super::model::value_of;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Value, field};
-use jkpulse::frame::{AckStatus, read_settings};
-use jkpulse::guard::Missing;
+use jkpulse::frame::{self, AckStatus, read_settings};
+use jkpulse::guard::{Closed, Missing, speaks_ours};
 use jkpulse::hub::{Device, Hub, LinkState, WriteState};
+use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::values::Words;
 use std::time::{Duration, Instant};
 
@@ -37,7 +39,7 @@ pub fn should_reread(
 
 /// The page was opened on device `i` (`now`): one 0x96 if `should_reread` says so.
 pub fn opened(hub: &mut Hub, i: usize, now: Instant) {
-    let Some(d) = hub.devices.get(i) else { return };
+    let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) else { return };
     let pending = matches!(d.write, Some(WriteState::Sent { .. }));
     let age = d.settings_at.map(|t| now.saturating_duration_since(t));
     if should_reread(&d.state, pending, age) {
@@ -80,10 +82,68 @@ pub(super) fn lock_text(l: Lang, e: &Edit) -> String {
     format!("{what}: {name}")
 }
 
+/// What device `d` speaks: as its link told it, else as its last info frame did (a new link has
+/// not told it yet, and the pages still show the last frames).
+fn spoken(d: &Device) -> Option<Result<Protocol, Unknown>> {
+    d.protocol.or_else(|| d.info.as_ref()?.protocol())
+}
+
+/// Whether `d`'s protocol is told and is none JK Pulse knows: it has an info frame only.
+pub(super) fn unknown(d: &Device) -> bool {
+    matches!(spoken(d), Some(Err(_)))
+}
+
+/// Why nothing at all is written to `d` (the library's lock, `guard::speaks_ours`); `None`: it
+/// speaks JK02_32S.
+pub(super) fn closed(d: &Device) -> Option<Closed> {
+    // Any write would do: the request is only asked about, never sent.
+    let f = field("balance_trigger_delta")?;
+    let probe = f.request(&Value::Num(0.01)).expect("in its range");
+    speaks_ours(&probe, spoken(d)).err()
+}
+
+/// Why the edit `e`, not sent yet, cannot be sent to `d`: nothing is written to it, or it does
+/// not send the field (`guard::writable`, which `Hub::send` asks; without a word there).
+fn refused(d: &Device, e: &Edit) -> Option<Closed> {
+    if e.stage != Stage::Editing {
+        return None;
+    }
+    let unsent = |f: &Field| {
+        let frame = if f.block == Block::Info { &d.info } else { &d.settings };
+        !frame.as_ref().is_some_and(|x| x.reports(f))
+    };
+    closed(d).or_else(|| e.field().filter(|&f| unsent(f)).map(|_| Closed::NotReported))
+}
+
+/// Why the open edit's Write, Run or Read back cannot go now: what refuses it, else `busy`.
+pub(super) fn off(l: Lang, d: &Device, e: &Option<Edit>) -> Option<String> {
+    let why = e.as_ref().and_then(|e| refused(d, e)).map(|c| c.text(l == Lang::Uk));
+    why.or_else(|| busy(l, d).map(Into::into))
+}
+
+/// Why no row of a page of device `i` starts a write or a command, for the hover of its
+/// buttons: nothing is written to the device, else the window's sent edit is still open.
+pub(super) fn lock(l: Lang, d: &Device, i: usize, edit: &Option<Edit>) -> Option<String> {
+    let closed = closed(d).map(|c| c.text(l == Lang::Uk));
+    closed.or_else(|| locked(edit, i).map(|e| lock_text(l, e)))
+}
+
+/// Above a page with buttons: why they are all off, once (each says it on hover).
+pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+    if let Some(c) = closed(d) {
+        boxed(ui, c.text(l == Lang::Uk), p.warn, p.warn_bg);
+        ui.add_space(theme::GAP);
+    }
+}
+
 /// Does what a page's click asked for on device `i`.
 pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Option<Act>) {
     match act {
-        Some(Act::Start(e)) if locked(edit, i).is_none() => *edit = Some(e),
+        Some(Act::Start(e)) if locked(edit, i).is_none() => {
+            if hub.devices.get(i).is_some_and(|d| refused(d, &e).is_none()) {
+                *edit = Some(e);
+            }
+        }
         Some(Act::Close) => *edit = None,
         Some(Act::Write) => {
             if let Some(e) = edit {
@@ -114,13 +174,14 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
 }
 
 /// The emergency start's time left from `d`'s telemetry while it is fresh (the link up, the
-/// frame younger than 5 s); `None` otherwise: 0x6B's direction then cannot be told
-/// (`guard::toggle_ok`).
+/// frame younger than 5 s) and the BMS sends it; `None` otherwise: 0x6B's direction then cannot
+/// be told (`guard::toggle_ok`).
 pub(super) fn time_left(d: &Device) -> Option<f64> {
     let fresh = d.state == LinkState::Ready
         && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH_TELEMETRY);
-    let t = d.telemetry.as_deref().filter(|_| fresh)?;
-    match field("emergency_time_left")?.read(t) {
+    let f = field("emergency_time_left")?;
+    let t = d.telemetry.as_ref().filter(|t| fresh && t.reports(f))?;
+    match f.read(t) {
         Value::Num(n) => Some(n),
         Value::Text(_) => None,
     }
@@ -128,9 +189,9 @@ pub(super) fn time_left(d: &Device) -> Option<f64> {
 
 pub(super) fn frame_of<'a>(
     f: &Field,
-    settings: &'a [u8; 300],
-    info: &'a [u8; 300],
-) -> &'a [u8; 300] {
+    settings: &'a frame::Frame,
+    info: &'a frame::Frame,
+) -> &'a frame::Frame {
     if f.block == Block::Info { info } else { settings }
 }
 
@@ -182,7 +243,7 @@ fn listed(f: &Field, settings: &[u8; 300]) -> bool {
 /// `Editing`, and only a new edit writes again.
 pub fn write(hub: &mut Hub, e: &mut Edit) {
     let Some(d) = hub.devices.get(e.device) else { return };
-    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else { return };
+    let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else { return };
     let c = e.check(s, info, &d.found.name, time_left(d));
     let (true, Ok(v)) = (c.can_write, &c.value) else { return };
     let Ok(req) = e.request(v.as_ref()) else { return };
@@ -192,7 +253,25 @@ pub fn write(hub: &mut Hub, e: &mut Edit) {
     }
 }
 
-/// The page for device `i`; `edit` is the window's one edit, `group` the group shown.
+/// The order the cell voltages must keep, of those this BMS sends; `None` for fewer than two.
+fn chain(l: Lang, settings: &frame::Frame) -> Option<String> {
+    let links = [
+        ("power_off_voltage", l.t("power-off", "вимкнення")),
+        ("cell_uvp", "UVP"),
+        ("soc_0_voltage", "SOC 0 %"),
+        ("cell_uvp_recovery", l.t("UVP recovery", "відновлення UVP")),
+        ("cell_ovp_recovery", l.t("OVP recovery", "відновлення OVP")),
+        ("soc_100_voltage", "SOC 100 %"),
+        ("cell_rcv", "RCV"),
+        ("cell_ovp", "OVP"),
+    ];
+    let sent = |k: &str| field(k).is_some_and(|f| settings.reports(f));
+    let there: Vec<&str> = links.iter().filter(|x| sent(x.0)).map(|x| x.1).collect();
+    (there.len() > 1).then(|| format!("{}: {}", l.t("Chain", "Ланцюжок"), there.join(" < ")))
+}
+
+/// The page for device `i`; `edit` is the window's one edit, `group` the group shown (the first
+/// one there is when this BMS sends nothing of it).
 pub fn show(
     ui: &mut egui::Ui,
     p: Pal,
@@ -203,41 +282,43 @@ pub fn show(
     group: &mut &'static str,
 ) {
     let d = &hub.devices[i];
-    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
+    let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
         return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
     };
-    let busy = busy(l, d);
     let name = d.found.name.as_str();
+    let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
+    // The edit's own row even if no longer listed (a lower cell count): it is closed there.
+    let open = |f: &Field| edit.as_ref().is_some_and(|e| e.key == f.key && e.device == i);
+    let row = |f: &Field| listed(f, s) && frame_of(f, s, info).reports(f) || open(f);
+    let rows_of = |g: &str| -> Vec<&'static Field> {
+        FIELDS.iter().filter(|f| f.group == g && row(f)).collect()
+    };
+    let there: Vec<&'static str> = groups().filter(|g| !rows_of(g).is_empty()).collect();
+    let mut now = *group;
+    if !there.contains(&now) {
+        now = there.first().copied().unwrap_or(now);
+    }
+    closed_note(ui, p, l, d);
     ui.horizontal_wrapped(|ui| {
-        for g in groups() {
-            if tab(ui, p, l.group(g), *group == g, 14.0, 30.0) {
-                *group = g;
+        for g in there {
+            if tab(ui, p, l.group(g), now == g, 14.0, 30.0) {
+                (*group, now) = (g, g);
             }
         }
     });
     ui.add_space(12.0);
-    let lock = locked(edit, i).map(|e| lock_text(l, e));
+    let rows = rows_of(now);
     let mut act = None;
     card(ui, p, |ui| {
-        ui.label(RichText::new(l.group(group)).size(16.0).family(bold()).color(p.text));
-        if *group == "Voltage" {
-            let chain = l.t(
-                "Chain: power-off < UVP < SOC 0 % < UVP recovery < OVP recovery < SOC 100 % < RCV \
-                 < OVP",
-                "Ланцюжок: вимкнення < UVP < SOC 0 % < відновлення UVP < відновлення OVP < \
-                 SOC 100 % < RCV < OVP",
-            );
+        ui.label(RichText::new(l.group(now)).size(16.0).family(bold()).color(p.text));
+        if let Some(chain) = chain(l, s).filter(|_| now == "Voltage") {
             note(ui, p, chain, 12.5);
         }
         ui.add_space(6.0);
-        // The edit's own row even if no longer listed (a lower cell count): it is closed there.
-        let open = |f: &Field| edit.as_ref().is_some_and(|e| e.key == f.key && e.device == i);
-        let rows: Vec<&'static Field> =
-            FIELDS.iter().filter(|f| f.group == *group && (listed(f, s) || open(f))).collect();
         for (n, &f) in rows.iter().enumerate() {
             match edit.as_mut().filter(|e| e.key == f.key && e.device == i) {
                 Some(e) => {
-                    editing(ui, p, l, e, (s, info, name), busy, None, &mut act);
+                    editing(ui, p, l, e, (s, info, name), off.as_deref(), None, &mut act);
                     ui.add_space(6.0);
                 }
                 None => help::row(ui, p, l, &label(l, f), f.key, n + 1 == rows.len(), |ui| {
@@ -296,7 +377,7 @@ pub(super) fn editing(
     p: Pal,
     l: Lang,
     e: &mut Edit,
-    (s, info, name): (&[u8; 300], &[u8; 300], &str),
+    (s, info, name): (&frame::Frame, &frame::Frame, &str),
     busy: Option<&str>,
     reveal: Option<(&mut bool, Option<&str>)>,
     act: &mut Option<Act>,

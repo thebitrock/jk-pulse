@@ -27,6 +27,15 @@ that pin them.
   still goes through the same check.
 - The lock: while the edit is past Editing, no other row can start one, and Close appears only at a result
   (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back.
+- A BMS that is not written to (`guard::speaks_ours`: older, unknown or not told yet): `settings::closed` asks
+  the library with a write that is never sent, and Edit, Run, the emergency buttons and Sync are all off. The
+  reason, `Closed::text`, stands above the page once (`closed_note`) and on each button's hover
+  (`settings::lock`); never a copy of the words. No "not listed by this BMS" there (an older BMS has no
+  command map), and the help names no write code (`help::codes`): the same code may do another thing.
+- `Hub::send` drops a write of a field the BMS does not send without a word, so no such field may be left
+  editable: it has no row, `settings::apply` opens no edit of it, and an edit that is open all the same (a
+  link told anew) has Write off with the reason (`settings::off`). `edit_opens_what_the_lock_lets_through`
+  compares every written field with `guard::writable` on five devices.
 - A link drop while Sent → Unknown; the Write button is never re-armed for that edit (the user reads
   back). A device switch is refused while Sent (a few seconds) and cancels the edit otherwise. Closing the
   window while Sent is held until the answer or NoAnswer; a second close closes at once.
@@ -45,6 +54,8 @@ that pin them.
 
 ## Device and Service pages
 
+- A BMS that does not send its clock (firmware before 14, the older protocols) has no BMS row and no drift on
+  the Device page; Sync stays where the BMS can be written to.
 - The clock's Sync on the Device page always sends the PC's time now (no input there); the Service page's
   own `clock` row takes a chosen time. The drift is shown against the PC's clock on the UTC+8 base
   (`fields.md`).

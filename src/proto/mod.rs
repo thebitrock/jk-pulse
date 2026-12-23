@@ -188,7 +188,9 @@ mod tests {
     /// `tests/vectors/<name>.bin`, for the translators' tests too.
     pub(super) fn vector(name: &str) -> [u8; 300] {
         let b = std::fs::read(Path::new(DIR).join(format!("{name}.bin")));
-        b.unwrap_or_else(|e| panic!("{name}: {e}")).try_into().expect("300 bytes")
+        let b = b.unwrap_or_else(|e| panic!("{name}: {e}"));
+        // Not `expect`: it would print the bytes.
+        <[u8; 300]>::try_from(b).unwrap_or_else(|b| panic!("{name}: {} bytes, not 300", b.len()))
     }
 
     /// Every 300-byte vector there is, a file added later included.

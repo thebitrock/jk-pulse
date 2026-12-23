@@ -26,7 +26,8 @@ not in the list may work too.
 | NEEY / Heltec smart active balancer (GW-24S4EB, EK-24S…) | its own | not supported |
 
 This is only for guessing. The program tells the protocol from the device's own frames, and when they
-do not agree it shows the model, the versions and the reason, and nothing else.
+do not agree it shows only the device details (model, versions and the like) and the reason: no
+readings and no settings.
 
 ## What works with each protocol
 
@@ -73,10 +74,12 @@ them as 0 V. Firmware 12 and 13 have no published frames: they are treated as 11
 
 ## Models and firmware
 
-The models and firmware below are the reports of the
+The models and firmware below are mostly the reports of the
 [syssi/esphome-jk-bms](https://github.com/syssi/esphome-jk-bms) project (its README at commit
-`aeb83c2`), with its users' own protocols over its own software. They are **not** our tests. Some of
-them were reported over UART only, which says nothing about Bluetooth.
+`aeb83c2`), sent in by users of that project's own software. They are **not** our tests. Some of
+them were reported over UART only, which says nothing about Bluetooth. The two JK-PB models are not
+in that list: 19.30 is JK Pulse's own test on a device, and 14.20 and 15.38 are that project's
+published test frames.
 
 Marks: **✅** tested by JK Pulse on a device; **◇** JK Pulse's tests read frames published from this
 model and firmware, no device; no mark: reported by others only.
@@ -115,7 +118,7 @@ Firmware 6 is in the reports too, but no frames of it have been read here.
 | JK-B2A8S20P | 9.01M3, 9.08W |
 | JK-B2A20S20P | 10.09, 10.10 |
 | JK-B2A24S15P | 6.1.3S, 8.21W, 10.07, 10.08, 10.10 (UART) |
-| JK-B2A24S20P | 8.1.2H, 8.20G, 10.02, ◇ 10.07, 10.09 |
+| JK-B2A24S20P | 8.1.2H, 8.20G, 10.02, ◇ 10.07, 10.07D30, 10.09 |
 
 ### JK04
 

@@ -10,7 +10,7 @@ and reports that other people published. A device that is not in the list may wo
 
 **Found an error, or your device behaves differently or is not here?** Open an issue at
 <https://github.com/thebitrock/jk-pulse/issues> with the model, the firmware and what you saw; no serial
-number, no passcodes.
+number, no passcodes, no Bluetooth name or address.
 
 ## Find the firmware
 

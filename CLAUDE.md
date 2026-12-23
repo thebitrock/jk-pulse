@@ -100,7 +100,8 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 ## Not done yet (plan 3 and open questions)
 
 - Plan 3: a Logs page, advertisements and battery groups, `.jkcfg` / snapshot import and export, the
-  display flags, the old 24-cell JK-B/BD family, a macOS `.app` bundle, a user guide.
+  display flags, writing to the older 24-cell BMSes (JK02_24S: #12, #13; they and the JK04 balancers are
+  read since 0.2.0), a macOS `.app` bundle, a user guide.
 - Open: which way `balance_state` 1 / 2 goes (named as the JK app marks it, not seen on a device); a
   Bluetooth rename's `-NN` suffix and the module advertising the new name at once (W-5); whether
   `[LE] ConnectionSupervisionTimeout` reaches the own ATT socket; a run on Windows by the user.

@@ -1,0 +1,39 @@
+name: Bug report
+description: Something does not work, or your device behaves differently
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Issues are public.** Leave out the BMS's serial number and passcodes, its Bluetooth name and address,
+        in text, pictures and in what `jkpulse scan` or the window said.
+
+        **Issue відкриті для всіх.** Не пишіть серійний номер і паролі BMS, її назву в Bluetooth і адресу:
+        ні в тексті, ні на знімках, ні у виводі `jkpulse scan` чи вікна. Можна писати українською.
+  - type: input
+    id: system
+    attributes:
+      label: System / Система
+      placeholder: Windows 11, Fedora 45, macOS 15
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: JK Pulse version / Версія JK Pulse
+      placeholder: '0.2.0'
+    validations:
+      required: true
+  - type: input
+    id: bms
+    attributes:
+      label: BMS model and firmware / Модель BMS і прошивка
+      description: The Overview page shows them. / Їх показує сторінка «Огляд».
+      placeholder: JK-PB2A16S20P, 19.30
+  - type: textarea
+    id: seen
+    attributes:
+      label: What you saw / Що ви побачили
+      description: What you did, what you expected, what happened. / Що зробили, чого чекали, що сталося.
+    validations:
+      required: true

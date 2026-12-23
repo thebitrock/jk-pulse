@@ -25,8 +25,7 @@ paths:
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
 - `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,
-  0x37, 0xA2 (seven; a test pins the list). README and `.github/workflows/build.yml` say "seven writes":
-  update them with the list. No command is verified: 0x6D, 0x6E, 0x6F and 0x70 answered "not supported" on
+  0x37, 0xA2 (seven; a test pins the list). No command is verified: 0x6D, 0x6E, 0x6F and 0x70 answered "not supported" on
   V19.30 (an answer that exercises no encoding verifies nothing).
 - The clock: `CLOCK_EPOCH` = 1577808000 (2020-01-01 00:00 at UTC+8). On the bench unit the BMS clock
   matched it to 2 s (2026-12-21); the stored zone is whoever set it last (the JK phone app uses UTC+8).

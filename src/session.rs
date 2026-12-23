@@ -69,7 +69,7 @@ struct Sent {
     /// For a read: this copy's own ack came without its answer frame (one lost), so its timeout
     /// owes no more ack.
     acked: bool,
-    /// A 0x96 of the session's own that asks for telemetry.
+    /// A 0x96 of the session's own that asks for telemetry: never resent, the next ask follows.
     ask: bool,
 }
 
@@ -188,7 +188,7 @@ impl Session {
             if !s.acked {
                 self.owed.push_back(code);
             }
-            if is_read(code) && !s.resent && !(s.ask && self.streams) {
+            if is_read(code) && !s.resent && !s.ask {
                 out.push(Action::Send(s.req));
                 self.cur = Some(Sent { resent: true, at: now, acked: false, ..s });
             } else {
@@ -829,6 +829,28 @@ mod tests {
         s.on_rx(frame(0x01), ms(t0, 5_700));
         s.on_rx(ack(OK), ms(t0, 5_700));
         assert_eq!(asked(&mut s, t0, 5_800, 16_000), vec![15_600]);
+    }
+
+    /// An ask with no answer is not resent, ahead of a write or 3 s after itself: the write
+    /// queued meanwhile goes next (after the hold), or else the next ask 10 s after this one.
+    #[test]
+    fn an_unanswered_ask_is_not_resent() {
+        for write in [true, false] {
+            let t0 = Instant::now();
+            let mut s = ready_session(t0);
+            assert_eq!(s.tick(ms(t0, 5_400)), vec![Action::Send(read_settings())]);
+            if write {
+                s.queue(write_0x6b());
+            }
+            let rest: Vec<_> = (5_500..=15_400)
+                .step_by(100)
+                .flat_map(|n| s.tick(ms(t0, n)).into_iter().map(move |a| (n, a)))
+                .take(2)
+                .collect();
+            let next = if write { (11_400, write_0x6b()) } else { (15_400, read_settings()) };
+            let no_answer = Action::Emit(Event::NoAnswer { code: 0x96 });
+            assert_eq!(rest, vec![(8_400, no_answer), (next.0, Action::Send(next.1))]);
+        }
     }
 
     /// Telemetry starts and the ask's own ack is lost: the ask did its work, it is not resent.

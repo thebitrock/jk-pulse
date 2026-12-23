@@ -10,7 +10,7 @@ gh run list --branch main --limit 1 --json status,conclusion,displayTitle --jq '
 ~/.cargo/bin/cargo --version && ~/.cargo/bin/rustup target list --installed
 ```
 
-- **Checks:** the newest `build` on `main` green. The macOS job may wait long for a machine: a run took from 7 to 55 minutes in December.
+- **Checks:** the newest `build` on `main` green (a merge of texts only starts none). The macOS job may wait long for a machine.
 - **Computer:** a build of three workers at once is heavy on the processor, not on memory. The build folder is 12 GB, copied without taking the space twice («Set up»).
 - **The sources of the design lie outside this repository** (`CLAUDE.md` «Goal»), and a worker has only the issue: what a task needs from them is written into the issue, without anything personal.
 
@@ -43,7 +43,7 @@ A folder of its own for each worktree, never a shared `CARGO_TARGET_DIR`: with a
   cargo check --all-targets --target x86_64-pc-windows-msvc
   ```
 
-- On the pull request: `build`, four jobs (two Linux, Windows, macOS), and the same again for the push. GitHub does not refuse a red merge here. No `rustfmt` and no `clippy`: lines under 100 columns by hand.
+- On the pull request: `build`, the tests in four jobs (two Linux, Windows, macOS); none when only texts and pictures changed (`.claude/rules/release.md`). GitHub does not refuse a red merge here. No `rustfmt` and no `clippy`: lines under 100 columns by hand.
 
 ## Files
 
@@ -86,7 +86,7 @@ Pictures for a pull request go into a commit under `refs/pictures/<issue>`, dumm
 ## Release
 
 - «Production» is `main`: nothing is deployed, and no role makes a release. A tag `v*` publishes one, and it needs a yes of its own (`.claude/rules/release.md`).
-- **Live** means: merged, and `build` green on that very commit of `main`, all four jobs.
+- **Live** means: merged, and `build` green on that very commit of `main`, all four jobs; a merge of texts and pictures only starts no `build` and is live once merged.
 - **Take it back:** `git revert -m 1 <merge>` on a fresh branch from `origin/main`, push to `main`, wait for a green `build`.
 - **After it is live:** delete the git branches of the merged pull requests (only branches of this run) and their `refs/pictures/<issue>` once the owner has the report.
 

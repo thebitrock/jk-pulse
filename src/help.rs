@@ -320,9 +320,9 @@ pub fn reference_markdown(uk: bool) -> String {
          Cells, Device, and the commands of the Service page. A numbered family such as \
          `cell_01` … `cell_32` has one entry; the register in its small line is its first \
          key's.\n\n\
-         An older device sends less: firmware 14 and older lacks a few readings, firmware 10 and \
-         older and the active balancers many of the settings too. JK Pulse shows only what the \
-         device sends: [which devices send what](devices.md).\n\n\
+         An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 \
+         some readings and settings, firmware 10 and older and the active balancers more still. \
+         JK Pulse shows only what the device sends: [which devices send what](devices.md).\n\n\
          **The small line under an entry**, taken from the field table:\n\n\
          - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside \
          it only gets a warning: the BMS is the judge.\n\
@@ -347,9 +347,9 @@ pub fn reference_markdown(uk: bool) -> String {
          йдуть за сторінками вікна: сторінка «Налаштування» за групами, потім «Стан», \
          «Комірки», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
          `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
-         Старіші пристрої надсилають менше: прошивка 14 і старіші — без кількох показників, \
-         прошивка 10 і старіші та активні балансири — ще й без багатьох налаштувань. JK Pulse \
-         показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
+         Старіші пристрої надсилають менше: прошивка 14 — без етапу заряду, прошивки 11–13 — \
+         без частини показників і налаштувань, а прошивка 10 і старіші та активні балансири — ще \
+         менше. JK Pulse показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
          **Малий рядок під записом** береться з таблиці полів:\n\n\
          - *одиниця або межі*: що приймає прошивка, в одиниці, яку показано. Значення поза \
          межами лише викликає попередження: суддя — BMS.\n\

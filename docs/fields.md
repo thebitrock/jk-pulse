@@ -6,7 +6,7 @@
 
 The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the text the window shows behind the "i" button by its label (`jkpulse keys KEY` prints it too). The entries follow the window's pages: the Settings page by group, then Status, Cells, Device, and the commands of the Service page. A numbered family such as `cell_01` … `cell_32` has one entry; the register in its small line is its first key's.
 
-An older device sends less: firmware 14 and older lacks a few readings, firmware 10 and older and the active balancers many of the settings too. JK Pulse shows only what the device sends: [which devices send what](devices.md).
+An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 some readings and settings, firmware 10 and older and the active balancers more still. JK Pulse shows only what the device sends: [which devices send what](devices.md).
 
 **The small line under an entry**, taken from the field table:
 

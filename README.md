@@ -5,10 +5,10 @@
 <h3 align="center">Your JK BMS on your computer, over Bluetooth<br>Ваша JK BMS на комп'ютері, через Bluetooth</h3>
 
 <p align="center">
-JK Pulse reads and sets up <b>JK-PB</b> batteries (the JK02 protocol) from a Linux, Windows or Mac computer:<br>every reading, every setting, charts and CSV. A window and a command line. Open source, no account, no cloud.
+JK Pulse reads JK BMS batteries and active balancers from a Linux, Windows or Mac computer:<br>every reading the device sends, charts and CSV. Settings can be changed on the newer ones (JK02_32S). A window and a command line. Open source, no account, no cloud.
 </p>
 <p align="center">
-JK Pulse читає й налаштовує батареї <b>JK-PB</b> (протокол JK02) з комп'ютера на Linux, Windows чи macOS:<br>кожен показник, кожне налаштування, графіки й CSV. Вікно й командний рядок. Відкритий код, без облікового запису, без хмари.
+JK Pulse читає BMS і активні балансири JK з комп'ютера на Linux, Windows чи macOS:<br>кожен показник, який надсилає пристрій, графіки й CSV. Налаштування змінює на новіших (JK02_32S). Вікно й командний рядок. Відкритий код, без облікового запису, без хмари.
 </p>
 
 <p align="center">
@@ -39,9 +39,10 @@ JK Pulse читає й налаштовує батареї <b>JK-PB</b> (про�
 
 ## English
 
-**JK Pulse** connects to a **JK-PB BMS** over Bluetooth LE, the same link the JK phone app uses,
+**JK Pulse** connects to a **JK BMS** over Bluetooth LE, the same link the JK phone app uses,
 and shows everything it says in a desktop window: the charge, every cell, every alarm, every
-setting. It is developed against a JK-PB2A16S20P with firmware 19.30.
+setting. It is developed against a JK-PB2A16S20P with firmware 19.30. It also reads BMSes with
+older firmware and JK's active balancers, but only reads them; [which devices work](docs/devices.md).
 
 ### What it does
 
@@ -118,6 +119,8 @@ builds every target and publishes a pre-release only when all of them succeeded.
 - **Every field and command**, with the help the window shows behind its "i" button, by page and
   group: [English](docs/fields.md) · [Українська](docs/fields.uk.md). It is generated from the
   source, and a test fails when it is out of date.
+- **Which devices work**, by protocol, with what is read and changed:
+  [English](docs/devices.md) · [Українська](docs/devices.uk.md).
 - **Troubleshooting** (nothing found, a link that drops, Linux, Windows, macOS):
   [English](docs/troubleshooting.md) · [Українська](docs/troubleshooting.uk.md).
 
@@ -200,7 +203,7 @@ and sends nothing. `jkpulse --help` has the rest.
   model and firmware (the Overview shows them) and your system. Leave out your BMS's serial number
   and passcodes.
 - **Other JK models:** JK Pulse is developed against one battery. Whether reading works on another
-  JK-PB model or firmware, and what a "not verified" write or command did on a battery you can
+  JK model or firmware, and what a "not verified" write or command did on a battery you can
   afford to experiment with, are the most useful reports.
 - **Windows and macOS:** the builds exist but have not met a BMS yet. Do scanning, connecting and
   reading work?
@@ -221,9 +224,10 @@ crates, fonts and (on Linux) libdbus the program is built from, written by `tool
   <img src="docs/img/readme/hero-uk.png" alt="JK Pulse: сторінка «Огляд» вікна, батарея заряджається, перед сторінкою «Комірки» в темній темі" width="100%">
 </p>
 
-**JK Pulse** з'єднується з **BMS JK-PB** через Bluetooth LE, той самий зв'язок, що й у застосунку
+**JK Pulse** з'єднується з **BMS JK** через Bluetooth LE, той самий зв'язок, що й у застосунку
 JK на телефоні, і показує все, що вона повідомляє, у вікні на комп'ютері: заряд, кожну комірку,
-кожну тривогу, кожне налаштування. Розробляється на JK-PB2A16S20P з прошивкою 19.30.
+кожну тривогу, кожне налаштування. Розробляється на JK-PB2A16S20P з прошивкою 19.30. BMS зі старішою
+прошивкою й активні балансири JK вона теж читає, але лише читає; [які пристрої працюють](docs/devices.uk.md).
 
 ### Що вона робить
 
@@ -300,6 +304,8 @@ cargo test
 - **Усі поля й команди** з довідкою, яку вікно показує за значком «i», за сторінками й групами:
   [English](docs/fields.md) · [Українська](docs/fields.uk.md). Його створюють з коду, а тест
   падає, коли він застарів.
+- **Які пристрої працюють**, за протоколами, що читається й змінюється:
+  [English](docs/devices.md) · [Українська](docs/devices.uk.md).
 - **Усунення несправностей** (нічого не знайдено, зв'язок обривається, Linux, Windows, macOS):
   [English](docs/troubleshooting.md) · [Українська](docs/troubleshooting.uk.md).
 
@@ -385,7 +391,7 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   прошивка BMS (їх видно на «Огляді») та ваша система. Не додавайте серійний номер і паролі своєї
   BMS.
 - **Інші моделі JK:** JK Pulse розробляється на одній батареї. Найкорисніше — чи працює читання на
-  іншій моделі JK-PB або прошивці і що зробив запис чи команда «не перевірено» на батареї, з якою
+  іншій моделі JK або прошивці і що зробив запис чи команда «не перевірено» на батареї, з якою
   можна експериментувати.
 - **Windows і macOS:** збірки є, але з BMS їх ще не запускали. Чи працюють пошук, з'єднання й
   читання?

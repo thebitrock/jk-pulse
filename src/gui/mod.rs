@@ -404,6 +404,13 @@ impl App {
         if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
             stale(ui, p, l, &d.state, at.elapsed());
         }
+        // The help names no write code of a BMS that is not written to.
+        help::codes(ui.ctx(), settings::closed(d).is_none());
+        // Only the Device page has something to show; a running recording can still be stopped.
+        let stop = self.page == Page::Charts && d.recording().is_some();
+        if settings::unknown(d) && self.page != Page::Device && !stop {
+            return unknown_protocol(ui, p, l);
+        }
         if self.page == Page::Charts {
             let error = self.record_error.as_ref().filter(|(k, _)| *k == i).map(|(_, e)| e);
             let act = charts::show(ui, p, l, d, self.save.is_some(), error);
@@ -418,10 +425,10 @@ impl App {
         }
         // A page shows only frames the device sent: never a placeholder.
         let d = &self.hub.devices[i];
-        let (t, s) = (d.telemetry.as_deref(), d.settings.as_deref());
+        let (t, s) = (d.telemetry.as_ref(), d.settings.as_ref());
         match (self.page, t, s) {
             (Page::Overview, Some(t), Some(s)) => {
-                if overview::show(ui, p, l, t, s, d.info.as_deref()) {
+                if overview::show(ui, p, l, t, s, d.info.as_ref()) {
                     self.page = Page::Cells;
                 }
             }
@@ -430,6 +437,24 @@ impl App {
             _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
         }
     }
+}
+
+/// Where to write about a BMS whose protocol is not known.
+const ISSUES: &str = "github.com/thebitrock/jk-pulse/issues";
+
+/// The pages of a device whose protocol is not known: none but Device has something to show. The
+/// address is plain text, to select: eframe is built without what opens a link.
+fn unknown_protocol(ui: &mut egui::Ui, p: Pal, l: Lang) {
+    let t = l.t(
+        "JK Pulse does not know the protocol of this BMS yet, so it cannot show its readings. \
+         Please tell us about it, with the model and the versions from the Device page:",
+        "JK Pulse ще не знає протоколу цієї BMS, тому не може показати її дані. Напишіть нам про \
+         неї, вказавши модель і версії зі сторінки «Пристрій»:",
+    );
+    note(ui, p, t, 14.5);
+    ui.add_space(6.0);
+    let to = RichText::new(ISSUES).size(14.5).family(bold()).color(p.text);
+    ui.add(egui::Label::new(to).selectable(true));
 }
 
 /// W-6: why the device the pages show cannot change now: the window's write or command was sent
@@ -733,6 +758,32 @@ fn demo_hub() -> Hub {
     Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), (*INFO).into())
 }
 
+/// A Ready device of the raw frames `tests/vectors/<name>-….bin` (dummies for every identifier),
+/// told, translated and locked as a real one: an older BMS, or an older firmware.
+#[cfg(debug_assertions)]
+macro_rules! vector_hub {
+    ($name:literal) => {{
+        macro_rules! raw {
+            ($kind:literal) => {{
+                const F: &[u8; 300] =
+                    include_bytes!(concat!("../../tests/vectors/", $name, "-", $kind, ".bin"));
+                (*F).into()
+            }};
+        }
+        Hub::demo(demo_found(), raw!("settings"), raw!("telemetry"), raw!("info"))
+    }};
+}
+
+/// A Ready device whose protocol is not known: the vectors with a protocol number (byte 298) no
+/// BMS seen has.
+#[cfg(debug_assertions)]
+fn unknown_hub() -> Hub {
+    let mut info = *INFO;
+    info[298] = 3;
+    info[299] = jkpulse::frame::sum8(&info[..299]);
+    Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), info.into())
+}
+
 /// Another BMS a search finds (a dummy name and id).
 #[cfg(debug_assertions)]
 fn other_found() -> jkpulse::bt::Found {
@@ -885,6 +936,10 @@ enum Data {
     Stale,
     /// The telemetry vector with the emergency start running, 754 s left.
     Emergency,
+    /// An older BMS (`old24-…`): every frame of the JK02_24S 10.07 vectors.
+    Older,
+    /// A BMS of an unknown protocol (`unknown-…`, `unknown_hub`).
+    Unknown,
 }
 
 /// One screenshot of `JKPULSE_SHOTS`.
@@ -1047,7 +1102,8 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// end, the top bar also dark, the Device and Service pages also with an edit, the Settings
 /// page's Data group and a protocol's list); a help popup open on the Settings, Status and
 /// Service pages (`help-…`), a protocol's and the emergency duration's (`help-protocol-…`,
-/// `help-duration-…`).
+/// `help-duration-…`); an older BMS on every page that shows it (`old24-…`) and one of an unknown
+/// protocol (`unknown-…`), at both sizes.
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -1306,6 +1362,34 @@ fn shot_list() -> Vec<Shot> {
         let s = shot("help-duration-", Page::Service, Light, lang, Vector, Align::Min, false);
         v.push(Shot { help: Some("emergency_duration"), ..s });
     }
+    // An older BMS on the pages that show it, and one of an unknown protocol.
+    let old = [
+        Page::Overview,
+        Page::Cells,
+        Page::Status,
+        Page::Settings,
+        Page::Service,
+        Page::Device,
+    ];
+    let none = [Page::Overview, Page::Device];
+    let older = |v: &mut Vec<Shot>, small| {
+        for theme in [Light, Dark] {
+            for lang in [Lang::Uk, Lang::En] {
+                let mut add = |prefix: &str, page, data| {
+                    let prefix = format!("{}{prefix}", if small { "min-" } else { "" });
+                    v.push(shot(&prefix, page, theme, lang, data, Align::Min, small));
+                };
+                old.into_iter().for_each(|page| add("old24-", page, Data::Older));
+                none.into_iter().for_each(|page| add("unknown-", page, Data::Unknown));
+            }
+        }
+        if !small {
+            let (pg, data) = (Page::Settings, Data::Older);
+            let s = shot("old24-help-", pg, Light, Lang::En, data, Align::Min, false);
+            v.push(Shot { help: Some("cell_ovp"), group: Some("Voltage"), ..s });
+        }
+    };
+    older(&mut v, false);
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
     v.push(Shot { long_name: true, wide: true, ..wide });
@@ -1341,6 +1425,7 @@ fn shot_list() -> Vec<Shot> {
         let list = on("min-list-uart1_protocol-", Page::Settings, Light, lang, e, true);
         v.push(Shot { at: Align::Max, ..list });
     }
+    older(&mut v, true);
     v
 }
 
@@ -1376,13 +1461,10 @@ impl App {
             self.edit = s.edit;
             self.scroll = Some(s.at);
             self.shot_max = s.max;
-            // The demo device in slot 0 (a shot before may have left none, or two).
-            self.hub.devices.truncate(1);
-            if self.hub.devices.is_empty() {
-                self.hub.devices.append(&mut demo_hub().devices);
-            }
+            // The demo device alone (a shot before may have left none, two or an older one).
+            self.hub.devices = demo_hub().devices;
             let mut tel = match s.data {
-                Data::Vector => *TELEMETRY,
+                Data::Vector | Data::Older | Data::Unknown => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
                 Data::Stale => drain_telemetry(),
@@ -1425,6 +1507,11 @@ impl App {
                 };
             }
             d.history = demo_history(Instant::now());
+            match s.data {
+                Data::Older => self.hub.devices = vector_hub!("jk02_24s-10.07").devices,
+                Data::Unknown => self.hub.devices = unknown_hub().devices,
+                _ => {}
+            }
             let _ = self.hub.record(0, None);
             let _ = std::fs::remove_file(&csv);
             if s.rec {
@@ -1865,21 +1952,352 @@ mod tests {
 
     /// Every text a frame of `app` draws, one line each (the shapes' galleys).
     fn drawn(ctx: &egui::Context, app: &mut App) -> String {
-        fn texts(s: &egui::Shape, out: &mut String) {
+        drawn_at(ctx, app, 1600.0, vec![]).into_iter().map(|(t, _)| t + "\n").collect()
+    }
+
+    /// One frame of `app` in a window 1280 wide and `h` high, `events` given: every text drawn
+    /// and where. What is below the window is not drawn: a whole page needs a high one.
+    fn drawn_at(
+        ctx: &egui::Context,
+        app: &mut App,
+        h: f32,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, Rect)> {
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
             match s {
-                egui::Shape::Text(t) => *out += &format!("{}\n", t.galley.text()),
+                egui::Shape::Text(t) => {
+                    out.push((t.galley.text().into(), t.galley.rect.translate(t.pos.to_vec2())));
+                }
                 egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
                 _ => {}
             }
         }
         let mut frame = eframe::Frame::_new_kittest();
-        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1600.0));
-        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, h));
+        let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
         let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
         out.textures_delta.clear(); // no painter takes them
-        let mut all = String::new();
+        let mut all = Vec::new();
         out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
         all
+    }
+
+    /// A page as high as the longest one.
+    const WHOLE: f32 = 6000.0;
+
+    /// The devices whose frames lack fields of the table, by name.
+    fn older_hubs() -> [(&'static str, Hub); 4] {
+        [
+            ("24S 10.07", vector_hub!("jk02_24s-10.07")),
+            ("24S 7.1", vector_hub!("jk02_24s-7.1")),
+            ("JK04 3.3", vector_hub!("jk04-3.3")),
+            ("32S 11.17", vector_hub!("v11.17")),
+        ]
+    }
+
+    /// The table's fields the device of `app` sends, or does not.
+    fn fields(app: &App, sent: bool) -> Vec<&'static jkpulse::fields::Field> {
+        use jkpulse::fields::Block;
+        let d = &app.hub.devices[0];
+        let frame = |b| match b {
+            Block::Settings => d.settings.as_ref(),
+            Block::Telemetry => d.telemetry.as_ref(),
+            Block::Info => d.info.as_ref(),
+        };
+        let all = jkpulse::fields::FIELDS.iter();
+        all.filter(|f| frame(f.block).is_some_and(|x| x.reports(f)) == sent).collect()
+    }
+
+    /// Every page of an older BMS and of an older firmware, in both languages: no row of a field
+    /// it does not send, and a row of each it does.
+    #[test]
+    fn pages_show_only_what_the_device_sends() {
+        use jkpulse::fields::Block;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (name, hub) in older_hubs() {
+            let mut app = App::with(Lang::En, Page::Overview, hub, Some(0));
+            for lang in [Lang::En, Lang::Uk] {
+                app.lang = lang;
+                let label = |f: &&jkpulse::fields::Field| settings::label(lang, f);
+                let there: Vec<_> = fields(&app, true).iter().map(label).collect();
+                let absent: Vec<_> = fields(&app, false).iter().map(label).collect();
+                let mut seen = Vec::new();
+                // The Overview's rows are its own: `overview_has_a_dash_for_what_is_not_sent`.
+                for page in [Page::Cells, Page::Status, Page::Settings, Page::Device, Page::Service]
+                {
+                    app.page = page;
+                    let groups: Vec<_> = match page {
+                        Page::Settings => settings::groups().collect(),
+                        _ => vec!["Basic"],
+                    };
+                    for g in groups {
+                        app.group = g;
+                        for (t, _) in drawn_at(&ctx, &mut app, WHOLE, vec![]) {
+                            let wrong = absent.contains(&t) && !there.contains(&t);
+                            assert!(!wrong, "{name}, {page:?} {g}: {t:?} is not sent");
+                            seen.push(t);
+                        }
+                    }
+                }
+                for f in fields(&app, true) {
+                    let cells = match app.hub.devices[0].settings.as_deref() {
+                        Some(s) => jkpulse::fields::field("cell_count").unwrap().read(s),
+                        None => panic!("{name}: no settings"),
+                    };
+                    let jkpulse::fields::Value::Num(cells) = cells else { panic!() };
+                    // Not rows by their label: the Cells page's own, the wires past the last
+                    // cell and the lists of protocols a port allows.
+                    let n = f.key.strip_prefix("wire_resistance_").and_then(|n| n.parse().ok());
+                    let own = f.block == Block::Telemetry && f.group == "Cells"
+                        || n.is_some_and(|n: f64| n > cells)
+                        || f.key.ends_with("_protocols");
+                    let row = label(&f);
+                    assert!(own || seen.contains(&row), "{name}: no row {:?} ({})", row, f.key);
+                }
+            }
+        }
+    }
+
+    /// The Overview has «—» for a reading that is not sent, and says nothing of it elsewhere:
+    /// no "none" for alarms, no "likely" LFP, no 0 of a capacity.
+    #[test]
+    fn overview_has_a_dash_for_what_is_not_sent() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (name, hub) in older_hubs() {
+            let mut app = App::with(Lang::En, Page::Overview, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            let line = |t: &str| all.lines().any(|x| x == t);
+            let dashes = all.lines().filter(|x| *x == "—").count();
+            let head = all.lines().find(|x| x.contains("  ·  ")).expect("the model line");
+            match name {
+                "JK04 3.3" => {
+                    // The SOC, the flow, A, W, the two rows of temperatures, the charge stage, the
+                    // capacity, the cycles, the alarms.
+                    assert_eq!(dashes, 10, "{name}: {all}");
+                    assert!(line("Charge —") && line("Discharge —"), "{all}");
+                    assert!(!line("none") && !all.contains("likely"), "{all}");
+                    assert!(!all.contains("rated") && !all.contains(" 0.0"), "{all}");
+                    assert!(head.ends_with("  ·  JK04"), "{head}");
+                }
+                "32S 11.17" => {
+                    assert_eq!(dashes, 2, "{name}: T3 to T5, the charge stage: {all}");
+                    assert!(!head.contains("JK0"), "the usual protocol is not named: {head}");
+                }
+                _ => {
+                    assert_eq!(dashes, 2, "{name}: T3 to T5, the charge stage: {all}");
+                    assert!(all.contains("likely") && all.contains("rated"), "{all}");
+                    assert!(head.ends_with("  ·  JK02_24S"), "{head}");
+                }
+            }
+        }
+    }
+
+    /// What the Cells page reads (`model::cells`) is sent by every protocol, for the cells there
+    /// are: no 0 there that is not a reading. 24 cells are drawn of a device that has 24.
+    #[test]
+    fn every_protocol_sends_what_the_cells_page_reads() {
+        for (name, hub) in older_hubs() {
+            let t = hub.devices[0].telemetry.as_ref().unwrap();
+            let all = model::cells(t);
+            let mut keys: Vec<String> = [
+                "cell_mask",
+                "cell_min_index",
+                "cell_max_index",
+                "lead_resistance_alarms",
+                "cell_average",
+                "cell_delta",
+                "balance_state",
+                "balance_current",
+            ]
+            .map(Into::into)
+            .into();
+            for c in &all.cells {
+                keys.push(format!("cell_{:02}", c.n));
+                keys.push(format!("lead_resistance_{:02}", c.n));
+                assert!(c.volts > 0.0, "{name}: cell {}", c.n);
+            }
+            for k in keys {
+                assert!(t.reports(jkpulse::fields::field(&k).unwrap()), "{name}: {k}");
+            }
+            let n = all.cells.len();
+            let want = if name == "24S 10.07" { 24 } else { n.max(1) };
+            assert_eq!(n, want, "{name}");
+        }
+    }
+
+    /// Clicks at `at`: the frames of a press and a release there.
+    fn click_at(ctx: &egui::Context, app: &mut App, at: egui::Pos2) {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        for e in [egui::Event::PointerMoved(at), button(true), button(false)] {
+            drawn_at(ctx, app, WHOLE, vec![e]);
+        }
+    }
+
+    /// Every button that opens an edit or a command.
+    const OPENS: [&str; 5] =
+        ["Edit", "Run…", "Sync to this PC…", "Emergency start on", "Emergency start off"];
+
+    /// On a BMS nothing is written to, no button opens anything, the reason stands on the page
+    /// once, and an edit that is open all the same (a link told anew) cannot be sent. On the
+    /// usual one the same clicks open an edit: the test would see it.
+    #[test]
+    fn a_locked_device_has_no_button_that_works() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut hubs: Vec<_> = older_hubs().into_iter().collect();
+        hubs.extend([("unknown", unknown_hub()), ("the usual", demo_hub())]);
+        for (name, hub) in hubs {
+            let locked = !matches!(name, "32S 11.17" | "the usual");
+            let mut app = App::with(Lang::En, Page::Overview, hub, Some(0));
+            let why = settings::closed(&app.hub.devices[0]).map(|c| c.text(false));
+            assert_eq!(why.is_some(), locked, "{name}");
+            for page in [Page::Settings, Page::Service, Page::Device] {
+                app.page = page;
+                if name == "unknown" && page != Page::Device {
+                    continue; // `unknown_protocol_shows_the_device_page_only`
+                }
+                drawn_at(&ctx, &mut app, WHOLE, vec![]);
+                let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+                let said = all.iter().filter(|(t, _)| Some(t) == why.as_ref()).count();
+                assert_eq!(said, usize::from(locked), "{name}, {page:?}: the reason, once");
+                let (mut tried, mut opened) = (0, 0);
+                for (t, r) in all.iter().filter(|(t, _)| OPENS.contains(&t.as_str())) {
+                    click_at(&ctx, &mut app, r.center());
+                    tried += 1;
+                    let open = app.edit.take().is_some();
+                    assert!(!(locked && open), "{name}, {page:?}: {t} opened an edit");
+                    opened += usize::from(open);
+                }
+                assert!(tried > 0, "{name}, {page:?}: no button");
+                assert!(locked || opened > 0, "{name}, {page:?}: the clicks reach nothing");
+            }
+            if !locked {
+                continue;
+            }
+            // An edit left open, everything filled in: Write and Run stay off.
+            let write = demo_edit("balance_trigger_delta", "0.011");
+            let name_typed = demo_found().name;
+            for (page, e, go) in [
+                (Page::Settings, write, "Write"),
+                (Page::Service, demo_cmd("restart", "", &name_typed), "Run"),
+                (Page::Device, demo_cmd("clock", "", &name_typed), "Run"),
+            ] {
+                if name == "unknown" {
+                    continue;
+                }
+                (app.page, app.group, app.edit) = (page, group_of(&e).unwrap_or("Basic"), Some(e));
+                drawn_at(&ctx, &mut app, WHOLE, vec![]);
+                let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+                let at = all.iter().find(|(t, _)| t == go).expect("the button").1.center();
+                click_at(&ctx, &mut app, at);
+                let e = app.edit.take().expect("still open");
+                assert_eq!(e.stage, Stage::Editing, "{name}, {page:?}");
+            }
+            assert!(app.hub.devices[0].last_sent.is_none(), "{name}: nothing sent");
+        }
+    }
+
+    /// A row's Edit does what the library's lock says of its field, on every firmware: what the
+    /// lock would drop without a word cannot be opened (START of issue 8: ten settings of 11.17).
+    #[test]
+    fn edit_opens_what_the_lock_lets_through() {
+        use jkpulse::fields::{Block, FIELDS, Value};
+        for (name, hub) in older_hubs().into_iter().chain([("the usual", demo_hub())]) {
+            let mut hub = hub;
+            for f in FIELDS.iter().filter(|f| f.write.is_some()) {
+                let d = &hub.devices[0];
+                let frame = if f.block == Block::Info { &d.info } else { &d.settings };
+                let now = f.read(frame.as_ref().expect("sent"));
+                // Any request of the field: one with a value it takes.
+                let value = match (&now, f.write.as_ref().and_then(|w| w.range)) {
+                    (Value::Num(_), Some((lo, _))) => Value::Num(lo),
+                    (Value::Text(_), _) => Value::Text("111111".into()),
+                    _ => Value::Num(1.0),
+                };
+                let r = f.request(&value).unwrap_or_else(|e| panic!("{}: {e:?}", f.key));
+                let (s, i) = (d.settings.as_deref(), d.info.as_deref());
+                let goes = jkpulse::guard::writable(&r, d.protocol, s, i).is_ok();
+                let mut edit = None;
+                let start = settings::Act::Start(Edit::new(0, f, &now));
+                settings::apply(&mut hub, 0, &mut edit, Some(start));
+                assert_eq!(edit.is_some(), goes, "{name}: {}", f.key);
+            }
+        }
+    }
+
+    /// A BMS of an unknown protocol: every page but Device says so and where to write, in both
+    /// languages; Device has the model, the versions and the reason, and no clock.
+    #[test]
+    fn unknown_protocol_shows_the_device_page_only() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for lang in [Lang::En, Lang::Uk] {
+            let mut app = App::with(lang, Page::Overview, unknown_hub(), Some(0));
+            for page in Page::ALL.into_iter().filter(|p| *p != Page::Devices) {
+                app.page = page;
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains("Чекаю") && !all.contains("Waiting"), "{page:?}: {all}");
+                assert_eq!(all.contains(ISSUES), page != Page::Device, "{page:?}: {all}");
+            }
+            app.page = Page::Device;
+            let all = drawn(&ctx, &mut app);
+            let [model, hw, fw] = model::versions(INFO);
+            assert!([model, hw, fw].iter().all(|v| all.lines().any(|t| t == v)), "{all}");
+            assert!(!all.contains("UTC"), "no clock: {all}");
+        }
+    }
+
+    /// The reason is also on the hover of a button it turns off.
+    #[test]
+    fn a_locked_button_says_why_on_hover() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let hub = vector_hub!("jk02_24s-10.07");
+        let mut app = App::with(Lang::En, Page::Settings, hub, Some(0));
+        let why = settings::closed(&app.hub.devices[0]).unwrap().text(false);
+        let hovers = [(Page::Settings, "Edit"), (Page::Service, "Run…")];
+        for (page, button) in hovers.into_iter().chain([(Page::Device, "Sync to this PC…")]) {
+            app.page = page;
+            drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let at = all.iter().find(|(t, _)| t == button).expect("the button").1.center();
+            let mut said = 0;
+            for _ in 0..3 {
+                let all = drawn_at(&ctx, &mut app, WHOLE, vec![egui::Event::PointerMoved(at)]);
+                said = all.iter().filter(|(t, _)| *t == why).count();
+            }
+            assert_eq!(said, 2, "{page:?}: above the page and by the button");
+        }
+    }
+
+    /// The help of a BMS that is not written to names no write code.
+    #[test]
+    fn help_names_no_code_of_a_locked_device() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (hub, codes) in [(vector_hub!("jk02_24s-10.07"), false), (demo_hub(), true)] {
+            let mut app = App::with(Lang::En, Page::Settings, hub, Some(0));
+            app.group = "Voltage";
+            egui::Popup::open_id(&ctx, help::id("cell_ovp"));
+            let mut all = String::new();
+            for _ in 0..3 {
+                egui::Popup::open_id(&ctx, help::id("cell_ovp"));
+                all = drawn(&ctx, &mut app);
+            }
+            assert!(all.contains("register 0x100C"), "the popup is open: {all}");
+            assert_eq!(all.contains("code 0x04"), codes, "{all}");
+        }
     }
 
     /// The Device page never draws a passcode unless its Show is on: not the stored ones (the

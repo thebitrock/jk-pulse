@@ -1,15 +1,38 @@
 //! The Status page: every set bit of the alarm word in words, with the release countdowns, on
-//! top; then every telemetry field the Cells page does not show (the app's status tab).
+//! top; then every telemetry field the BMS sends and the Cells page does not show (the app's
+//! status tab).
 
 use super::help;
 use super::i18n::Lang;
-use super::model;
+use super::model::{self, Alarm};
 use super::theme::{GAP, Pal, bold, card, separator, value, value_wrap};
 use eframe::egui::{self, Align, Layout, RichText};
+use jkpulse::frame::Frame;
 use jkpulse::values::Words;
 
-pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
-    let alarms = model::alarms(t);
+pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame) {
+    // With no alarm word sent nothing is said of alarms, "No alarms" least of all.
+    if let Some(alarms) = model::alarms(t) {
+        states(ui, p, l, &alarms);
+        ui.add_space(GAP);
+    }
+    let rows = model::status_rows(t, l);
+    card(ui, p, |ui| {
+        for (i, (f, v)) in rows.iter().enumerate() {
+            let last = i + 1 == rows.len();
+            help::row(ui, p, l, l.t(f.label.0, f.label.1), f.key, last, |ui| {
+                // A bitmask's names wrap: none is cut off.
+                match f.words() {
+                    Some(Words::Bits(_) | Words::Indexes { .. }) => value_wrap(ui, p, v),
+                    _ => value(ui, p, v),
+                };
+            });
+        }
+    });
+}
+
+/// The alarms and states in a card, or "No alarms".
+fn states(ui: &mut egui::Ui, p: Pal, l: Lang, alarms: &[Alarm]) {
     if alarms.is_empty() {
         let none = RichText::new(l.t("No alarms", "Тривог немає")).size(14.5).family(bold());
         ui.label(none.color(p.green));
@@ -40,18 +63,4 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &[u8; 300]) {
             }
         });
     }
-    ui.add_space(GAP);
-    let rows = model::status_rows(t, l);
-    card(ui, p, |ui| {
-        for (i, (f, v)) in rows.iter().enumerate() {
-            let last = i + 1 == rows.len();
-            help::row(ui, p, l, l.t(f.label.0, f.label.1), f.key, last, |ui| {
-                // A bitmask's names wrap: none is cut off.
-                match f.words() {
-                    Some(Words::Bits(_) | Words::Indexes { .. }) => value_wrap(ui, p, v),
-                    _ => value(ui, p, v),
-                };
-            });
-        }
-    });
 }

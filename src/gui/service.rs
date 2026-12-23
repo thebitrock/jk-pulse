@@ -10,10 +10,12 @@
 use super::edit::{Edit, Stage};
 use super::help;
 use super::i18n::Lang;
-use super::settings::{self, Act, boxed, busy, button, confirm, lock_text, locked, said, small};
+use super::model::older;
+use super::settings::{self, Act, boxed, button, closed_note, confirm, lock, off, said, small};
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
+use jkpulse::frame;
 use jkpulse::guard::{Toggle, toggle_ok};
 use jkpulse::hub::Hub;
 use std::time::Duration;
@@ -56,7 +58,7 @@ fn toggle_why(l: Lang, key: &str, left: Option<f64>) -> Option<&'static str> {
 
 /// The present reading a calibration replaces, in the unit its value is typed in ("—" with no
 /// telemetry); `None` for any other command.
-fn reading(l: Lang, key: &str, t: Option<&[u8; 300]>) -> Option<String> {
+fn reading(l: Lang, key: &str, t: Option<&frame::Frame>) -> Option<String> {
     let (src, k, unit) = match key {
         "voltage_calibration" => ("pack_voltage", 1000.0, l.unit("mV")),
         "current_calibration" => ("pack_current", 1000.0, l.unit("mA")),
@@ -79,18 +81,21 @@ pub fn show(
     edit: &mut Option<Edit>,
 ) {
     let d = &hub.devices[i];
-    let (Some(s), Some(info)) = (d.settings.as_deref(), d.info.as_deref()) else {
+    let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
         return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
     };
     let fresh = settings::time_left(d);
     let frames = (s, info, d.found.name.as_str(), fresh);
-    let busy = busy(l, d);
-    let t = d.telemetry.as_deref();
+    let t = d.telemetry.as_ref();
     let left = t.and_then(|t| num("emergency_time_left", t));
+    // No row for what this BMS does not send (the time left: "—" before the first telemetry).
+    let has_left = t.is_none() || left.is_some();
+    let set = num("emergency_duration", info);
     // Why each emergency button cannot go now (0x6B may toggle).
     let gate = |key| toggle_why(l, key, fresh);
-    let lock = locked(edit, i).map(|e| lock_text(l, e));
+    let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
     let mut act = None;
+    closed_note(ui, p, l, d);
     card(ui, p, |ui| {
         // Both commands are code 0x6B: its marks by the title (a pill cannot wrap in a row).
         ui.horizontal(|ui| {
@@ -107,16 +112,23 @@ pub fn show(
             "Розрядний ключ відкривається навіть під час захисту, на час, заданий на сторінці \
              «Налаштування» (Тривоги, аварійний пуск).",
         );
-        note(ui, p, why, 13.0);
+        // It points to the duration's setting: only where there is one.
+        if set.is_some() {
+            note(ui, p, why, 13.0);
+        }
         ui.add_space(4.0);
-        let left_key = "emergency_time_left";
-        help::row(ui, p, l, l.t("Time left", "Залишилось"), left_key, false, |ui| {
-            value(ui, p, left.map_or_else(|| "—".into(), |s| time_left(l, s)));
-        });
-        let set = num("emergency_duration", info);
-        help::row(ui, p, l, l.t("Duration", "Тривалість"), "emergency_duration", true, |ui| {
-            value(ui, p, set.map_or_else(|| "—".into(), |m| format!("{m} {}", l.unit("min"))));
-        });
+        if has_left {
+            let (label, key) = (l.t("Time left", "Залишилось"), "emergency_time_left");
+            help::row(ui, p, l, label, key, set.is_none(), |ui| {
+                value(ui, p, left.map_or_else(|| "—".into(), |s| time_left(l, s)));
+            });
+        }
+        if let Some(m) = set {
+            let (label, key) = (l.t("Duration", "Тривалість"), "emergency_duration");
+            help::row(ui, p, l, label, key, true, |ui| {
+                value(ui, p, format!("{m} {}", l.unit("min")));
+            });
+        }
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
             for key in EMERGENCY {
@@ -132,8 +144,8 @@ pub fn show(
             if let Some(e) = edit.as_mut().filter(|e| e.key == key && e.device == i) {
                 ui.add_space(6.0);
                 // Run is off as the button is, should the time left change meanwhile.
-                let busy = busy.or(gate(key));
-                command(ui, p, l, e, frames, busy, Input::Typed(None), &mut act);
+                let off = off.as_deref().or(gate(key));
+                command(ui, p, l, e, frames, off, Input::Typed(None), &mut act);
             }
         }
     });
@@ -146,7 +158,7 @@ pub fn show(
             match edit.as_mut().filter(|e| e.key == c.key && e.device == i) {
                 Some(e) => {
                     let input = Input::Typed(reading(l, c.key, t));
-                    command(ui, p, l, e, frames, busy, input, &mut act);
+                    command(ui, p, l, e, frames, off.as_deref(), input, &mut act);
                     ui.add_space(6.0);
                 }
                 None => {
@@ -176,9 +188,9 @@ fn time_left(l: Lang, s: f64) -> String {
 }
 
 /// A command's marks, as pills (added right to left): not verified on a device; not in this
-/// BMS's command map.
-fn marks(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Command, info: &[u8; 300]) {
-    if !listed(info, c.code) {
+/// BMS's command map (an older BMS has no map: nothing said there).
+fn marks(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Command, info: &frame::Frame) {
+    if older(info).is_none() && !listed(info, c.code) {
         pill(ui, l.t("not listed by this BMS", "немає у списку цієї BMS"), p.warn, p.warn_bg);
     }
     if !c.verified {
@@ -193,7 +205,7 @@ fn command_row(
     p: Pal,
     l: Lang,
     c: &Command,
-    info: &[u8; 300],
+    info: &frame::Frame,
     lock: Option<&str>,
     last: bool,
 ) -> bool {
@@ -244,7 +256,7 @@ pub(super) fn command(
     p: Pal,
     l: Lang,
     e: &mut Edit,
-    (s, info, name, left): (&[u8; 300], &[u8; 300], &str, Option<f64>),
+    (s, info, name, left): (&frame::Frame, &frame::Frame, &str, Option<f64>),
     busy: Option<&str>,
     input: Input,
     act: &mut Option<Act>,
@@ -413,6 +425,9 @@ mod tests {
     #[test]
     fn calibration_shows_the_reading_it_replaces() {
         let t: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
+        let reading = |l, key, t: Option<&[u8; 300]>| {
+            reading(l, key, t.map(|&t| frame::Frame::from(t)).as_ref())
+        };
         let r = |key| reading(Lang::En, key, Some(t));
         assert_eq!(r("voltage_calibration").as_deref(), Some("53229 mV"));
         assert_eq!(r("current_calibration").as_deref(), Some("0 mA"));
@@ -432,9 +447,9 @@ mod tests {
     }
 }
 
-/// The number of `key` in frame `f` (of its block), if the table has it.
-fn num(key: &str, f: &[u8; 300]) -> Option<f64> {
-    match field(key)?.read(f) {
+/// The number of `key` in frame `f` (of its block), if the BMS sends it.
+fn num(key: &str, f: &frame::Frame) -> Option<f64> {
+    match field(key).filter(|k| f.reports(k))?.read(f) {
         Value::Num(n) => Some(n),
         Value::Text(_) => None,
     }

@@ -8,9 +8,10 @@ use super::theme::{
     self, GAP, Pal, big_value, bold, card, note, pill, separator, two_cols, value,
 };
 use eframe::egui::{
-    self, Align, CursorIcon, FontFamily, FontId, Frame, Label, Layout, Margin, Rect, RichText,
+    self, Align, CursorIcon, FontFamily, FontId, Label, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, pos2, vec2,
 };
+use jkpulse::frame::Frame;
 
 /// The page for the telemetry `t`, the settings `s` and the device info (once read); true when
 /// the cells row was clicked: the window then shows the Cells page.
@@ -18,9 +19,9 @@ pub fn show(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
-    t: &[u8; 300],
-    s: &[u8; 300],
-    info: Option<&[u8; 300]>,
+    t: &Frame,
+    s: &Frame,
+    info: Option<&Frame>,
 ) -> bool {
     let (o, c) = (model::overview(t, s), model::cells(t));
     let mut to_cells = false;
@@ -38,18 +39,24 @@ pub fn show(
     to_cells
 }
 
+/// A reading in words, or the dash of one this BMS does not send: never a 0.
+fn or_dash<T>(v: Option<T>, words: impl FnOnce(T) -> String) -> String {
+    v.map_or_else(|| "—".into(), words)
+}
+
 /// SOC, the flow and the time to full or empty under it, the battery, V / A / W.
 fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     let (flow, eta) = match o.flow {
-        Flow::Charging => (l.t("Charging", "Заряджається"), l.t("to full", "до повного")),
-        Flow::Discharging => {
+        Some(Flow::Charging) => (l.t("Charging", "Заряджається"), l.t("to full", "до повного")),
+        Some(Flow::Discharging) => {
             (l.t("Discharging", "Розряджається"), l.t("to empty", "до порожнього"))
         }
-        Flow::Idle => (l.t("Idle", "Спокій"), ""),
+        Some(Flow::Idle) => (l.t("Idle", "Спокій"), ""),
+        None => ("—", ""),
     };
     let eta = o.time_left.map(|d| format!("{eta} ≈ {}", l.dur(d)));
     ui.horizontal(|ui| {
-        let soc = RichText::new(format!("{:.0}", o.soc)).size(86.0).family(bold());
+        let soc = RichText::new(or_dash(o.soc, |n| format!("{n:.0}"))).size(86.0).family(bold());
         ui.label(soc.color(p.text));
         ui.label(RichText::new("%").size(34.0).color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -68,25 +75,25 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
             });
         });
     });
-    // The battery: a body with the SOC's fill, a terminal at the right.
+    // The battery: a body with the SOC's fill (none without a SOC), a terminal at the right.
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let body = Rect::from_min_max(r.min, pos2(r.max.x - 7.0, r.max.y));
     ui.painter().rect_stroke(body, 7, Stroke::new(2.0, p.text), StrokeKind::Inside);
     let inner = body.shrink(5.0);
-    let fill = (o.soc.clamp(0.0, 100.0) / 100.0) as f32;
+    let fill = (o.soc.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
     let fill = Rect::from_min_size(inner.min, vec2(inner.width() * fill, inner.height()));
     ui.painter().rect_filled(fill, 3, p.bar);
     let terminal = Rect::from_center_size(pos2(r.max.x - 2.5, r.center().y), vec2(5.0, 12.0));
     ui.painter().rect_filled(terminal, 1, p.text);
     ui.add_space(14.0);
     ui.columns(3, |c| {
-        let v = format!("{:.2} {}", o.volts, l.unit("V"));
+        let v = or_dash(o.volts, |v| format!("{v:.2} {}", l.unit("V")));
         let i = |key| move |ui: &mut egui::Ui, r: &egui::Response| help::beside(ui, p, l, key, r);
         // Room for the «i» right of each name; a long one ("Current, limit 100 A") gets it by
         // its value instead.
         let room = help::SIZE + c[0].spacing().item_spacing.x;
         big_value(&mut c[0], p, l.t("Voltage", "Напруга"), v, room, i("pack_voltage"));
-        let a = format!("{} {}", signed(o.amps, 2), l.unit("A"));
+        let a = or_dash(o.amps, |a| format!("{} {}", signed(a, 2), l.unit("A")));
         // While current flows, the protection it runs against: "Струм, межа 80 А".
         let current = match o.limit_a {
             Some(x) => format!("{}, {} {x:.0} {}", l.t("Current", "Струм"), l.t("limit", "межа"),
@@ -94,7 +101,7 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
             None => l.t("Current", "Струм").into(),
         };
         big_value(&mut c[1], p, &current, a, room, i("pack_current"));
-        let w = format!("{:.0} {}", o.watts, l.unit("W"));
+        let w = or_dash(o.watts, |w| format!("{w:.0} {}", l.unit("W")));
         big_value(&mut c[2], p, l.t("Power", "Потужність"), w, room, i("pack_power"));
     });
 }
@@ -104,9 +111,10 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     ui.label(title.color(p.text));
     ui.add_space(6.0);
     // `temps` is T1..T5, then the MOSFET; an absent sensor is "NA".
-    let three = |i: [usize; 3]| {
-        let t = i.map(|i| o.temps[i].map_or("NA".into(), |c| signed(c, 1).replace('+', "")));
-        format!("{} °C", t.join(" / "))
+    let one = |t: Option<f64>| t.map_or("NA".into(), |c| signed(c, 1).replace('+', ""));
+    let three = |i: [usize; 3]| match i.map(|i| o.temps[i]) {
+        [None, None, None] => "—".into(),
+        t => format!("{} °C", t.map(|t| or_dash(t, one)).join(" / ")),
     };
     help::row(ui, p, l, "T1 / T2 / MOSFET", "temperature_1", false, |ui| {
         value(ui, p, three([0, 1, 5]));
@@ -127,7 +135,11 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
     });
     help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
-        value(ui, p, format!("{:.1} {of} {:.1} {ah}", o.remaining_ah, o.nominal_ah));
+        let n = |v| or_dash(v, |n: f64| format!("{n:.1}"));
+        value(ui, p, match (o.remaining_ah, o.nominal_ah) {
+            (None, None) => "—".into(),
+            (left, all) => format!("{} {of} {} {ah}", n(left), n(all)),
+        });
     });
     switches(ui, p, l, o, c);
     help::row(ui, p, l, l.t("Charge stage", "Стадія заряду"), "charge_stage", false, |ui| {
@@ -137,20 +149,26 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
         };
     });
     help::row(ui, p, l, l.t("Cycles, SOH", "Цикли, SOH"), "cycle_count", false, |ui| {
-        value(ui, p, format!("{}, {:.0} %", o.cycles, o.soh));
+        value(ui, p, match (o.cycles, o.soh) {
+            (None, None) => "—".into(),
+            (n, soh) => {
+                let soh = or_dash(soh, |x| format!("{x:.0} %"));
+                format!("{}, {soh}", or_dash(n, |n| n.to_string()))
+            }
+        });
     });
     help::row(ui, p, l, l.t("Alarms", "Тривоги"), "alarms", true, |ui| {
-        if o.alarms.is_empty() {
-            ui.label(RichText::new(l.t("none", "немає")).size(14.5).family(bold()).color(p.green));
-        } else {
-            let n = RichText::new(o.alarms.len().to_string()).size(14.5).family(bold());
-            ui.label(n.color(p.warn));
-        }
+        let (text, fg) = match &o.alarms {
+            None => ("—".into(), p.muted),
+            Some(a) if a.is_empty() => (l.t("none", "немає").to_string(), p.green),
+            Some(a) => (a.len().to_string(), p.warn),
+        };
+        ui.label(RichText::new(text).size(14.5).family(bold()).color(fg));
     });
     // Each fault in words, with its release countdown.
-    for a in &o.alarms {
+    for a in o.alarms.iter().flatten() {
         ui.add_space(4.0);
-        let fill = Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
+        let fill = egui::Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
         fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let mut text = format!("⚠ {}", l.t(a.en, a.uk));
@@ -167,15 +185,20 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
 /// The switches row's «i»: the charge MOS, the first of its pills.
 const SWITCHES: &str = "charge_mos_on";
 
-/// The switches row: the charge and discharge MOSFETs, the pre-discharge while on and the
-/// balancer as pills, beside the label when they fit, else on a line of their own under it.
+/// The switches row: the charge and discharge MOSFETs («—» for one whose state is not sent), the
+/// pre-discharge while on and the balancer as pills, beside the label when they fit, else on a
+/// line of their own under it.
 fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     type Pair = (&'static str, &'static str);
     // A MOSFET's pill: its name, the hover when on and when off.
-    let mos = |on: bool, [name, yes, no]: [Pair; 3]| {
-        let (fg, bg, hover) =
-            if on { (p.green, p.green_bg, yes) } else { (p.danger, p.grey_bg, no) };
-        (l.t(name.0, name.1).to_string(), fg, bg, Some(l.t(hover.0, hover.1)))
+    let mos = |on: Option<bool>, [name, yes, no]: [Pair; 3]| {
+        let name = l.t(name.0, name.1);
+        let (fg, bg, hover) = match on {
+            Some(true) => (p.green, p.green_bg, yes),
+            Some(false) => (p.danger, p.grey_bg, no),
+            None => return (format!("{name} —"), p.muted, p.grey_bg, None),
+        };
+        (name.to_string(), fg, bg, Some(l.t(hover.0, hover.1)))
     };
     let balancer = if c.balancing {
         let ma = c.balance_a.abs() * 1000.0;
@@ -260,21 +283,21 @@ fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) -> egui::Response {
     resp
 }
 
-/// The model and versions (once the device info is read); the cell count, the cell type the
-/// OVP suggests and the rated capacity.
-fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&[u8; 300]>) {
+/// The model and versions (once the device info is read), an older protocol by its name; the
+/// cell count, the cell type the OVP suggests and the rated capacity, each if it is sent.
+fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>) {
     if let Some(i) = info {
         let [m, hw, fw] = model::versions(i);
-        note(ui, p, format!("{m}  ·  {hw} / {fw}"), 14.0);
+        let older = model::older(i).map_or_else(String::new, |n| format!("  ·  {n}"));
+        note(ui, p, format!("{m}  ·  {hw} / {fw}{older}"), 14.0);
     }
-    let (cells, likely) = (l.t("Cells", "Комірок"), l.t("likely", "ймовірно"));
-    let rated = l.t("rated capacity", "ємність за паспортом");
-    let text = format!(
-        "{cells} {}, {likely} {}, {rated} {:.0} {}",
-        o.cells,
-        o.cell_type,
-        o.nominal_ah,
-        l.unit("Ah")
-    );
-    note(ui, p, text, 13.0);
+    let parts = [
+        o.cells.map(|n| format!("{} {n}", l.t("Cells", "Комірок"))),
+        o.cell_type.map(|t| format!("{} {t}", l.t("likely", "ймовірно"))),
+        o.nominal_ah.map(|n| {
+            let rated = l.t("rated capacity", "ємність за паспортом");
+            format!("{rated} {n:.0} {}", l.unit("Ah"))
+        }),
+    ];
+    note(ui, p, parts.into_iter().flatten().collect::<Vec<_>>().join(", "), 13.0);
 }

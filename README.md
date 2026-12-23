@@ -24,16 +24,18 @@ JK Pulse читає BMS і активні балансири JK з комп'ют
 
 > [!IMPORTANT]
 > **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's
-> settings. Seven writes are verified on a JK-PB2A16S20P with firmware 19.30; the other writes
-> are not, and no command is verified yet (0x6D, 0x6E, 0x6F and 0x70 answered "not supported" on
-> that firmware). The window marks them "not verified". Start by reading. No warranty (MIT
-> licence).
+> settings. Start by reading. No warranty (MIT licence).
+>
+> **Found an error, or your device behaves differently?**
+> [Open an issue](https://github.com/thebitrock/jk-pulse/issues) with the model, the firmware and
+> what you saw; no serial number, no passcodes.
 >
 > **Неофіційний:** не пов'язаний з JK BMS / Jikong. **Попередня версія:** програма може змінювати
-> налаштування батареї. Сім записів перевірено на JK-PB2A16S20P з прошивкою 19.30; решту
-> записів — ні, і жодної команди ще не перевірено (на 0x6D, 0x6E, 0x6F і 0x70 ця прошивка
-> відповіла «не підтримується»). Вікно позначає їх «не перевірено». Почніть із читання. Без
-> гарантій (ліцензія MIT).
+> налаштування батареї. Почніть із читання. Без гарантій (ліцензія MIT).
+>
+> **Знайшли помилку або ваш пристрій поводиться інакше?**
+> [Відкрийте issue](https://github.com/thebitrock/jk-pulse/issues): модель, прошивка й що ви
+> побачили; без серійного номера й паролів.
 
 ---
 
@@ -95,13 +97,10 @@ source.
   `xattr -d com.apple.quarantine jkpulse`. The id `scan` shows is a CoreBluetooth UUID, not an
   address. A module with two `FFE1` characteristics (some newer ones) does not work on macOS yet.
 - **Windows:** the binary is not signed, so SmartScreen warns. The program talks GATT through
-  Windows' own interface, so a module with two `FFE1` characteristics should work, as on Linux
-  (neither seen on such a module yet).
+  Windows' own interface, so a module with two `FFE1` characteristics should work, as on Linux.
 - **One connection:** a BMS takes one Bluetooth connection at a time. Close the JK app (or another
   client) before you search: while it is connected the BMS does not show up. While JK Pulse is
   connected, the app cannot connect.
-
-The Windows and macOS builds have not been run against a BMS yet.
 
 **Build from source** with Rust stable:
 
@@ -202,11 +201,9 @@ and sends nothing. `jkpulse --help` has the rest.
 - **Bug reports:** open an issue with what you did, what you expected and what happened, the BMS's
   model and firmware (the Overview shows them) and your system. Leave out your BMS's serial number
   and passcodes.
-- **Other JK models:** JK Pulse is developed against one battery. Whether reading works on another
-  JK model or firmware, and what a "not verified" write or command did on a battery you can
-  afford to experiment with, are the most useful reports.
-- **Windows and macOS:** the builds exist but have not met a BMS yet. Do scanning, connecting and
-  reading work?
+- **Other JK models and firmware:** the most useful reports. Tell us how reading works on yours, and
+  what a write or a command did on a battery you can afford to experiment with.
+- **Windows and macOS:** tell us how scanning, connecting and reading work on your computer.
 - **Translations:** every text is an English and Ukrainian pair in the source; better wording in
   either is welcome.
 
@@ -281,12 +278,10 @@ x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actio
   не працює.
 - **Windows:** програма не підписана, тож SmartScreen попереджає. Програма говорить GATT через
   власний інтерфейс Windows, тож модуль із двома характеристиками `FFE1` має працювати, як і на
-  Linux (ні там, ні там на такому модулі ще не бачили).
+  Linux.
 - **Одне з'єднання:** BMS приймає лише одне з'єднання Bluetooth. Закрийте застосунок JK (чи інший
   клієнт), перш ніж шукати: поки він під'єднаний, BMS не видно. Поки під'єднаний JK Pulse,
   застосунок під'єднатися не може.
-
-Збірки для Windows і macOS з BMS ще не запускали.
 
 **Збирання з коду** на Rust stable:
 
@@ -390,11 +385,9 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - **Повідомлення про помилки:** відкрийте issue: що ви зробили, чого чекали й що сталося, модель і
   прошивка BMS (їх видно на «Огляді») та ваша система. Не додавайте серійний номер і паролі своєї
   BMS.
-- **Інші моделі JK:** JK Pulse розробляється на одній батареї. Найкорисніше — чи працює читання на
-  іншій моделі JK або прошивці і що зробив запис чи команда «не перевірено» на батареї, з якою
-  можна експериментувати.
-- **Windows і macOS:** збірки є, але з BMS їх ще не запускали. Чи працюють пошук, з'єднання й
-  читання?
+- **Інші моделі та прошивки JK:** такі повідомлення найкорисніші. Розкажіть, як працює читання на
+  вашій і що зробив запис чи команда на батареї, з якою можна експериментувати.
+- **Windows і macOS:** розкажіть, як на вашому комп'ютері працюють пошук, з'єднання й читання.
 - **Переклади:** кожен текст у коді — пара англійською й українською; кращі формулювання будь-якою
   з них вітаються.
 

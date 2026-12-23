@@ -5,9 +5,12 @@
 Look up your device here before you buy a cable or install the program. JK Pulse works over
 Bluetooth only, not over UART or RS485.
 
-**Tested by JK Pulse on a device: only the JK-PB2A16S20P with firmware 19.30.** For everything else,
-what you read here comes from frames other people published and from their reports. A device that is
-not in the list may work too.
+JK Pulse is developed on a JK-PB2A16S20P with firmware 19.30; the other devices here come from frames
+and reports that other people published. A device that is not in the list may work too.
+
+**Found an error, or your device behaves differently or is not here?** Open an issue at
+<https://github.com/thebitrock/jk-pulse/issues> with the model, the firmware and what you saw; no serial
+number, no passcodes.
 
 ## Find the firmware
 
@@ -38,9 +41,8 @@ command, only the two requests that ask for the data.
 
 - **Read:** every reading, setting and device detail in the [field reference](fields.md), except what
   the table below says.
-- **Change:** settings, and commands. Seven writes are verified, on firmware 19.30; the other writes
-  are not, and no command is verified. The program allows them on other firmware too, but they have
-  not been tried there.
+- **Change:** settings, and commands. Start by reading: a wrong value can stop charging or
+  discharging, so the program asks for a confirmation before a risky change.
 
 What an older firmware does not send is not shown, and a setting that is not sent cannot be changed:
 
@@ -51,7 +53,7 @@ What an older firmware does not send is not shown, and a setting that is not sen
 | 15 and newer | nothing for this reason | none for this reason |
 
 The SOC 100 % and 0 % voltages, cell RCV and cell RFV are also left out by any firmware that sends
-them as 0 V. Firmware 12 and 13 have no published frames: they are treated as 11.
+them as 0 V. Firmware 12 and 13 are treated as 11.
 
 ### JK02_24S (firmware 10 and older)
 
@@ -76,13 +78,12 @@ them as 0 V. Firmware 12 and 13 have no published frames: they are treated as 11
 
 The models and firmware below are mostly the reports of the
 [syssi/esphome-jk-bms](https://github.com/syssi/esphome-jk-bms) project (its README at commit
-`aeb83c2`), sent in by users of that project's own software. They are **not** our tests. Some of
-them were reported over UART only, which says nothing about Bluetooth. The two JK-PB models are not
-in that list: 19.30 is JK Pulse's own test on a device, and 14.20 and 15.38 are that project's
-published test frames.
+`aeb83c2`), sent in by users of that project's own software; "UART" marks a report about a UART
+connection, not Bluetooth. The two JK-PB models are not in that list: 19.30 is the firmware JK Pulse
+is developed on, and 14.20 and 15.38 are that project's published test frames.
 
-Marks: **✅** tested by JK Pulse on a device; **◇** JK Pulse's tests read frames published from this
-model and firmware, no device; no mark: reported by others only.
+Marks: **✅** JK Pulse ran on this device; **◇** its tests read frames published from this device; no
+mark: a report of that project.
 
 ### JK02_32S
 
@@ -103,8 +104,6 @@ model and firmware, no device; no mark: reported by others only.
 | JK-BD6A24S12P | 11.36, 11.42 |
 
 ### JK02_24S
-
-Firmware 6 is in the reports too, but no frames of it have been read here.
 
 | Model | Firmware |
 |---|---|
@@ -130,9 +129,5 @@ Firmware 6 is in the reports too, but no frames of it have been read here.
 ## Bluetooth module
 
 - Most modules have one `FFE1` characteristic: nothing special to do.
-- A module with two `FFE1` (some newer ones) should work on Linux and Windows (not seen on such a
-  module), and does not work on macOS.
-
-Your device is not here, or behaves differently? Open an issue at
-<https://github.com/thebitrock/jk-pulse/issues> with the model, the firmware and what you saw. Leave
-out the serial number and passcodes.
+- A module with two `FFE1` (some newer ones) should work on Linux and Windows, and does not work on
+  macOS.

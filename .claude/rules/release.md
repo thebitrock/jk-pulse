@@ -24,8 +24,9 @@ paths:
   for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
   binary, README, LICENSE and `THIRD-PARTY-NOTICES.txt`.
 - A tag `v*` publishes a GitHub pre-release after every target succeeded, with SHA256SUMS. Releases come only
-  from CI; a tag needs the user's yes. The release notes say what is verified (seven writes on V19.30, no
-  command): keep them, the README and `fields.rs`'s pinning test in step.
+  from CI; a tag needs the user's yes. The release notes, the README and `docs/devices*.md` do not list what
+  was not tested (the user's wish, 2026-12-24): they ask to open an issue, and never claim a test that was
+  not made. What is verified stands in `fields.rs`'s pinning test and `docs/fields*.md`.
 - After a push that starts a run, check it (`gh run list --repo thebitrock/jk-pulse`); the Ubuntu runners' fonts differ
   from this machine's, which once broke a layout test for three pushes before anyone looked.
 

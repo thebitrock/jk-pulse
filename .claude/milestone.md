@@ -18,7 +18,7 @@ gh run list --branch main --limit 1 --json status,conclusion,displayTitle --jq '
 
 Take a line out when a run has shown it.
 
-- A run in this repository at all.
+- Nothing at the moment.
 
 ## Set up
 

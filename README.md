@@ -28,14 +28,14 @@ JK Pulse читає BMS і активні балансири JK з комп'ют
 >
 > **Found an error, or your device behaves differently?**
 > [Open an issue](https://github.com/thebitrock/jk-pulse/issues) with the model, the firmware and
-> what you saw; no serial number, no passcodes.
+> what you saw; no serial number, no passcodes, no Bluetooth name or address.
 >
 > **Неофіційний:** не пов'язаний з JK BMS / Jikong. **Попередня версія:** програма може змінювати
 > налаштування батареї. Почніть із читання. Без гарантій (ліцензія MIT).
 >
 > **Знайшли помилку або ваш пристрій поводиться інакше?**
 > [Відкрийте issue](https://github.com/thebitrock/jk-pulse/issues): модель, прошивка й що ви
-> побачили; без серійного номера й паролів.
+> побачили; без серійного номера, паролів, назви в Bluetooth і адреси.
 
 ---
 

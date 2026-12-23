@@ -289,8 +289,9 @@ impl Device {
                 // `drive` ends the session on it; the thread's Lost follows.
                 Event::Silent => {}
             },
-            // `Hub::send` asks the same lock, so none is expected. Nothing was sent; the edit
-            // that waits for it is let go as after no answer.
+            // `Hub::send` asks the same lock, so none is expected. If one comes, the edit that
+            // waits for it is let go as after no answer: it promises less than is known (nothing
+            // was sent), never more.
             Msg::Event(DeviceEvent::Refused { code, .. }, ..) => {
                 self.answer(code, WriteState::NoAnswer { code })
             }
@@ -1416,7 +1417,7 @@ mod tests {
             for r in [write(), restart] {
                 let e = hub.send(0, r).unwrap_err();
                 let en = "This BMS speaks an older protocol; JK Pulse only reads it so far.";
-                let uk = "Ця BMS говорить старим протоколом; поки JK Pulse її лише читає.";
+                let uk = "Ця BMS працює за старим протоколом; поки що JK Pulse лише читає її дані.";
                 assert_eq!((&*e.text(false), &*e.text(true)), (en, uk), "{name}");
             }
             assert_eq!((hub.devices[0].last_sent, hub.devices[0].write), (None, None), "{name}");

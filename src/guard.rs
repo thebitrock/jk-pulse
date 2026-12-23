@@ -28,20 +28,20 @@ impl Closed {
                 "The protocol of this BMS is not known yet; try again in a moment.".into()
             }
             (Closed::NotTold, true) => {
-                "Протокол цієї BMS ще не визначено; спробуйте за мить.".into()
+                "Протокол цієї BMS ще не визначено; спробуйте ще раз за кілька секунд.".into()
             }
             (Closed::Older, false) => {
                 "This BMS speaks an older protocol; JK Pulse only reads it so far.".into()
             }
             (Closed::Older, true) => {
-                "Ця BMS говорить старим протоколом; поки JK Pulse її лише читає.".into()
+                "Ця BMS працює за старим протоколом; поки що JK Pulse лише читає її дані.".into()
             }
             (Closed::Unknown(why), false) => format!(
                 "JK Pulse does not know the protocol of this BMS, so it writes nothing to it. {}.",
                 why.text(false)
             ),
             (Closed::Unknown(why), true) => format!(
-                "JK Pulse не знає протоколу цієї BMS, тому нічого до неї не записує. {}.",
+                "JK Pulse не знає протоколу цієї BMS, тому нічого в неї не записує. {}.",
                 why.text(true)
             ),
             (Closed::NotReported, false) => {

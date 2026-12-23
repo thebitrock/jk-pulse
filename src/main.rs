@@ -1316,7 +1316,9 @@ mod tests {
     fn vectors(name: &str) -> [[u8; 300]; 3] {
         ["settings", "telemetry", "info"].map(|kind| {
             let path = format!("{}/tests/vectors/{name}-{kind}.bin", env!("CARGO_MANIFEST_DIR"));
-            std::fs::read(path).unwrap().try_into().unwrap()
+            // Not `unwrap` on the length: it would print the bytes.
+            <[u8; 300]>::try_from(std::fs::read(path).unwrap())
+                .unwrap_or_else(|b| panic!("{name}-{kind}: {} bytes, not 300", b.len()))
         })
     }
 

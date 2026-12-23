@@ -34,7 +34,7 @@ PATH="$HOME/.cargo/bin:$PATH" cargo check --all-targets --target x86_64-pc-windo
 tools/shots.sh DIR          # every page from the test vectors as PNGs, off the desktop (needs mutter)
 tools/shots.sh DIR a b      # only the shots whose names contain a or b
 JKPULSE_WRITE_DOCS=1 cargo test docs_are_current   # regenerate docs/fields*.md from src/help.rs
-tools/readme/render.sh                      # the README pictures (needs a desktop, Chrome, ffmpeg, magick)
+tools/readme/render.sh                      # the README pictures (needs mutter, Chrome, ffmpeg, magick)
 python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a target (CI runs it)
 ./target/release/jkpulse --help             # the CLI
 ```

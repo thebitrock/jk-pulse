@@ -1,7 +1,8 @@
 #!/bin/sh
 # Renders docs/img/readme/ from the window's demo shots (see README.md here).
-# Usage: tools/readme/render.sh [SHOTS]   SHOTS: the folder of an earlier shot run (tools/shots.sh,
-# or JKPULSE_SHOTS); without it the debug build takes the shots first, off the desktop.
+# Usage: tools/readme/render.sh [SHOTS]
+# SHOTS: the folder of an earlier shot run (tools/shots.sh or JKPULSE_SHOTS); without it the debug
+# build takes the shots first, off the desktop.
 set -eu
 # SHOTS as the caller wrote it, before the cd.
 shots=${1:+$(realpath "$1")}

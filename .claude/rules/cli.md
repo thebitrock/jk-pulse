@@ -22,7 +22,8 @@ paths:
   `emergency_on` / `emergency_off` read the time left first and refuse the wrong direction.
 - The lock before the guards (`Dev::may_send`, `guard::writable`): `set` and `cmd` to a BMS that is not known
   to speak JK02_32S, or `set` of a field it does not report, end with "not sent: …" and the reason, whatever
-  flags are given, and ask for none.
+  flags are given, and ask for none. `--help`, the README (both languages) and `docs/` say the same as
+  these refusals.
 - A value or nothing, never a 0 that means "not sent": every reading is asked for with `Frame::reports`
   (`Dev::line`, `info_lines`, `watch_line`). `info` begins with `protocol = JK02_24S` (`JK04`, `JK02_32S`; a
   line of its own, no key for `get`) and leaves out what is not sent; `watch` leaves out the part; `get`
@@ -30,7 +31,8 @@ paths:
   Cells the cell mask does not name are sent, as 0, and are printed.
 - A BMS of an unknown protocol hands on no settings and no telemetry (`protocol.md`): `info` prints `model`,
   `hardware_version` and `firmware_version`, then ends with the reason and 1; `watch` and `get` of a reading
-  end with the reason and 1 instead of waiting. `get model` works.
+  end with the reason and 1 instead of waiting. `get model` works. Behind the reason, of `set` and `cmd`
+  too, stands where to write (`ISSUES`, `tell_us`): a test holds it.
 - Output: `key = value (name)` for a coded value; a script takes the first word after `= `. Passcodes are
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the

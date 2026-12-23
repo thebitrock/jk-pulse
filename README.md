@@ -44,7 +44,8 @@ JK Pulse читає BMS і активні балансири JK з комп'ют
 **JK Pulse** connects to a **JK BMS** over Bluetooth LE, the same link the JK phone app uses,
 and shows everything it says in a desktop window: the charge, every cell, every alarm, every
 setting. It is developed against a JK-PB2A16S20P with firmware 19.30. It also reads BMSes with
-older firmware and JK's active balancers, but only reads them; [which devices work](docs/devices.md).
+firmware 10 and older and JK's active balancers, but only reads them;
+[which devices work](docs/devices.md).
 
 ### What it does
 
@@ -146,7 +147,11 @@ does not list need `--confirm KEY` (the key again); a Service field and every co
 `--service NAME`, the device's advertised name. `emergency_on` and `emergency_off` print the time
 left first and go only while it is 0 (On) or above 0 (Off): 0x6B may toggle, so a second one
 could cancel a running start. Without the flag it needs, `set` or `cmd` shows what it would do
-and sends nothing. `jkpulse --help` has the rest.
+and sends nothing.
+
+`set` and `cmd` work on a BMS that speaks JK02_32S (firmware 11 and newer), and `set` only on a
+field it sends. An older device (JK02_24S, JK04) is only read: whatever the flags, they send nothing
+and end with the reason. `jkpulse --help` has the rest.
 
 <details>
 <summary>The details</summary>
@@ -157,9 +162,13 @@ and sends nothing. `jkpulse --help` has the rest.
   the id then); `set` and `cmd` listen the whole 20 s and refuse a name heard twice.
 - `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
 - What a BMS does not send (an older one sends less) is never printed as 0: `info` and `watch` leave
-  it out, and `get` of it prints nothing and fails. Of a BMS whose protocol is not known, `info`
-  prints the model, the versions and the reason, with exit status 1; `watch`, and `get` of a
-  reading, end with the reason and 1 too.
+  it out, and `get` of it prints nothing and fails.
+- A cell that is not there is sent, as 0.000 V (17 to 24 on a 16-cell device): `get` and the CSV
+  have it so. `cell_mask` names the cells that exist: `cell_mask = 65535 (1–16)`; in the CSV the
+  number alone, where bit 0 is cell 1.
+- Of a BMS whose protocol is not known, `info` prints the model, the versions and the reason, with
+  exit status 1; `watch`, `get` of a reading, `set` and `cmd` end with the reason and 1 too. Please
+  [tell us about it](https://github.com/thebitrock/jk-pulse/issues), with the output of `info`.
 - `--csv FILE` must be a new file: an existing one is refused, never overwritten. The columns are
   the same for every BMS: an empty cell is a value the BMS does not send, `NA` a temperature sensor
   that is not connected.
@@ -179,6 +188,9 @@ and sends nothing. `jkpulse --help` has the rest.
 
 ### 🛡️ Safe by design
 
+- **Only JK02_32S is changed** (firmware 11 and newer). An older BMS, an active balancer and a
+  device whose protocol is not known are only read: they get the two requests for data and nothing
+  else. A setting the BMS does not send is not changed either. No confirmation opens this lock.
 - **Careful settings** (a wrong value can stop charging or discharging) need the tick "I
   understand", and so does any value with a warning: outside the firmware's range, breaking the
   voltage chain (UVP < … < RCV < OVP), a code this BMS does not list.
@@ -223,8 +235,9 @@ crates, fonts and (on Linux) libdbus the program is built from, written by `tool
 
 **JK Pulse** з'єднується з **BMS JK** через Bluetooth LE, той самий зв'язок, що й у застосунку
 JK на телефоні, і показує все, що вона повідомляє, у вікні на комп'ютері: заряд, кожну комірку,
-кожну тривогу, кожне налаштування. Розробляється на JK-PB2A16S20P з прошивкою 19.30. BMS зі старішою
-прошивкою й активні балансири JK вона теж читає, але лише читає; [які пристрої працюють](docs/devices.uk.md).
+кожну тривогу, кожне налаштування. Розробляється на JK-PB2A16S20P з прошивкою 19.30. BMS із прошивкою
+10 і старішою й активні балансири JK вона теж читає, але лише читає;
+[які пристрої працюють](docs/devices.uk.md).
 
 ### Що вона робить
 
@@ -325,7 +338,11 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 команді — `--service NAME`, назва, яку пристрій оголошує. `emergency_on` і `emergency_off` спершу
 друкують залишок часу й ідуть, лише коли він 0 (увімкнення) або більший за 0 (вимкнення): 0x6B
 може перемикати, тож друга команда могла б скасувати аварійний пуск, що вже діє. Без потрібного
-прапорця `set` чи `cmd` показує, що зробив би, і нічого не надсилає. Решта в `jkpulse --help`
+прапорця `set` чи `cmd` показує, що зробив би, і нічого не надсилає.
+
+`set` і `cmd` працюють із BMS, яка говорить протоколом JK02_32S (прошивка 11 і новіша), а `set` —
+лише з полем, яке вона надсилає. Старіший пристрій (JK02_24S, JK04) можна лише читати: з будь-якими
+прапорцями вони нічого не надсилають і завершуються поясненням причини. Решта в `jkpulse --help`
 (англійською).
 
 <details>
@@ -339,9 +356,13 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - `VALUE` приймає `,` або `.` як десятковий знак, після числа може стояти одиниця (`3,6` або
   `3.6V`).
 - Те, чого BMS не надсилає (старіші надсилають менше), ніколи не друкується як 0: `info` і `watch`
-  це пропускають, а `get` такого поля нічого не друкує й завершується помилкою. Якщо протокол BMS
-  невідомий, `info` друкує модель, версії й причину, код виходу 1; `watch` і `get` показника теж
-  завершуються цією причиною й кодом 1.
+  це пропускають, а `get` такого поля нічого не друкує й завершується помилкою.
+- Комірку, якої немає, BMS надсилає як 0.000 V (17–24 на пристрої з 16 комірками): так її показують
+  `get` і CSV. Наявні комірки називає `cell_mask`: `cell_mask = 65535 (1–16)`; у CSV — лише число, у
+  якому біт 0 — це комірка 1.
+- Якщо протокол BMS невідомий, `info` друкує модель, версії й причину, код виходу 1; `watch`, `get`
+  показника, `set` і `cmd` теж завершуються цією причиною й кодом 1. Будь ласка,
+  [напишіть нам про неї](https://github.com/thebitrock/jk-pulse/issues) і додайте, що надрукував `info`.
 - `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується. Стовпці
   однакові для всіх BMS: порожня клітинка — значення, якого BMS не надсилає, `NA` — датчик
   температури, який не під'єднано.
@@ -362,6 +383,9 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 
 ### 🛡️ Безпечна за задумом
 
+- **Змінює лише JK02_32S** (прошивка 11 і новіша). Старішу BMS, активний балансир і пристрій із
+  невідомим протоколом програма тільки читає: надсилає їм два запити по дані й більше нічого.
+  Налаштування, якого BMS не надсилає, теж не змінює. Жодне підтвердження цього не обходить.
 - **Налаштування «Обережно»** (хибне значення може зупинити заряд або розряд) потребують позначки
   «Я розумію», і так само будь-яке значення з попередженням: поза межами прошивки, що порушує
   ланцюжок напруг (UVP < … < RCV < OVP), з кодом, якого немає у списку цієї BMS.

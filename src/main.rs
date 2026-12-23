@@ -11,9 +11,12 @@ use jkpulse::fields::{
     self, Block, COMMANDS, Command, FIELDS, Field, Guard, Value, command_request, field,
 };
 use jkpulse::frame::{AckStatus, Frame, Request};
-use jkpulse::guard::{Missing, Toggle, command_ok, guard_ok, list, named, pick};
+use jkpulse::guard::{
+    Closed, Missing, Toggle, command_ok, guard_ok, list, named, pick, writable,
+};
 use jkpulse::help::{facts, help};
 use jkpulse::link::{DeviceEvent, drive};
+use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::session::Event;
 use std::collections::{HashMap, HashSet};
 use std::io::{ErrorKind, Write as _};
@@ -345,10 +348,6 @@ impl Dev {
         };
         match &e {
             DeviceEvent::Session(Event::Frame(f)) if (1..=3).contains(&f[4]) => {
-                let p = fields::protocol_byte(f);
-                if f[4] == 3 && self.frames[2].is_none() && p != 2 {
-                    eprintln!("note: protocol byte {p}, not 2: values may be read wrongly");
-                }
                 self.frames[f[4] as usize - 1] = Some(f.clone());
             }
             DeviceEvent::Session(Event::Ready) => self.ready = true,
@@ -367,10 +366,32 @@ impl Dev {
         self.frames[b as usize - 1].as_deref()
     }
 
-    /// Waits for the handshake and a frame of each block in `need`.
+    /// What the device speaks, or why that is not known: as its frames say (`drive` told it).
+    fn protocol(&self) -> Option<Result<Protocol, Unknown>> {
+        self.frames.iter().flatten().find_map(Frame::protocol)
+    }
+
+    /// `frame` of a block that was waited for; `Err` with the reason when the protocol is not
+    /// known: only an info frame comes then.
+    fn read(&self, b: Block) -> Result<&[u8; 300], String> {
+        self.frame(b).ok_or_else(|| match self.protocol() {
+            Some(Err(why)) => unknown(why),
+            _ => "the BMS did not send what was asked".into(),
+        })
+    }
+
+    /// The lock (`guard::writable`): whether `req` may go to this device at all.
+    fn may_send(&self, req: &Request) -> Result<(), String> {
+        let (settings, info) = (self.frame(Block::Settings), self.frame(Block::Info));
+        writable(req, self.protocol(), settings, info).map_err(closed)
+    }
+
+    /// Waits for the handshake and a frame of each block in `need`; of a device whose protocol
+    /// is not known, for the handshake alone.
     fn wait_ready(&mut self, need: &[Block]) -> Result<(), String> {
         let until = Instant::now() + READY_WAIT;
-        while !(self.ready && need.iter().all(|&b| self.frame(b).is_some())) {
+        let came = |d: &Dev| need.iter().all(|&b| d.frame(b).is_some());
+        while !(self.ready && (came(self) || matches!(self.protocol(), Some(Err(_))))) {
             match self.before(until) {
                 None => return Err("the BMS did not complete the handshake in time".into()),
                 Some(DeviceEvent::Lost { .. }) => {
@@ -398,6 +419,9 @@ impl Dev {
                 }
                 Some(DeviceEvent::Session(Event::NoAnswer { code: c })) if c == code => {
                     break (None, true);
+                }
+                Some(DeviceEvent::Refused { code: c, why }) if c == code => {
+                    return Err(closed(why));
                 }
                 Some(DeviceEvent::Lost { .. }) => return Err(format!("link lost; {UNKNOWN}")),
                 None => return Err(format!("no answer in time; {UNKNOWN}")),
@@ -458,6 +482,16 @@ impl Dev {
             (false, false) => Err(format!("{said}, and {back} not the one written")),
         }
     }
+}
+
+/// Why nothing but the model and the versions can be read from a device, in the CLI's words.
+fn unknown(why: Unknown) -> String {
+    format!("the protocol of this BMS is not known: {}", why.text(false))
+}
+
+/// What the lock says of a request, in the CLI's words.
+fn closed(why: Closed) -> String {
+    format!("not sent: {}", why.text(false))
 }
 
 /// A Careful or Service field's consequence, printed before the write is confirmed.
@@ -528,7 +562,7 @@ fn line(f: &Field, frame: &[u8; 300], reveal: bool) -> String {
 fn info(name: &str, reveal: bool) -> Result<(), String> {
     let d = connect_ready(name, &[Block::Settings, Block::Info], false)?;
     for f in FIELDS.iter().filter(|f| f.block != Block::Telemetry) {
-        println!("{}", line(f, d.frame(f.block).expect("waited for"), reveal));
+        println!("{}", line(f, d.read(f.block)?, reveal));
     }
     Ok(())
 }
@@ -538,7 +572,7 @@ fn get(name: &str, keys: &[&str]) -> Result<(), String> {
     let need: Vec<Block> = fs.iter().map(|f| f.block).collect();
     let d = connect_ready(name, &need, false)?;
     for f in fs {
-        println!("{}", line(f, d.frame(f.block).expect("waited for"), false));
+        println!("{}", line(f, d.read(f.block)?, false));
     }
     Ok(())
 }
@@ -554,15 +588,26 @@ fn set(
     let v = f.parse(value)?;
     let req = f.request(&v)?;
     let mut d = connect_ready(name, &[Block::Settings, Block::Info, f.block], true)?;
-    let settings = *d.frame(Block::Settings).expect("waited for");
-    let info = *d.frame(Block::Info).expect("waited for");
-    let name = d.found.name.clone();
-    let (lines, ok) = before_set(f, &v, (&settings, &info), confirm, service, &name);
+    set_on(&mut d, f, &v, req, confirm, service)
+}
+
+/// `set` on a device that is ready: the lock first, then the guards, then `req` (`v` to `f`).
+fn set_on(
+    d: &mut Dev,
+    f: &Field,
+    v: &Value,
+    req: Request,
+    confirm: Option<&str>,
+    service: Option<&str>,
+) -> Result<(), String> {
+    d.may_send(&req)?;
+    let frames = (d.read(Block::Settings)?, d.read(Block::Info)?);
+    let (lines, ok) = before_set(f, v, frames, confirm, service, &d.found.name);
     for l in lines {
         println!("{l}");
     }
     ok?;
-    d.send(req, Some((f, &v)))
+    d.send(req, Some((f, v)))
 }
 
 /// What `set` prints before it sends `v` to `f`, judged with the frames read (`settings`,
@@ -624,13 +669,24 @@ fn cmd(
         _ => &[Block::Info],
     };
     let mut d = connect_ready(name, need, true)?;
-    let info = *d.frame(Block::Info).expect("waited for");
+    cmd_on(&mut d, c, request, confirm, service)
+}
+
+/// `cmd` on a device that is ready: the lock first, then the guards, then `request` of `c`.
+fn cmd_on(
+    d: &mut Dev,
+    c: &Command,
+    request: impl Fn() -> Result<Request, String>,
+    confirm: Option<&str>,
+    service: Option<&str>,
+) -> Result<(), String> {
+    d.may_send(&request()?)?;
     let left = d.frame(Block::Telemetry).and_then(|t| match field("emergency_time_left")?.read(t) {
         Value::Num(n) => Some(n),
         Value::Text(_) => None,
     });
-    let name = d.found.name.clone();
-    let (lines, ok) = before_cmd(c, &info, left, confirm, service, &name);
+    let info = d.read(Block::Info)?;
+    let (lines, ok) = before_cmd(c, info, left, confirm, service, &d.found.name);
     for l in lines {
         println!("{l}");
     }
@@ -693,7 +749,12 @@ fn watch(name: &str, csv: Option<&str>) -> Result<(), String> {
     let mut d = connect_with(|| find(name, false), FOREVER, RETRY, start)?;
     let t0 = Instant::now();
     loop {
-        match d.next(Duration::from_secs(60)) {
+        let e = d.next(Duration::from_secs(60));
+        // No telemetry will ever come.
+        if let Some(Err(why)) = d.protocol() {
+            return Err(unknown(why));
+        }
+        match e {
             Some(DeviceEvent::Session(Event::Frame(t))) if t[4] == Block::Telemetry as u8 => {
                 println!("{:8.1} s  {}", t0.elapsed().as_secs_f64(), watch_line(&t));
                 // Straight to the file, a row at a time: Ctrl-C loses nothing written.
@@ -1206,5 +1267,111 @@ mod tests {
             let e = restart(vec![maybe_ack(0x66, st)]).unwrap_err();
             assert!(e.contains("may belong to an earlier request"), "{e}");
         }
+    }
+
+    /// A BMS on a link: it answers 0x97 and 0x96 with its frames (settings, telemetry, info), and
+    /// any write with "accepted" and the same settings again. What it is sent is kept.
+    struct Bms {
+        frames: [[u8; 300]; 3],
+        pending: std::collections::VecDeque<Vec<u8>>,
+        sent: Sender<u8>,
+    }
+
+    impl jkpulse::link::Link for Bms {
+        fn send(&mut self, req: &Request) -> std::io::Result<()> {
+            let _ = self.sent.send(req.code());
+            let [settings, telemetry, info] = self.frames.map(|f| f.to_vec());
+            let mut ack = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, 1, 1];
+            ack.resize(19, 0);
+            ack.push(ack.iter().fold(0, |a: u8, b| a.wrapping_add(*b)));
+            self.pending.extend(match req.code() {
+                0x97 => vec![info, ack],
+                0x96 => vec![settings, info, ack, telemetry],
+                _ => vec![ack],
+            });
+            Ok(())
+        }
+
+        fn recv(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
+            if self.pending.is_empty() {
+                std::thread::sleep(wait.min(Duration::from_millis(5)));
+            }
+            Ok(self.pending.pop_front())
+        }
+    }
+
+    /// A device of these frames, ready as a command waits for it, and the codes it was sent.
+    fn ready(frames: [[u8; 300]; 3]) -> (Dev, Receiver<u8>) {
+        let (sent, codes) = channel();
+        let bms = Bms { frames, pending: Default::default(), sent };
+        let (tx, requests) = channel();
+        let (events, rx) = channel();
+        std::thread::spawn(move || drive(Box::new(bms), requests, events));
+        let found = dev("JK-TEST", "id-1");
+        let mut d = Dev { found, tx, rx, frames: Default::default(), ready: false };
+        d.wait_ready(&[Block::Settings, Block::Info, Block::Telemetry]).unwrap();
+        (d, codes)
+    }
+
+    fn vectors(name: &str) -> [[u8; 300]; 3] {
+        ["settings", "telemetry", "info"].map(|kind| {
+            let path = format!("{}/tests/vectors/{name}-{kind}.bin", env!("CARGO_MANIFEST_DIR"));
+            // Not `unwrap` on the length: it would print the bytes.
+            <[u8; 300]>::try_from(std::fs::read(path).unwrap())
+                .unwrap_or_else(|b| panic!("{name}-{kind}: {} bytes, not 300", b.len()))
+        })
+    }
+
+    /// `set` and `cmd` over a whole session, with every flag given: an older BMS or one of an
+    /// unknown protocol is sent the two reads and nothing else, and the reason is told. The
+    /// same commands do reach a V19.30.
+    #[test]
+    fn set_and_cmd_write_only_to_a_jk02_32s() {
+        let f = field("balance_trigger_delta").unwrap();
+        let c = fields::command("restart").unwrap();
+        let both = |frames, flags: bool| {
+            let (mut d, codes) = ready(frames);
+            // The value it has: the read-back is the same settings frame.
+            let v = f.read(&vectors("v19.30")[0]);
+            let given = |s| Some(s).filter(|_| flags);
+            let (req, name) = (f.request(&v).unwrap(), given("JK-TEST"));
+            let set = set_on(&mut d, f, &v, req, given(f.key), name);
+            let cmd = cmd_on(&mut d, c, || command_request(c, None), given(c.key), name);
+            (set, cmd, codes.try_iter().filter(|c| !matches!(c, 0x96 | 0x97)).collect::<Vec<_>>())
+        };
+        assert_eq!(both(vectors("v19.30"), true), (Ok(()), Ok(()), vec![0x06, 0x66]));
+        let older = "not sent: This BMS speaks an older protocol; JK Pulse only reads it so far.";
+        for name in ["jk02_24s-10.07", "jk02_24s-7.1", "jk04-3.3"] {
+            // Without the flags too: the user is not asked for one that would not help.
+            for flags in [true, false] {
+                let (set, cmd, sent) = both(vectors(name), flags);
+                assert_eq!((set, cmd), (Err(older.into()), Err(older.into())), "{name}");
+                assert!(sent.is_empty(), "{name}: {sent:02X?}");
+            }
+        }
+        let (set, cmd, sent) = both(no_protocol(), true);
+        for e in [set.unwrap_err(), cmd.unwrap_err()] {
+            let why = "not sent: JK Pulse does not know the protocol of this BMS";
+            assert!(e.starts_with(why), "{e}");
+        }
+        assert!(sent.is_empty(), "{sent:02X?}");
+    }
+
+    /// V19.30 frames with byte 298 a number no protocol has.
+    fn no_protocol() -> [[u8; 300]; 3] {
+        let mut frames = vectors("v19.30");
+        frames[2][298] = 3;
+        frames[2][299] = frames[2][..299].iter().fold(0, |a, b| a.wrapping_add(*b));
+        frames
+    }
+
+    /// A BMS of an unknown protocol is ready without its settings, and a command that wants them
+    /// ends with the reason: no wait for a frame that never comes, no panic.
+    #[test]
+    fn an_unknown_protocol_is_told_not_waited_for() {
+        let (d, _codes) = ready(no_protocol());
+        assert!(d.read(Block::Info).is_ok());
+        let e = d.read(Block::Settings).unwrap_err();
+        assert!(e.starts_with("the protocol of this BMS is not known: "), "{e}");
     }
 }

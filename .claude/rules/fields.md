@@ -51,6 +51,10 @@ paths:
 - The rules both the CLI and the window call (one source, ruling P2): `guard_ok` (Careful / warnings),
   `service_ok` (the name typed exactly, no trimming), `command_ok` (a command: Service name, the tick for an
   unlisted code), `toggle_ok`, `pick` (one device by name; a name heard twice is refused by the CLI).
+- `writable` is the lock, before every other rule and with no flag or tick round it: reads (0x96, 0x97) go to
+  any device, the rest only to one known to speak JK02_32S, and a write only if the device reports every field
+  of its code (0x23 is all the wires), judged with its frames. `Closed::text(uk)` is the reason in words.
+  Who asks it: `protocol.md`, "Where it is wired".
 - `toggle_ok`: 0x6B (emergency start) may toggle (jkbms docs: a second command cancels it), so "On" goes
   only while the time left from fresh telemetry is 0 and "Off" only while it is above 0; missing or stale
   telemetry refuses both.

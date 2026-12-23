@@ -37,7 +37,7 @@ history.
 
 The map above is JK02_32S. Older devices speak JK02_24S (BMSes, firmware 7 to 10) or JK04 (active
 balancers), with the same header, sum and requests and another map, and a code may mean another
-thing there. Not wired into `link.rs` yet: nothing calls `src/proto/` so far.
+thing there. The program tells and translates in one place, `link::drive` ("Where it is wired", below).
 
 - `proto::tell(info, settings)` takes the raw frames and answers `Known(Protocol)`, `Older` (the settings
   frame is still to come) or `Unknown(reason)`, whose `text(uk)` is the reason in words.
@@ -66,6 +66,29 @@ own file; the program calls them through `Protocol`:
   frame, so ask before showing it.
 - All three are written. The two older ones read no frame whose type is not 1, 2 or 3 (`None`).
 - Their tests take the raw frames with `super::tests::vector("jk02_24s-10.07-telemetry")`.
+
+### Where it is wired (`link.rs`)
+
+- `drive` gives each raw frame to a `Reader` (one per link; the `Session` keeps seeing the raw ones) and
+  hands on what it returns. Until the protocol is told every frame waits; then the newest of each type goes
+  (info, settings, telemetry), and after that each frame as it comes, translated. JK02_32S is told by the
+  info frame alone, the older two need the settings frame too.
+- A frame handed on carries what the device speaks: `Frame::protocol()`, `Some(Ok(Protocol))` or
+  `Some(Err(Unknown))`; `None` is a frame made of bytes (tests). `Frame::reports(field)` asks the translator.
+- Unknown protocol: only the info frame is handed on, cut to the bytes all three protocols have in the same
+  place (`Protocol::COMMON_INFO`: model, versions, run time, starts, Bluetooth name and passcode), so that no
+  passcode at an unknown place shows in an unmasked field. The device still gets Ready.
+- What is not handed on is said with `DeviceEvent::Withheld`: a frame that waits, one a translator refuses
+  (dropped alone, the last good one gets older), a settings or telemetry frame of an unknown protocol.
+- The link is given up, to be opened and told anew, when the signs change within it (whichever way) and
+  when the session is Ready without an info frame.
+- The lock, `guard::writable`: to a device not known to speak JK02_32S nothing goes but 0x96 and 0x97, and
+  on JK02_32S no field it does not report is written. `Hub::send` and the CLI ask it first, with words for a
+  person; `drive` asks it again for each request it takes (they wait until Ready; a refused one comes back as
+  `DeviceEvent::Refused`); and `put`, the only caller of `Link::send`, asks its first half (`speaks_ours`)
+  once more. A new way to send goes through `put`; the tests in `link.rs` run it with a V19.30 beside the
+  locked devices, so that their silence is the lock's.
+- Run with the vectors on scripted links only, not on an older device.
 
 ### JK02_32S by firmware (`jk02_32s.rs`)
 

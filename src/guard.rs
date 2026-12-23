@@ -2,7 +2,91 @@
 //! by name: the rules the CLI and the window share.
 
 use crate::bt::Found;
-use crate::fields::{Command, Field, Guard, Warning, listed};
+use crate::fields::{Block, Command, FIELDS, Field, Guard, Warning, listed};
+use crate::frame::Request;
+use crate::proto::{Protocol, Unknown};
+
+/// Why nothing, or not this, is ever written to a device, whatever the user confirms
+/// (`writable`). A value, not a text, as `fields::Warning`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closed {
+    /// Its protocol is not told yet.
+    NotTold,
+    /// It speaks an older protocol: a code of the table may be another setting there.
+    Older,
+    /// Its protocol is not known.
+    Unknown(Unknown),
+    /// It does not send the field the request writes: what its code does there is not known.
+    NotReported,
+}
+
+impl Closed {
+    /// The reason in words: Ukrainian when `uk`, else English.
+    pub fn text(&self, uk: bool) -> String {
+        match (*self, uk) {
+            (Closed::NotTold, false) => {
+                "The protocol of this BMS is not known yet; try again in a moment.".into()
+            }
+            (Closed::NotTold, true) => {
+                "Протокол цієї BMS ще не визначено; спробуйте ще раз за кілька секунд.".into()
+            }
+            (Closed::Older, false) => {
+                "This BMS speaks an older protocol; JK Pulse only reads it so far.".into()
+            }
+            (Closed::Older, true) => {
+                "Ця BMS працює за старим протоколом; поки що JK Pulse лише читає її дані.".into()
+            }
+            (Closed::Unknown(why), false) => format!(
+                "JK Pulse does not know the protocol of this BMS, so it writes nothing to it. {}.",
+                why.text(false)
+            ),
+            (Closed::Unknown(why), true) => format!(
+                "JK Pulse не знає протоколу цієї BMS, тому нічого в неї не записує. {}.",
+                why.text(true)
+            ),
+            (Closed::NotReported, false) => {
+                "This BMS does not send this setting, so JK Pulse does not change it.".into()
+            }
+            (Closed::NotReported, true) => {
+                "Ця BMS не надсилає цього налаштування, тому JK Pulse його не змінює.".into()
+            }
+        }
+    }
+}
+
+/// The lock, before every other rule and with no way round it: the two reads (0x96, 0x97) go to
+/// any device, everything else only to one known to speak JK02_32S (`protocol`: what its frames
+/// told, `None` before they did).
+pub fn speaks_ours(
+    r: &Request,
+    protocol: Option<Result<Protocol, Unknown>>,
+) -> Result<(), Closed> {
+    match protocol {
+        _ if matches!(r.code(), 0x96 | 0x97) => Ok(()),
+        Some(Ok(Protocol::Jk02_32s { .. })) => Ok(()),
+        Some(Ok(Protocol::Jk02_24s | Protocol::Jk04)) => Err(Closed::Older),
+        Some(Err(why)) => Err(Closed::Unknown(why)),
+        None => Err(Closed::NotTold),
+    }
+}
+
+/// `speaks_ours`, and a field is written only if the device sends it, judged with its newest
+/// `settings` and `info` frames (none: it does not).
+pub fn writable(
+    r: &Request,
+    protocol: Option<Result<Protocol, Unknown>>,
+    settings: Option<&[u8; 300]>,
+    info: Option<&[u8; 300]>,
+) -> Result<(), Closed> {
+    speaks_ours(r, protocol)?;
+    let sent = |f: &Field| {
+        let frame = if f.block == Block::Info { info } else { settings };
+        matches!((protocol, frame), (Some(Ok(p)), Some(x)) if p.reports(f, x))
+    };
+    // Every field the code writes (0x23 is all the wires); a command and a read write none.
+    let mut fields = FIELDS.iter().filter(|f| f.write.as_ref().is_some_and(|w| w.code == r.code()));
+    if fields.all(sent) { Ok(()) } else { Err(Closed::NotReported) }
+}
 
 /// What a write or a command still needs before it is sent; the CLI and the window each word it
 /// their way.
@@ -231,5 +315,61 @@ mod tests {
         // The direction rule alone: any other command goes.
         assert_eq!(toggle_ok("restart", None), Ok(()));
         assert_eq!(toggle_ok("emergency_on", Some(0.4)), Err(Toggle::Running));
+    }
+
+    fn frame(name: &str) -> [u8; 300] {
+        crate::proto::tests::vector(name)
+    }
+
+    /// A request for each write of the table (its value is not looked at) and each command.
+    fn requests() -> Vec<(&'static str, Request)> {
+        let writes = FIELDS.iter().filter_map(|f| f.write.as_ref().map(|w| (f.key, w.code)));
+        let commands = crate::fields::COMMANDS.iter().map(|c| (c.key, c.code));
+        let build = |code| crate::frame::build(code, 4, &[0; 4]).unwrap();
+        writes.chain(commands).map(|(key, code)| (key, build(code))).collect()
+    }
+
+    /// No write of the table and no command goes to a device not known to speak JK02_32S, with
+    /// its frames at hand or without; the two reads always do.
+    #[test]
+    fn nothing_is_writable_but_on_jk02_32s() {
+        let (settings, info) = (frame("v19.30-settings"), frame("v19.30-info"));
+        let why = Unknown::Firmware;
+        for (protocol, closed) in [
+            (None, Closed::NotTold),
+            (Some(Ok(Protocol::Jk02_24s)), Closed::Older),
+            (Some(Ok(Protocol::Jk04)), Closed::Older),
+            (Some(Err(why)), Closed::Unknown(why)),
+        ] {
+            for (key, r) in requests() {
+                let got = writable(&r, protocol, Some(&settings), Some(&info));
+                assert_eq!(got, Err(closed), "{key}");
+                assert_eq!(writable(&r, protocol, None, None), Err(closed), "{key}");
+            }
+            for r in [crate::frame::read_info(), crate::frame::read_settings()] {
+                assert_eq!(writable(&r, protocol, None, None), Ok(()));
+            }
+        }
+    }
+
+    /// On JK02_32S what is written must be sent: all of it on V19.30, less on 11.17. Without the
+    /// frame of its block a field is not known to be sent.
+    #[test]
+    fn only_a_reported_field_is_writable() {
+        let refused = |firmware, settings: Option<&[u8; 300]>, info: Option<&[u8; 300]>| {
+            let p = Some(Ok(Protocol::Jk02_32s { firmware }));
+            let closed = |r: &Request| writable(r, p, settings, info) == Err(Closed::NotReported);
+            let keys = requests().into_iter().filter(|(_, r)| closed(r)).map(|(k, _)| k);
+            keys.collect::<std::collections::BTreeSet<_>>()
+        };
+        let (settings, info) = (frame("v19.30-settings"), frame("v19.30-info"));
+        assert!(refused(19, Some(&settings), Some(&info)).is_empty());
+        let old = refused(11, Some(&frame("v11.17-settings")), Some(&frame("v11.17-info")));
+        assert!(old.contains("smart_sleep_voltage") && old.contains("cell_rcv"), "{old:?}");
+        assert!(!old.contains("balance_trigger_delta") && !old.contains("restart"), "{old:?}");
+        // No frames: every field, no command.
+        let none = refused(19, None, None);
+        assert!(FIELDS.iter().filter(|f| f.write.is_some()).all(|f| none.contains(f.key)));
+        assert!(crate::fields::COMMANDS.iter().all(|c| !none.contains(c.key)), "{none:?}");
     }
 }

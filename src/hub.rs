@@ -7,7 +7,11 @@ use crate::bt::Found;
 use crate::csv;
 use crate::fields::{Value, field};
 use crate::frame::{AckStatus, Frame, Request};
+use crate::guard::{Closed, writable};
+#[cfg(any(test, debug_assertions))]
+use crate::link::Reader;
 use crate::link::{DeviceEvent, Link, drive, lasting};
+use crate::proto::{Protocol, Unknown};
 use crate::session::Event;
 use std::collections::VecDeque;
 use std::fs::File;
@@ -67,6 +71,34 @@ pub enum WriteState {
     Lost { code: u8 },
 }
 
+/// Why `Hub::send` did not take a request. A value, not a text, as `fields::Warning`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// There is no link, or it is not Ready.
+    NotConnected,
+    /// The request before it still waits for its answer.
+    Waiting { code: u8 },
+    /// This device is never sent it, connected or not (`guard::writable`).
+    Closed(Closed),
+}
+
+impl Refused {
+    /// The reason in words: Ukrainian when `uk`, else English.
+    pub fn text(&self, uk: bool) -> String {
+        match (*self, uk) {
+            (Refused::NotConnected, false) => "The device is not connected.".into(),
+            (Refused::NotConnected, true) => "Пристрій не підключено.".into(),
+            (Refused::Waiting { code }, false) => {
+                format!("Request 0x{code:02X} is still waiting for its answer.")
+            }
+            (Refused::Waiting { code }, true) => {
+                format!("Запит 0x{code:02X} ще чекає на відповідь.")
+            }
+            (Refused::Closed(why), uk) => why.text(uk),
+        }
+    }
+}
+
 /// The readings `Device::history` keeps, in the order of `Sample::v`.
 pub const HISTORY_KEYS: [&str; 8] = [
     "pack_voltage",
@@ -79,7 +111,8 @@ pub const HISTORY_KEYS: [&str; 8] = [
     "temperature_2",
 ];
 
-/// The `HISTORY_KEYS` readings of one telemetry frame, in their units; NaN for an absent sensor.
+/// The `HISTORY_KEYS` readings of one telemetry frame, in their units; NaN for an absent sensor
+/// and for what the device does not send.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Sample {
     pub t: Instant,
@@ -142,6 +175,9 @@ pub struct Device {
     pub settings: Option<Frame>,
     pub telemetry: Option<Frame>,
     pub info: Option<Frame>,
+    /// What the device speaks, or why that is not known; `None` until its frames on this link
+    /// tell it. Nothing is written unless it is JK02_32S (`Hub::send`).
+    pub protocol: Option<Result<Protocol, Unknown>>,
     /// A sample per telemetry frame, the last 2 hours, oldest first.
     pub history: VecDeque<Sample>,
     /// When the last telemetry frame came (kept past the history's 2 hours).
@@ -185,6 +221,7 @@ impl Device {
             settings: None,
             telemetry: None,
             info: None,
+            protocol: None,
             history: VecDeque::new(),
             telemetry_at: None,
             settings_at: None,
@@ -238,6 +275,8 @@ impl Device {
             Msg::Opened(tx) => {
                 self.requests = Some(tx);
                 (self.connect_error, self.opened) = (None, true);
+                // `drive` tells it anew on every link, and writes nothing before.
+                self.protocol = None;
                 self.state = LinkState::Handshake;
             }
             Msg::Event(DeviceEvent::Session(e), at, wall) => match e {
@@ -250,6 +289,13 @@ impl Device {
                 // `drive` ends the session on it; the thread's Lost follows.
                 Event::Silent => {}
             },
+            // `Hub::send` asks the same lock, so none is expected. If one comes, the edit that
+            // waits for it is let go as after no answer: it promises less than is known (nothing
+            // was sent), never more.
+            Msg::Event(DeviceEvent::Refused { code, .. }, ..) => {
+                self.answer(code, WriteState::NoAnswer { code })
+            }
+            Msg::Event(DeviceEvent::Withheld, ..) => {}
             // The thread's Lost follows, with the wait.
             Msg::Event(DeviceEvent::Lost { .. }, ..) => {}
         }
@@ -287,7 +333,13 @@ impl Device {
 
     fn frame(&mut self, f: Frame, at: Instant, wall: SystemTime) {
         if f[4] == 2 {
-            self.history.push_back(sample(&f, at));
+            let mut s = sample(&f, at);
+            for (v, k) in s.v.iter_mut().zip(HISTORY_KEYS) {
+                if !field(k).is_some_and(|x| f.reports(x)) {
+                    *v = f32::NAN;
+                }
+            }
+            self.history.push_back(s);
             self.telemetry_at = Some(at);
             self.row(&f, wall);
         }
@@ -303,15 +355,23 @@ impl Device {
             self.found.name = n;
         }
         let t = f[4];
-        let slot = match t {
+        if self.keep(f) {
+            self.frames_seen += 1;
+            self.frame_no[t as usize - 1] = self.frames_seen;
+        }
+    }
+
+    /// Keeps `f` as the last of its type, and the protocol it came with; false for another type.
+    fn keep(&mut self, f: Frame) -> bool {
+        self.protocol = f.protocol().or(self.protocol);
+        let slot = match f[4] {
             1 => &mut self.settings,
             2 => &mut self.telemetry,
             3 => &mut self.info,
-            _ => return,
+            _ => return false,
         };
         *slot = Some(f);
-        self.frames_seen += 1;
-        self.frame_no[t as usize - 1] = self.frames_seen;
+        true
     }
 
     /// A CSV row of telemetry `t`, if recording. A failed write stops the recording, and says so.
@@ -372,12 +432,18 @@ impl Hub {
         Hub { devices: Vec::new(), opener, backoff, keep }
     }
 
-    /// One Ready device with these frames and no thread, for the window's screenshots: `send`
-    /// takes a request (see `last_sent`), nothing answers it.
+    /// One Ready device that sent these raw frames, told and translated as `drive` does it, and
+    /// no thread, for the window's screenshots: `send` takes a request (see `last_sent`),
+    /// nothing answers it.
     #[cfg(any(test, debug_assertions))]
     pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
         let (mut d, now) = (Device::new(found, LinkState::Ready), Instant::now());
-        (d.settings, d.telemetry, d.info) = (Some(settings), Some(telemetry), Some(info));
+        let mut reader = Reader::default();
+        for raw in [info, settings, telemetry] {
+            for f in reader.take(raw).expect("one device's frames") {
+                d.keep(f);
+            }
+        }
         (d.frames_seen, d.telemetry_at, d.settings_at) = (3, Some(now), Some(now));
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
@@ -441,23 +507,26 @@ impl Hub {
         changed
     }
 
-    /// Queues `r` for device `i`'s session. Refused unless the device is Ready and no write of
-    /// the window is still waiting for its answer.
-    pub fn send(&mut self, i: usize, r: Request) -> Result<(), String> {
-        let d = self.devices.get_mut(i).ok_or(format!("no device {i}"))?;
+    /// Queues `r` for device `i`'s session. Refused unless the device is Ready, no write of the
+    /// window is still waiting for its answer, and `r` may go to this device at all
+    /// (`guard::writable`: a read to any, the rest only to a JK02_32S one that sends the field).
+    pub fn send(&mut self, i: usize, r: Request) -> Result<(), Refused> {
+        let d = self.devices.get_mut(i).ok_or(Refused::NotConnected)?;
         if d.state != LinkState::Ready {
-            return Err("the device is not connected".into());
+            return Err(Refused::NotConnected);
         }
+        writable(&r, d.protocol, d.settings.as_deref(), d.info.as_deref())
+            .map_err(Refused::Closed)?;
         if let Some(WriteState::Sent { code }) = d.write {
-            return Err(format!("0x{code:02X} is still waiting for its answer"));
+            return Err(Refused::Waiting { code });
         }
         match &d.requests {
-            Some(tx) => tx.send(r).map_err(|_| LOST.to_string())?,
+            Some(tx) => tx.send(r).map_err(|_| Refused::NotConnected)?,
             // The demo device: Ready with no thread (any other has one whenever it is Ready),
             // the request is only noted.
             #[cfg(any(test, debug_assertions))]
             None if d.worker.is_none() => {}
-            None => return Err("the device is not connected".into()),
+            None => return Err(Refused::NotConnected),
         }
         #[cfg(any(test, debug_assertions))]
         {
@@ -579,7 +648,7 @@ impl Link for Stoppable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fields::{Block, byte};
+    use crate::fields::{Block, byte, command, command_request};
     use crate::frame::sum8;
     use crate::link::unsupported;
     use std::sync::Mutex;
@@ -1321,5 +1390,85 @@ mod tests {
         assert_eq!(hub.devices[0].last_sent, Some(write()));
         assert_eq!(hub.devices[0].write, Some(WriteState::Sent { code: write().code() }));
         assert!(!hub.poll(Instant::now()), "nothing answers");
+    }
+
+    fn vector(name: &str) -> Frame {
+        crate::proto::tests::vector(name).into()
+    }
+
+    /// A demo device of an older BMS's raw frames.
+    fn older(name: &str) -> Hub {
+        let [s, t, i] = ["settings", "telemetry", "info"].map(|k| vector(&format!("{name}-{k}")));
+        Hub::demo(found(), s, t, i)
+    }
+
+    /// The lock stands before the session: a write and a command to an older BMS are refused
+    /// with the reason in both languages, and nothing is queued; a read goes.
+    #[test]
+    fn nothing_is_written_to_an_older_bms() {
+        let restart = command_request(command("restart").unwrap(), None).unwrap();
+        for (name, protocol) in [
+            ("jk02_24s-10.07", Protocol::Jk02_24s),
+            ("jk02_24s-7.1", Protocol::Jk02_24s),
+            ("jk04-3.3", Protocol::Jk04),
+        ] {
+            let mut hub = older(name);
+            assert_eq!(hub.devices[0].protocol, Some(Ok(protocol)));
+            for r in [write(), restart] {
+                let e = hub.send(0, r).unwrap_err();
+                let en = "This BMS speaks an older protocol; JK Pulse only reads it so far.";
+                let uk = "Ця BMS працює за старим протоколом; поки що JK Pulse лише читає її дані.";
+                assert_eq!((&*e.text(false), &*e.text(true)), (en, uk), "{name}");
+            }
+            assert_eq!((hub.devices[0].last_sent, hub.devices[0].write), (None, None), "{name}");
+            hub.send(0, crate::frame::read_settings()).unwrap();
+        }
+    }
+
+    /// A device of an unknown protocol: its info frame alone, and no write, with the reason.
+    #[test]
+    fn nothing_is_written_to_an_unknown_bms() {
+        let mut info = *INFO;
+        info[298] = 3;
+        info[299] = sum8(&info[..299]);
+        let mut hub = Hub::demo(found(), frame(SETTINGS), frame(TELEMETRY), info.into());
+        let d = &hub.devices[0];
+        assert!(d.info.is_some() && d.settings.is_none() && d.telemetry.is_none());
+        let why = Unknown::Byte { byte: 3 };
+        assert_eq!(d.protocol, Some(Err(why)));
+        let e = hub.send(0, write()).unwrap_err();
+        assert_eq!(e, Refused::Closed(Closed::Unknown(why)));
+        for uk in [false, true] {
+            assert!(e.text(uk).contains(&why.text(uk)), "{}", e.text(uk));
+        }
+    }
+
+    /// A new link tells the protocol anew: until it does, nothing is written, whatever the link
+    /// before it said.
+    #[test]
+    fn a_new_link_forgets_the_protocol() {
+        let (mut hub, tx) = fed();
+        assert!(matches!(hub.devices[0].protocol, Some(Ok(Protocol::Jk02_32s { .. }))));
+        let ready = DeviceEvent::Session(Event::Ready);
+        tx.send(Msg::Opened(channel().0)).unwrap();
+        tx.send(Msg::Event(ready, Instant::now(), SystemTime::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].protocol, None);
+        assert_eq!(hub.send(0, write()), Err(Refused::Closed(Closed::NotTold)));
+    }
+
+    /// What the BMS does not send is absent from the history, not 0: a JK04 has only the pack
+    /// voltage and the cell spread.
+    #[test]
+    fn history_has_no_zero_for_what_is_not_sent() {
+        let (mut hub, tx) = fed();
+        let raw = vector("jk04-3.3-telemetry");
+        let told = Protocol::Jk04.translate(raw).unwrap().from_device(Ok(Protocol::Jk04));
+        tx.send(event(told, Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        let v = hub.devices[0].history.back().unwrap().v;
+        let there: Vec<_> =
+            HISTORY_KEYS.into_iter().zip(v).filter(|(_, v)| !v.is_nan()).map(|(k, _)| k).collect();
+        assert_eq!(there, ["pack_voltage", "cell_delta"]);
     }
 }

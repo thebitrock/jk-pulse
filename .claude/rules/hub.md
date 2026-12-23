@@ -30,7 +30,15 @@ paths:
   no thread and no link, so Connect, the one-connection note and the repaint rule stay right; the reason is
   one field for the passing case too, which `Lost` alone would lose in `Connecting`), and `reconnect` tries
   once more by hand.
-- `Hub::demo` (tests and debug shots only) builds a hub from the vectors.
+- `Device::protocol`: what the device speaks, or why that is not known, from the frames that came
+  (`protocol.md`); `None` from each `Opened` until they tell it. Ask it, not the frames: `Frame::reports` of a
+  kept frame says which fields the device sends.
+- `send` returns `Refused` (`text(uk)` is the reason in words): not connected, the write before still waits,
+  or `Closed`, the lock of `guard::writable`: a device that is not known to speak JK02_32S gets reads only,
+  and a field it does not report is not written.
+- A reading the device does not send goes into the history as NaN, like a missing sensor.
+- `Hub::demo` (tests and debug shots only) builds a hub from raw vectors, told, translated and locked as
+  `drive` does it: a demo of the 10.07 vectors is an older BMS.
 
 ## `csv.rs` and recording
 

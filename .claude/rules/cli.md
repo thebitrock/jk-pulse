@@ -20,6 +20,11 @@ paths:
   window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code
   and a protocol the port does not offer), `--service NAME` for Service fields and every command;
   `emergency_on` / `emergency_off` read the time left first and refuse the wrong direction.
+- The lock before the guards (`Dev::may_send`, `guard::writable`): `set` and `cmd` to a BMS that is not known
+  to speak JK02_32S, or `set` of a field it does not report, end with "not sent: …" and the reason, whatever
+  flags are given, and ask for none.
+- A BMS of an unknown protocol sends no settings and no telemetry (`protocol.md`): `info`, `get` and `watch`
+  end with the reason instead of waiting. A field that an older BMS does not send still prints as 0.
 - Output: `key = value (name)` for a coded value; a script takes the first word after `= `. Passcodes are
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the

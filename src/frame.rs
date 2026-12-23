@@ -2,6 +2,7 @@
 //! and the parser that turns the BMS's notifications back into frames and acks.
 
 use crate::fields::{COMMANDS, FIELDS, Field};
+use crate::proto::{Protocol, Unknown};
 use std::fmt;
 use std::ops::Deref;
 
@@ -87,21 +88,48 @@ pub fn read_settings() -> Request {
 /// A frame from the BMS is always this long (header, type, counter, body, sum8).
 pub const FRAME_LEN: usize = 300;
 
-/// One whole 300-byte frame whose sum8 was good. Read it as `[u8; 300]` (`Deref`).
+/// One whole 300-byte frame whose sum8 was good. Read it as `[u8; 300]` (`Deref`): what
+/// `link::drive` hands on has the JK02_32S map, whatever the device speaks.
 #[derive(Clone, PartialEq, Eq)]
-pub struct Frame(Box<[u8; FRAME_LEN]>);
+pub struct Frame {
+    bytes: Box<[u8; FRAME_LEN]>,
+    protocol: Option<Result<Protocol, Unknown>>,
+}
+
+impl Frame {
+    /// The protocol of the device that sent it, or why it is not known (then only an info frame
+    /// is handed on). `None`: made of bytes, not come through `link::drive`.
+    pub fn protocol(&self) -> Option<Result<Protocol, Unknown>> {
+        self.protocol
+    }
+
+    /// This frame, sent by a device of `protocol`.
+    pub(crate) fn from_device(self, protocol: Result<Protocol, Unknown>) -> Frame {
+        Frame { protocol: Some(protocol), ..self }
+    }
+
+    /// Whether the device sent `f`, a field of this frame's block, at all: what it did not send
+    /// reads as 0. A frame made of bytes is taken as it stands: every field.
+    pub fn reports(&self, f: &Field) -> bool {
+        match self.protocol {
+            None => true,
+            Some(Ok(p)) => p.reports(f, self),
+            Some(Err(_)) => Protocol::COMMON_INFO.reports(f, self),
+        }
+    }
+}
 
 impl Deref for Frame {
     type Target = [u8; FRAME_LEN];
 
     fn deref(&self) -> &[u8; FRAME_LEN] {
-        &self.0
+        &self.bytes
     }
 }
 
 impl From<[u8; FRAME_LEN]> for Frame {
     fn from(b: [u8; FRAME_LEN]) -> Self {
-        Frame(Box::new(b))
+        Frame { bytes: Box::new(b), protocol: None }
     }
 }
 
@@ -207,7 +235,8 @@ impl Reassembler {
             };
             self.buf.drain(..used);
             out.push(if is_frame {
-                Rx::Frame(Frame(m.try_into().expect("FRAME_LEN bytes")))
+                let bytes: [u8; FRAME_LEN] = m.try_into().expect("FRAME_LEN bytes");
+                Rx::Frame(Frame::from(bytes))
             } else {
                 Rx::Ack(match (m[5], m[6]) {
                     (1, 1) => AckStatus::Accepted,

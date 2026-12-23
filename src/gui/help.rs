@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use super::settings::label;
 use jkpulse::fields::{command, field};
-use jkpulse::help::{facts_for, help};
+use jkpulse::help::{facts_for, help, read_text};
 
 /// The «i»'s circle: no taller than a 14.5 px label's line, so no card row grows by it.
 pub(super) const SIZE: f32 = 14.0;
@@ -23,10 +23,10 @@ pub fn id(key: &str) -> egui::Id {
     egui::Id::unique(("jkpulse-help", key))
 }
 
-/// Whether the popups drawn from now on name the write codes (they do until told otherwise): not
-/// on a BMS JK Pulse does not write to, where a code may mean another thing.
-pub fn codes(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("jkpulse-help-codes"), on));
+/// Whether the popups drawn from now on tell of the write, its range, code and register (they do
+/// until told otherwise): not on a BMS JK Pulse only reads, where they are another protocol's.
+pub fn writes(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("jkpulse-help-writes"), on));
 }
 
 /// The «i» of `key`, the next widget of `ui`'s layout; nothing for a key without help.
@@ -85,10 +85,12 @@ fn draw(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, rect: Rect, r: Response) 
         .width(WIDTH)
         .show(|ui| {
             ui.set_max_width(WIDTH);
-            let text = RichText::new(l.t(h.text.0, h.text.1)).size(14.0).color(p.text);
-            ui.add(egui::Label::new(text).wrap());
-            let codes = ui.data(|d| d.get_temp(egui::Id::unique("jkpulse-help-codes")));
-            if let Some(line) = facts_for(key, l == Lang::Uk, codes.unwrap_or(true)) {
+            let writes = ui.data(|d| d.get_temp(egui::Id::unique("jkpulse-help-writes")));
+            let (uk, writes) = (l == Lang::Uk, writes.unwrap_or(true));
+            let whole = || l.t(h.text.0, h.text.1).to_string();
+            let text = read_text(key, uk).filter(|_| !writes).unwrap_or_else(whole);
+            ui.add(egui::Label::new(RichText::new(text).size(14.0).color(p.text)).wrap());
+            if let Some(line) = facts_for(key, uk, writes) {
                 ui.add_space(6.0);
                 let small = RichText::new(line).size(12.0).family(FontFamily::Proportional);
                 ui.add(egui::Label::new(small.color(p.muted)).wrap());

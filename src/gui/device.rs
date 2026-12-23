@@ -4,7 +4,7 @@
 //! through the Settings page's edit row and send gate; the clock's Sync is the Service page's
 //! `clock` command, confirmed as every command is.
 
-use super::Page;
+use super::{Page, tell_us};
 use super::edit::Edit;
 use super::help;
 use super::i18n::Lang;
@@ -158,9 +158,19 @@ pub fn show(
         },
         _ => Some(None),
     };
+    // No card for a clock that is neither sent nor can be set.
+    let sent = d.telemetry.as_ref().is_some_and(|t| t.reports(f));
+    let has_clock = sent || settings::closed(d).is_none();
     let ready = d.state == LinkState::Ready;
     let (off, lock) = (off(l, d, edit), settings::lock(l, d, i, edit));
     closed_note(ui, p, l, d);
+    if unknown {
+        tell_us(ui, p, l.t(
+            "Please tell us about this BMS, with the model and the versions below:",
+            "Напишіть нам про цю BMS, вказавши модель і версії, що нижче:",
+        ));
+        ui.add_space(GAP);
+    }
     let mut cx = Cx {
         p,
         l,
@@ -202,7 +212,7 @@ pub fn show(
                     title(ui, p, l.t("Passcodes", "Паролі"));
                     let why = l.t(
                         "The BMS does not check them: only the JK app asks for them",
-                        "BMS їх не перевіряє, бо їх питає лише застосунок JK",
+                        "BMS їх не перевіряє: їх питає лише застосунок JK",
                     );
                     note(ui, p, why, 12.5);
                     ui.add_space(4.0);
@@ -211,7 +221,7 @@ pub fn show(
                     }
                 });
             }
-            if let Some(s) = s {
+            if let Some(s) = s.filter(|_| has_clock) {
                 ui.add_space(GAP);
                 card(ui, p, |ui| clock(ui, &mut cx, s, rtc));
             }

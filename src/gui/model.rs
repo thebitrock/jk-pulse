@@ -1,11 +1,11 @@
 //! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
 //! egui in here: the V19.30 vectors test it.
 
-use super::i18n::Lang;
+use super::i18n::{Lang, signed};
 use jkpulse::fields::{Block, FIELDS, Field, Value, field};
 use jkpulse::frame::Frame;
 use jkpulse::proto::Protocol;
-use jkpulse::values::{ALARMS, CHARGE_STAGES};
+use jkpulse::values::{ALARMS, CHARGE_STAGES, extremes};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +73,7 @@ pub struct Cell {
     pub lead_mohm: f64,
     /// The lead's resistance alarm (its bit of 0x128C).
     pub lead_fault: bool,
+    /// The lowest and the highest by the voltages shown (`values::extremes`).
     pub is_min: bool,
     pub is_max: bool,
 }
@@ -95,14 +96,26 @@ pub enum Balance {
 pub struct Cells {
     pub cells: Vec<Cell>,
     pub avg: f64,
+    /// As the BMS sends it (the balancer works by it): it may differ by a few mV from the highest
+    /// less the lowest of `cells`.
     pub spread_mv: f64,
     /// The deviation bars' end: at least 6 mV, else the largest deviation rounded up.
     pub scale_mv: f64,
     /// `balance != Balance::Off`.
     pub balancing: bool,
     pub balance: Balance,
+    /// The balancer is switched off (`balancer_enable` 0) and does not work: "off", not "idle".
+    /// False while it balances all the same, and when the switch is not known.
+    pub balancer_off: bool,
     /// The balancing current (`balance_current`), signed as the BMS reports it.
     pub balance_a: f64,
+}
+
+impl Cells {
+    /// The balancing current in words, with its sign: one wording for every page.
+    pub fn balance_amps(&self, l: Lang) -> String {
+        format!("{} {}", signed(self.balance_a, 2), l.unit("A"))
+    }
 }
 
 /// A frame's number by its table key; the keys are the table's, so a wrong one is a bug.
@@ -231,11 +244,12 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
     }
 }
 
-/// The cells the mask names. Every protocol sends what is read here (the test
-/// `every_protocol_sends_what_the_cells_page_reads`).
-pub fn cells(t: &Frame) -> Cells {
+/// The cells the mask names. Every protocol sends what is read of the telemetry here (the test
+/// `every_protocol_sends_what_the_cells_page_reads`). The settings, once read, say whether the
+/// balancer is switched on.
+pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
     let mask = num(t, "cell_mask") as u32;
-    let (min_i, max_i) = (num(t, "cell_min_index") as usize, num(t, "cell_max_index") as usize);
+    let ends = extremes(t);
     let faults = num(t, "lead_resistance_alarms") as u32;
     let mut cells: Vec<Cell> = (0..32usize)
         .filter(|i| mask >> i & 1 == 1)
@@ -245,8 +259,8 @@ pub fn cells(t: &Frame) -> Cells {
             dev_mv: 0.0,
             lead_mohm: num(t, &format!("lead_resistance_{:02}", i + 1)),
             lead_fault: faults >> i & 1 == 1,
-            is_min: i == min_i,
-            is_max: i == max_i,
+            is_min: ends.is_some_and(|e| e.0 == i),
+            is_max: ends.is_some_and(|e| e.1 == i),
         })
         .collect();
     // The BMS's average; a frame without one (0) gets the mean of the present cells.
@@ -267,6 +281,8 @@ pub fn cells(t: &Frame) -> Cells {
         scale_mv: widest.ceil().max(6.0),
         balancing: balance != Balance::Off,
         balance,
+        balancer_off: balance == Balance::Off
+            && s.and_then(|s| sent(s, "balancer_enable")) == Some(0.0),
         balance_a: num(t, "balance_current"),
     }
 }
@@ -341,7 +357,7 @@ mod tests {
     }
 
     fn cells(t: &[u8; 300]) -> Cells {
-        super::cells(&Frame::from(*t))
+        super::cells(&Frame::from(*t), None)
     }
 
     fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
@@ -461,7 +477,7 @@ mod tests {
         close(one.volts, 3.326);
         close(one.dev_mv, -1.0);
         close(one.lead_mohm, 65.0);
-        // The vector's indexes: lowest 0, highest 7 (numbers #1 and #8).
+        // The first of the equal ones.
         let min: Vec<_> = c.cells.iter().filter(|c| c.is_min).map(|c| c.n).collect();
         let max: Vec<_> = c.cells.iter().filter(|c| c.is_max).map(|c| c.n).collect();
         assert_eq!((min, max), (vec![1], vec![8]));
@@ -505,6 +521,19 @@ mod tests {
             assert_eq!(c.balancing, *code != 0, "state {code}");
             assert_eq!(overview(&t, S).balancing, *code != 0, "state {code}");
         }
+    }
+
+    /// Off only when the settings say so and nothing is balanced: what the BMS does wins.
+    #[test]
+    fn balancer_off_is_its_switch_at_rest() {
+        let off = |state: u8, s: Option<[u8; 300]>| {
+            let t = Frame::from(with(T, "balance_state", &[state]));
+            super::cells(&t, s.map(Frame::from).as_ref()).balancer_off
+        };
+        let switched = |on: u32| Some(with(S, "balancer_enable", &on.to_le_bytes()));
+        assert!(off(0, switched(0)));
+        assert!(!off(0, switched(1)) && !off(0, None));
+        assert!((1..=3).all(|state| !off(state, switched(0))));
     }
 
     #[test]

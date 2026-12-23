@@ -25,7 +25,7 @@ pub fn show(
     s: &Frame,
     info: Option<&Frame>,
 ) -> bool {
-    let (o, c) = (model::overview(t, s), model::cells(t));
+    let (o, c) = (model::overview(t, s), model::cells(t, Some(s)));
     let mut to_cells = false;
     let left = |ui: &mut egui::Ui| match o.soc {
         Some(percent) => {
@@ -90,6 +90,7 @@ fn head(
 fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     let (word, color) = match c.balancing {
         true => (l.t("Balancing", "Балансує"), p.warn),
+        false if c.balancer_off => (l.t("Balancer off", "Балансир вимкнено"), p.muted),
         false => (l.t("Balancer idle", "Балансир чекає"), p.muted),
     };
     let way = match c.balance {
@@ -99,13 +100,16 @@ fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         Balance::MinCharging => Some(l.t("Charging the lowest cell", "Заряджає найнижчу комірку")),
         Balance::Off | Balance::On => None,
     };
+    let name = l.t("Cell difference", "Різниця між комірками");
+    let r = ui.label(RichText::new(name).size(13.0).color(p.muted));
+    help::beside(ui, p, l, "cell_delta", &r);
     head(ui, p, [&format!("{:.0}", c.spread_mv), l.unit("mV")], word, color, way);
     ui.add_space(14.0);
     ui.columns(3, |cols| {
         let room = help::SIZE + cols[0].spacing().item_spacing.x;
         let volts = or_dash(o.volts, |v| format!("{v:.2} {}", l.unit("V")));
         let average = format!("{:.3} {}", c.avg, l.unit("V"));
-        let amps = format!("{} {}", signed(c.balance_a, 2), l.unit("A"));
+        let amps = c.balance_amps(l);
         for (ui, (name, v, key)) in cols.iter_mut().zip([
             (l.t("Voltage", "Напруга"), volts, "pack_voltage"),
             (l.t("Average cell", "Середня комірка"), average, "cell_average"),
@@ -116,8 +120,8 @@ fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     });
 }
 
-/// A balancer's second card: the cells as bars, the highest and the lowest one (no row for one
-/// the device does not name); true when the cells row was clicked.
+/// A balancer's second card: the cells as bars, the highest and the lowest one (no rows
+/// without cells); true when the cells row was clicked.
 fn extremes(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) -> bool {
     let of = |f: fn(&Cell) -> bool| c.cells.iter().find(|x| f(x));
     let rows = [
@@ -220,7 +224,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
         });
     });
     switches(ui, p, l, o, c);
-    help::row(ui, p, l, l.t("Charge stage", "Стадія заряду"), "charge_stage", false, |ui| {
+    help::row(ui, p, l, l.t("Charge stage", "Етап заряду"), "charge_stage", false, |ui| {
         match o.stage {
             Some((en, uk)) => value(ui, p, l.t(en, uk)),
             None => ui.label(RichText::new("—").size(14.5).color(p.muted)),
@@ -279,9 +283,10 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         (name.to_string(), fg, bg, Some(l.t(hover.0, hover.1)))
     };
     let balancer = if c.balancing {
-        let ma = c.balance_a.abs() * 1000.0;
-        let text = format!("{} {ma:.0} {}", l.t("Balancing", "Баланс"), l.unit("mA"));
+        let text = format!("{} {}", l.t("Balancing", "Баланс"), c.balance_amps(l));
         (text, p.warn, p.warn_bg, None)
+    } else if c.balancer_off {
+        (l.t("Balancer off", "Балансир вимкнено").into(), p.muted, p.grey_bg, None)
     } else {
         (l.t("Balancer idle", "Баланс чекає").into(), p.muted, p.grey_bg, None)
     };

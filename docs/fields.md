@@ -6,6 +6,8 @@
 
 The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the text the window shows behind the "i" button by its label (`jkpulse keys KEY` prints it too). The entries follow the window's pages: the Settings page by group, then Status, Cells, Device, and the commands of the Service page. A numbered family such as `cell_01` … `cell_32` has one entry; the register in its small line is its first key's.
 
+An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 some readings and settings, firmware 10 and older and the active balancers more still. JK Pulse shows only what the device sends: [which devices send what](devices.md).
+
 **The small line under an entry**, taken from the field table:
 
 - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside it only gets a warning: the BMS is the judge.
@@ -153,7 +155,7 @@ Balancing is allowed only while the cells are above this voltage (the JK app cal
 
 `max_balance_current`
 
-The largest current the balancer moves between cells, in A. The firmware accepts 0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on a device. The presets set 2.0 A, the board's maximum.
+The largest current the balancer moves between cells, in A. A JK-PB2A16S20P accepts 0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on that device. The presets set 2.0 A, that board's maximum. Other models have limits of their own.
 
 <sub>0.3…2 A · write: Normal · register 0x1048, code 0x13 · meaning: seen on a device</sub>
 
@@ -1005,7 +1007,7 @@ A factory setting the JK app calls "Current Range": by its name the range of the
 
 `wire_resistance_01` … `wire_resistance_32` (keys: 32; registers 0x1088 … 0x1104)
 
-The resistance of the busbar or cable between this cell and the next, in mΩ. Under current the BMS subtracts current × this resistance from the cell's reading. 0 means no correction and is the factory value; enter only a value you measured, as a guess distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there are: a write past the cell count once coincided with both MOS switching off for a second.
+The resistance of the busbar or cable between this cell and the next, in mΩ. Under current the BMS subtracts current × this resistance from the cell's reading. 0 means no correction and is the factory value. Write only a value you measured: a guess distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there are: a write past the cell count once coincided with both MOS switching off for a second.
 
 <sub>0…2000 mΩ · write: Normal · register 0x1088, code 0x23 · meaning: not checked on a device</sub>
 
@@ -1319,11 +1321,11 @@ The seconds spent in the current charge stage: 0 in Bulk, and the count starts a
 
 <sub>unit s · read only · register 0x1310 · meaning: seen on a device</sub>
 
-### Run time since power-up
+### Run time
 
 `run_time`
 
-The seconds since the BMS last powered up. The total since it was made is the Device page's "Total run time".
+The run time, in seconds, as the BMS counts it.
 
 <sub>unit s · read only · register 0x12BC · meaning: seen on a device</sub>
 
@@ -1589,7 +1591,7 @@ The average of the cell voltages, as the BMS computes it, in V. The Cells page d
 
 `cell_delta`
 
-The difference between the highest and the lowest cell, in V. The balancer starts when it exceeds the balance trigger delta while the cells are above the balance start voltage. A difference that grows near full charge is the first sign that the cells drift apart.
+The difference between the highest and the lowest cell, in V. The balancer starts when it exceeds the balance trigger delta while the cells are above the balance start voltage. The device measures it itself: it may differ by a few mV from the highest less the lowest voltage shown. A difference that grows near full charge is the first sign that the cells drift apart.
 
 <sub>unit V · read only · register 0x1246 · meaning: seen on a device</sub>
 
@@ -1597,7 +1599,7 @@ The difference between the highest and the lowest cell, in V. The balancer start
 
 `cell_max_index`
 
-Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.
+Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in orange the highest of the voltages they show, which may be another cell.
 
 <sub>read only · register 0x1248 · meaning: seen on a device</sub>
 
@@ -1605,7 +1607,7 @@ Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1);
 
 `cell_min_index`
 
-Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.
+Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in blue the lowest of the voltages they show, which may be another cell.
 
 <sub>read only · register 0x1249 · meaning: seen on a device</sub>
 
@@ -1689,7 +1691,7 @@ The factory identifier, the JK app's serial number: the same text as the factory
 
 `manufacturing_date`
 
-The manufacturing date, as YYMMDD; the JK app calls it "First On Date". It can be written only while it reads 000000, and the JK app then writes today's date by itself, a second after connecting. Once set it cannot be changed, so check a typed date twice.
+The manufacturing date, as YYMMDD; the JK app calls it "First On Date". It can be written only while it reads 000000, and the JK app then writes today's date by itself, a second after connecting. Once written it cannot be changed, so check a typed date twice.
 
 <sub>write: Careful, not verified · register 0x1448, code 0x9E · meaning: not checked on a device</sub>
 
@@ -1753,7 +1755,7 @@ The passcode the JK app asks for when it connects, if the BMS's device info requ
 
 `setup_passcode`
 
-The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone, and this window writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show; at most 12 characters. Write the new one down.
+The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This window writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show; at most 12 characters. Write the new one down.
 
 <sub>write: Careful, not verified · register 0x1470, code 0xA0 · meaning: not checked on a device</sub>
 

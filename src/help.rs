@@ -61,9 +61,29 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
     facts_for(key, uk, true)
 }
 
-/// `facts`, with the write and command codes only if `codes`: they are JK02_32S's, and on a BMS
-/// that speaks another protocol the same code may do something else.
-pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
+/// The text of `key`'s help for a device that is only read: a field's without the sentences on
+/// what the firmware accepts ("Range 2–600 s; the presets set 60 s.") and on writing, which are
+/// JK02_32S's; a command's whole.
+pub fn read_text(key: &str, uk: bool) -> Option<String> {
+    let h = help(key)?;
+    if field(key).is_none() {
+        return Some(if uk { h.text.1 } else { h.text.0 }.into());
+    }
+    let (text, range, words) = match uk {
+        true => (h.text.1, "Діапазон ", ["прошивка приймає", "запис", "запиш"]),
+        false => (h.text.0, "Range ", ["the firmware accepts", "write", "written"]),
+    };
+    let own = |s: &&str| {
+        let low = s.to_lowercase();
+        !s.starts_with(range) && !words.iter().any(|w| low.contains(w))
+    };
+    Some(text.split_inclusive(". ").filter(own).collect::<String>().trim_end().into())
+}
+
+/// `facts`; for a device that is only read (not `writes`) the unit and how sure the meaning is,
+/// no more: the range, the write, its code and the register are JK02_32S's, and on a BMS that
+/// speaks another protocol the same code may do something else.
+pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
     let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
     let mut out = Vec::new();
     if let Some(f) = field(key) {
@@ -72,7 +92,7 @@ pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
         // A switch's or a list's range is its choices. The cell count's top is the board's own
         // (as `Field::warnings` has it); the pack address is the DIP switches' (0x24 refused).
         let code = w.map(|w| w.code);
-        match w.and_then(|w| w.range).filter(|_| f.words().is_none()) {
+        match w.and_then(|w| w.range).filter(|_| writes && f.words().is_none()) {
             Some(_) if code == Some(0x24) => {}
             Some((lo, _)) if code == Some(0x1C) => {
                 out.push(format!("{lo}…{}", t("the board's maximum", "максимум плати")))
@@ -90,23 +110,27 @@ pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
         if w.is_some_and(|w| !w.verified) {
             write += t(", not verified", ", не перевірено");
         }
-        out.push(write);
+        if writes {
+            out.push(write);
+        }
         let mut at = format!("{} 0x{:04X}", t("register", "регістр"), f.addr);
         if let Kind::Bit { bit, .. } = f.kind {
             at += &format!(", {} {bit}", t("bit", "біт"));
         }
-        if let Some(w) = w.filter(|_| codes) {
+        if let Some(w) = w {
             at += &format!(", {} 0x{:02X}", t("code", "код"), w.code);
         }
-        out.push(at);
+        if writes {
+            out.push(at);
+        }
     } else {
         let c = command(key)?;
         let mut what = t("Service command", "службова команда").to_string();
-        if !c.verified {
+        if writes && !c.verified {
             what += t(", not verified", ", не перевірено");
         }
         out.push(what);
-        if codes {
+        if writes {
             out.push(format!("{} 0x{:02X}", t("code", "код"), c.code));
         }
     }
@@ -296,6 +320,9 @@ pub fn reference_markdown(uk: bool) -> String {
          Cells, Device, and the commands of the Service page. A numbered family such as \
          `cell_01` … `cell_32` has one entry; the register in its small line is its first \
          key's.\n\n\
+         An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 \
+         some readings and settings, firmware 10 and older and the active balancers more still. \
+         JK Pulse shows only what the device sends: [which devices send what](devices.md).\n\n\
          **The small line under an entry**, taken from the field table:\n\n\
          - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside \
          it only gets a warning: the BMS is the judge.\n\
@@ -320,6 +347,9 @@ pub fn reference_markdown(uk: bool) -> String {
          йдуть за сторінками вікна: сторінка «Налаштування» за групами, потім «Стан», \
          «Комірки», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
          `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
+         Старіші пристрої надсилають менше: прошивка 14 — без етапу заряду, прошивки 11–13 — \
+         без частини показників і налаштувань, а прошивка 10 і старіші та активні балансири — ще \
+         менше. JK Pulse показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
          **Малий рядок під записом** береться з таблиці полів:\n\n\
          - *одиниця або межі*: що приймає прошивка, в одиниці, яку показано. Значення поза \
          межами лише викликає попередження: суддя — BMS.\n\
@@ -372,23 +402,27 @@ static TABLE: &[(&str, Help)] = &[
     ("cell_delta", h(V, "register-map 2.1, 3 (0x1246); device-behaviour 6; article homeCells",
         "The difference between the highest and the lowest cell, in V. The balancer starts when \
          it exceeds the balance trigger delta while the cells are above the balance start \
-         voltage. A difference that grows near full charge is the first sign that the cells drift \
-         apart.",
+         voltage. The device measures it itself: it may differ by a few mV from the highest less \
+         the lowest voltage shown. A difference that grows near full charge is the first sign \
+         that the cells drift apart.",
         "Різниця між найвищою і найнижчою коміркою, у В. Балансир вмикається, коли вона перевищує \
-         різницю для запуску, поки комірки вище за напругу початку балансування. Різниця, що \
-         росте біля повного заряду, — перша ознака, що комірки розходяться.")),
+         різницю для запуску, поки комірки вище за напругу початку балансування. Пристрій \
+         вимірює її сам, тож вона може на кілька мВ відрізнятися від різниці показаних напруг. \
+         Різниця, що росте біля повного заряду, — перша ознака, що комірки розходяться.")),
     ("cell_max_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in orange.",
+         run confirmed that the count starts at 0. The pages mark in orange the highest of the \
+         voltages they show, which may be another cell.",
         "Яка комірка зараз найвища, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         помаранчевим.")),
+         перевірка на стенді підтвердила відлік від 0. Сторінки позначають помаранчевим найвищу з \
+         показаних напруг, і це може бути інша комірка.")),
     ("cell_min_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages add 1 and mark that cell in blue.",
+         run confirmed that the count starts at 0. The pages mark in blue the lowest of the \
+         voltages they show, which may be another cell.",
         "Яка комірка зараз найнижча, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки додають 1 і позначають цю комірку \
-         синім.")),
+         перевірка на стенді підтвердила відлік від 0. Сторінки позначають синім найнижчу з \
+         показаних напруг, і це може бути інша комірка.")),
     ("lead_resistance_", h(V, "register-map 3 (0x124A); device-behaviour 6",
         "The resistance of one cell's balance lead (the thin sense wire from the BMS to the \
          cell), as the BMS measures it, in mΩ. A high value points to a poor crimp or a loose \
@@ -429,7 +463,7 @@ static TABLE: &[(&str, Help)] = &[
          device). The charge stages compare it with RCV × cells and with the SOC 100 % voltage × \
          cells. A voltage calibration rescales it.",
         "Напруга батареї, у В: сума напруг комірок (на тестовому пристрої — з точністю до 1 мВ). \
-         Стадії заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
+         Етапи заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
          комірок. Калібрування напруги змінює її масштаб.")),
     ("pack_current", h(V, "register-map 3 (0x1298); charging-and-soc 1.4",
         "The current into or out of the battery, in A: plus while charging, minus while \
@@ -598,19 +632,17 @@ static TABLE: &[(&str, Help)] = &[
     ("charge_stage", h(V, "register-map 3 (0x1312); charging-and-soc 2.1, 2.3",
         "The charge stage: 0 Bulk, 1 Absorption, 2 Float; all three were seen on a device. The \
          stages move only with float mode on; with it off the value stays 0 (from the firmware).",
-        "Стадія заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
-         (підтримка); усі три бачили на пристрої. Стадії змінюються лише з увімкненим режимом \
+        "Етап заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
+         (підтримка); усі три бачили на пристрої. Етапи змінюються лише з увімкненим режимом \
          підтримки; коли він вимкнений, значення лишається 0 (з прошивки).")),
     ("charge_stage_time", h(V, "register-map 3 (0x1310); charging-and-soc 2.1",
         "The seconds spent in the current charge stage: 0 in Bulk, and the count starts again at \
          each change of stage. In Absorption it runs up to the RCV time.",
-        "Скільки секунд триває поточна стадія заряду: у Bulk — 0, і відлік починається заново з \
-         кожною зміною стадії. В Absorption він доходить до значення «Час на напрузі RCV».")),
+        "Скільки секунд триває поточний етап заряду: у Bulk — 0, і відлік починається заново з \
+         кожною зміною етапу. В Absorption він доходить до значення «Час на напрузі RCV».")),
     ("run_time", h(V, "register-map 3 (0x12BC)",
-        "The seconds since the BMS last powered up. The total since it was made is the Device \
-         page's \"Total run time\".",
-        "Секунди від останнього ввімкнення BMS. Загальний час від виготовлення — «Загальний час \
-         роботи» на сторінці «Пристрій».")),
+        "The run time, in seconds, as the BMS counts it.",
+        "Час роботи в секундах, як його рахує BMS.")),
     ("sleep_time_left", h(V, "register-map 2.6, 3 (0x1308); device-behaviour 9",
         "The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per \
          second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A \
@@ -897,12 +929,12 @@ static TABLE: &[(&str, Help)] = &[
          навіть розвести комірки; біля верху різниця напруг — це різниця заряду. Діапазон 1.2–4.4 \
          В; набір LiFePO4 ставить 3.000 В.")),
     ("max_balance_current", h(V, "register-map 2.2; capabilities limits; article maxBal",
-        "The largest current the balancer moves between cells, in A. The firmware accepts 0.3–2.0 \
-         A: the JK app's field offers up to 15 A, but 2.001 A was refused on a device. The \
-         presets set 2.0 A, the board's maximum.",
-        "Найбільший струм, який балансир переносить між комірками, в А. Прошивка приймає 0.3–2.0 \
-         А: поле застосунку JK пропонує до 15 А, але 2.001 А на пристрої було відхилено. Набори \
-         ставлять 2.0 А, максимум плати.")),
+        "The largest current the balancer moves between cells, in A. A JK-PB2A16S20P accepts \
+         0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on that device. \
+         The presets set 2.0 A, that board's maximum. Other models have limits of their own.",
+        "Найбільший струм, який балансир переносить між комірками, в А. JK-PB2A16S20P приймає \
+         0.3–2.0 А: поле застосунку JK пропонує до 15 А, але 2.001 А цей пристрій відхилив. \
+         Набори ставлять 2.0 А, максимум його плати. В інших моделей межі свої.")),
 
     // Voltage
     ("cell_ovp", h(V, "register-map 2.1; device-behaviour 1, 4; article cellOvp",
@@ -922,7 +954,7 @@ static TABLE: &[(&str, Help)] = &[
          its charge voltage from the BMS. With float mode on, Absorption starts once the pack is \
          above RCV × cells and lasts the RCV time. It must stay between the SOC 100 % voltage and \
          Cell OVP. The LiFePO4 preset sets 3.450 V.",
-        "Напруга заряду на комірку, яку BMS просить в інвертора на стадіях Bulk і Absorption: RCV \
+        "Напруга заряду на комірку, яку BMS просить в інвертора на етапах Bulk і Absorption: RCV \
          × кількість комірок іде до інвертора через CAN або RS485, тож важить лише тоді, коли \
          інвертор бере напругу заряду від BMS. З увімкненим режимом підтримки Absorption \
          починається, щойно батарея перевищить RCV × кількість комірок, і триває «Час на напрузі \
@@ -1522,7 +1554,7 @@ static TABLE: &[(&str, Help)] = &[
          charge has fallen by the re-bulk SOC drop (seen on a device). Off: the BMS always asks \
          for RCV. It matters when the inverter takes its charge voltage from the BMS over CAN or \
          RS485. The presets leave it Off.",
-        "Вмикає три стадії заряду. На Bulk і Absorption BMS просить в інвертора RCV × кількість \
+        "Вмикає три етапи заряду. На Bulk і Absorption BMS просить в інвертора RCV × кількість \
          комірок, на Float — RFV × кількість комірок (з прошивки); Float закінчується, коли \
          рівень заряду впаде на «Падіння SOC до нового заряду» (перевірено на пристрої). \
          «Вимкнено»: BMS завжди просить RCV. Важить, коли інвертор бере напругу заряду від BMS \
@@ -1552,7 +1584,7 @@ static TABLE: &[(&str, Help)] = &[
          RFV × cells. LiFePO4 needs no trickle charge, so a value near the voltage a full cell \
          settles at keeps almost no current flowing in Float. Equal to RCV, Float changes \
          nothing. Range 1.2–4.4 V; the LiFePO4 preset sets 3.350 V.",
-        "Напруга заряду на комірку, яку BMS просить в інвертора на стадії Float, коли режим \
+        "Напруга заряду на комірку, яку BMS просить в інвертора на етапі Float, коли режим \
          підтримки ввімкнено: RFV × кількість комірок. LiFePO4 не потребує підзаряду, тож \
          значення біля напруги, на якій повна комірка встановлюється сама, майже не пускає струм \
          у Float. Якщо воно дорівнює RCV, Float нічого не змінює. Діапазон 1.2–4.4 В; набір \
@@ -1566,7 +1598,7 @@ static TABLE: &[(&str, Help)] = &[
         "На скільки відсотків рівень заряду може впасти під час Float, перш ніж BMS повернеться \
          до Bulk і знову попросить повну напругу заряду; рахується від рівня заряду на початку \
          Float. Діапазон 1–50 %. З 1 Float закінчується на 99 %, приблизно після пів відсотка \
-         ємності (перевірено на пристрої), тож батарея цілий день переходить між стадіями; більше \
+         ємності (перевірено на пристрої), тож батарея цілий день переходить між етапами; більше \
          значення дає Float пережити невеликі навантаження.")),
 
     // Factory
@@ -1615,13 +1647,13 @@ static TABLE: &[(&str, Help)] = &[
     ("wire_resistance_", h(E, "register-map 2.5; article wireRes",
         "The resistance of the busbar or cable between this cell and the next, in mΩ. Under \
          current the BMS subtracts current × this resistance from the cell's reading. 0 means no \
-         correction and is the factory value; enter only a value you measured, as a guess \
-         distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the \
-         cells there are: a write past the cell count once coincided with both MOS switching off \
-         for a second.",
+         correction and is the factory value. Write only a value you measured: a guess distorts \
+         the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there \
+         are: a write past the cell count once coincided with both MOS switching off for a \
+         second.",
         "Опір шини або кабелю між цією коміркою і наступною, у мОм. Під струмом BMS віднімає від \
-         показу комірки струм × цей опір. 0 — без поправки, заводське значення; вписуйте лише \
-         виміряне, бо вгадане спотворить напруги комірок під навантаженням. Діапазон 0–2000 мОм. \
+         показу комірки струм × цей опір. 0 — без поправки, заводське значення. Записуйте лише \
+         виміряне: вгадане спотворить напруги комірок під навантаженням. Діапазон 0–2000 мОм. \
          Записуйте лише позиції наявних комірок: запис за межами кількості комірок одного разу \
          збігся з вимкненням обох MOS на секунду.")),
 
@@ -1658,7 +1690,8 @@ static TABLE: &[(&str, Help)] = &[
     ("manufacturing_date", h(E, "register-map 4 (0x1448); app inventory 1.7, 2.2 (0x9E)",
         "The manufacturing date, as YYMMDD; the JK app calls it \"First On Date\". It can be \
          written only while it reads 000000, and the JK app then writes today's date by itself, a \
-         second after connecting. Once set it cannot be changed, so check a typed date twice.",
+         second after connecting. Once written it cannot be changed, so check a \
+         typed date twice.",
         "Дата виготовлення, у вигляді РРММДД; застосунок JK називає її «First On Date». Записати \
          її можна, лише поки там 000000, і тоді застосунок JK сам записує сьогоднішню дату за \
          секунду після підключення. Після запису змінити її не можна, тож двічі перевірте введену \
@@ -1715,17 +1748,16 @@ static TABLE: &[(&str, Help)] = &[
     ("setup_passcode", h(E,
         "app inventory 2.3; register-map 3 (alarm bit 19), 4 (0x1470); design 9.4",
         "The passcode the JK app asks for before it lets you change settings. As with the \
-         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone, and \
-         this window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
+         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This \
+         window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
          passcode is still the factory one\") stays on, and another value clears it (seen on \
          another JK model). The window shows it only after Show; at most 12 characters. Write the \
          new one down.",
         "Пароль, який застосунок JK питає, перш ніж дозволити змінювати налаштування. Як і пароль \
-         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні, а це вікно \
-         записує без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі \
-         заводський») лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі \
-         JK). Вікно показує його лише після «Показати»; щонайбільше 12 символів. Запишіть \
-         новий.")),
+         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні. Це вікно записує \
+         без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі заводський») \
+         лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі JK). Вікно \
+         показує його лише після «Показати»; щонайбільше 12 символів. Запишіть новий.")),
 
     // Commands
     ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
@@ -1987,16 +2019,62 @@ mod tests {
         assert!(f("restart", false).starts_with("Service command, not verified · code 0x66"));
         assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service, not"));
         assert_eq!(facts("nope", false), None);
-        // A BMS that is not written to: the same line without the code.
-        let bare = |k| facts_for(k, false, false).unwrap();
-        assert!(bare("cell_ovp").contains(" · register 0x100C · "), "{}", bare("cell_ovp"));
-        assert!(bare("restart").starts_with("Service command, not verified · "));
+        // A device that is only read: the unit and the meaning.
+        let bare = |k, uk| facts_for(k, uk, false).unwrap();
+        assert_eq!(bare("cell_ovp", false), "unit V · meaning: seen on a device");
+        assert_eq!(bare("cell_ovp", true), "одиниця В · зміст: перевірено на пристрої");
+        assert_eq!(bare("restart", false), "Service command · meaning: seen on a device");
+        let text = |k, uk| read_text(k, uk).unwrap();
+        assert!(help("cell_rfv").unwrap().text.0.contains(" Range 1.2–4.4 V; the LiFePO4"));
+        assert!(text("cell_rfv", false).ends_with("Equal to RCV, Float changes nothing."));
+        assert!(text("cell_rfv", true).ends_with("Float нічого не змінює."));
+        // In the middle of a text: what stands after it stays.
+        assert!(text("rebulk_soc", false).contains("when Float began. At 1 Float ends at 99 %"));
         let all = FIELDS.iter().map(|f| f.key).chain(COMMANDS.iter().map(|c| c.key));
         for k in all {
-            for (uk, word) in [(false, "code 0x"), (true, "код 0x")] {
-                assert!(!facts_for(k, uk, false).unwrap().contains(word), "{k}");
+            for uk in [false, true] {
+                let line = bare(k, uk);
+                for word in ["0x", "…", "write", "запис", "read only", "лише читання",
+                    "not verified", "не перевірено ·"] {
+                    assert!(!line.contains(word), "{k}: {line}");
+                }
             }
         }
+    }
+
+    /// The text on a device that is only read, for every field an older protocol sends: no limit
+    /// of the JK02_32S board and nothing of writing, in whatever words, and something is left.
+    #[test]
+    fn a_read_only_text_has_no_range_and_no_write() {
+        use crate::proto::Protocol;
+        // A limit reads "2–600 s"; the only ones left are of a named model.
+        let limit = |s: &str| {
+            let c: Vec<char> = s.chars().collect();
+            c.windows(3).any(|w| w[0].is_ascii_digit() && "–…".contains(w[1])
+                && (w[2].is_ascii_digit() || w[2] == '−'))
+        };
+        let all = crate::frame::Frame::from([0xFF; 300]);
+        let old = |f: &&Field| {
+            Protocol::Jk02_24s.reports(f, &all) || Protocol::Jk04.reports(f, &all)
+        };
+        let mut n = 0;
+        for f in FIELDS.iter().filter(old) {
+            for uk in [false, true] {
+                let t = read_text(f.key, uk).unwrap();
+                let low = format!(" {}", t.to_lowercase());
+                assert!(!t.is_empty(), "{}", f.key);
+                for w in [" range ", "accepts 1", "write", "written", "0x", "діапазон ", "запис",
+                    "запиш"] {
+                    assert!(!low.contains(w), "{}: {w:?} in {t}", f.key);
+                }
+                let named = t.contains("JK-PB2A16S20P");
+                assert!(f.write.is_none() || named || !limit(&t), "{}: {t}", f.key);
+                n += 1;
+            }
+        }
+        assert!(n > 100, "{n}");
+        assert_eq!(read_text("restart", false).unwrap(), help("restart").unwrap().text.0);
+        assert_eq!(read_text("nope", false), None);
     }
 
     /// A passcode's help never shows a value: the line is made of the tables alone.

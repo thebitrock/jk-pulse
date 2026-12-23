@@ -198,10 +198,16 @@ impl Reassembler {
     /// Feeds one notification; returns everything that became complete, in stream order.
     ///
     /// Notification boundaries mean nothing: the bytes are appended to one buffer and a frame or an
-    /// ack is cut out at its header. Bytes before a header (`AT\r\n` among them) are dropped. The
-    /// module may also put an `AT\r\n` inside a message; that is taken out when the sum is wrong
-    /// as received (a frame that holds those bytes itself keeps them if its sum is good).
+    /// ack is cut out at its header. Bytes before a header are dropped.
+    ///
+    /// The one exception is the module's `AT\r\n` as a notification of its own: it never reaches the
+    /// buffer, for the one-byte sum of a frame with it inside is good one time in 256. A line glued
+    /// to a piece of a message is taken out when the sum is wrong as received (a frame that holds
+    /// those bytes itself keeps them if its sum is good).
     pub fn push(&mut self, notification: &[u8]) -> Vec<Rx> {
+        if notification == AT {
+            return Vec::new();
+        }
         self.buf.extend_from_slice(notification);
         let mut out = Vec::new();
         loop {
@@ -235,7 +241,10 @@ impl Reassembler {
             };
             self.buf.drain(..used);
             out.push(if is_frame {
-                let bytes: [u8; FRAME_LEN] = m.try_into().expect("FRAME_LEN bytes");
+                // Not `expect`: it would print the bytes, and frame 0x03 holds both passcodes.
+                let Ok(bytes) = <[u8; FRAME_LEN]>::try_from(m) else {
+                    unreachable!("a frame is cut to FRAME_LEN");
+                };
                 Rx::Frame(Frame::from(bytes))
             } else {
                 Rx::Ack(match (m[5], m[6]) {
@@ -252,6 +261,7 @@ impl Reassembler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proto::tests::vector;
 
     /// Space-separated hex bytes, 20 of them.
     fn hex(s: &str) -> [u8; 20] {
@@ -374,6 +384,22 @@ mod tests {
         assert_eq!(run(&[h1, &glue(h2, ATS)]), (want, 0));
     }
 
+    /// The check is one byte, so a line left between the halves would pass it in 256 of these
+    /// 65536 frames, with every value after the line shifted by four bytes.
+    #[test]
+    fn at_line_between_the_halves_never_shifts_a_frame() {
+        let mut f = vector("v19.30-telemetry");
+        let mut r = Reassembler::default();
+        let mut wrong = 0;
+        for cell_1 in 0..=u16::MAX {
+            f[6..8].copy_from_slice(&cell_1.to_le_bytes());
+            f[299] = sum8(&f[..299]);
+            let out = [&f[..150], ATS, &f[150..]].map(|n| r.push(n)).concat();
+            wrong += u32::from(out != [Rx::Frame(Frame::from(f))]);
+        }
+        assert_eq!((wrong, r.bad_sums), (0, 0), "wrong frames, bad sums");
+    }
+
     #[test]
     fn at_bytes_inside_a_good_frame_are_kept() {
         let mut f = *fr(1);
@@ -448,8 +474,22 @@ mod tests {
             assert!(r.push(ATS).is_empty());
             assert!(r.buf.len() < FRAME_LEN + SLACK + ATS.len());
         }
-        assert_eq!(r.bad_sums, 1);
+        assert_eq!(r.bad_sums, 0);
         // The stream is not stuck: the next good frame still comes out.
+        assert_eq!(r.push(&fr(2)[..]), vec![Rx::Frame(fr(2))]);
+    }
+
+    /// Lines that do reach the buffer, two to a notification: the header is given up.
+    #[test]
+    fn header_then_endless_glued_at_stays_bounded() {
+        let mut r = Reassembler::default();
+        assert!(r.push(&fr(1)[..100]).is_empty());
+        let two = [ATS, ATS].concat();
+        for _ in 0..10_000 {
+            assert!(r.push(&two).is_empty());
+            assert!(r.buf.len() < FRAME_LEN + SLACK + two.len());
+        }
+        assert_eq!(r.bad_sums, 1);
         assert_eq!(r.push(&fr(2)[..]), vec![Rx::Frame(fr(2))]);
     }
 

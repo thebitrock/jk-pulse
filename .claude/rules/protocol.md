@@ -26,7 +26,10 @@ history.
   bulk frames 0x07 / 0x04 are never sent either.
 - A frame is 300 bytes: `55 AA EB 90`, the type at byte 4 (1 settings from 0x1000, 2 telemetry from
   0x1200, 3 info from 0x1400), a counter at byte 5, sum8 at byte 299. A field's byte is 6 + address − base.
-  A frame arrives in two notifications; `Reassembler` joins them and drops the BMS's own `AT\r\n`.
+  A frame arrives in two notifications; `Reassembler` joins them and drops the BMS's own `AT\r\n`: a
+  notification that is only the line never reaches the buffer (with the line inside, the one-byte sum is
+  good one time in 256 and every value after it is shifted), a line glued to a piece is taken out when the
+  sum is wrong. On the bench the line came alone (290 times of 293) or glued to another piece.
 - An ack is `AA 55 90 EB C8 01 <status>`: 1 accepted, 0 out of range, 2 not supported (`C8 02 00` is also
   "not supported"). An ack carries no code: which request it answers is the session's inference, and an
   answer that may belong to an earlier request is marked `certain: false` and said so to the user.

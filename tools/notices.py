@@ -59,8 +59,9 @@ def cargo(*args: str) -> str:
 
 
 def crates(target: str) -> list:
-    """The packages the binary for `target` is built from (not jkpulse itself, no dev ones): those
-    `cargo tree` names. `cargo metadata` alone also counts optional packages no feature turns on."""
+    """The packages the binary for `target` is built from (not jkpulse itself, no dev ones):
+    those `cargo tree` names. `cargo metadata` alone also counts optional packages no feature
+    turns on."""
     tree = cargo("tree", "-e", "normal,build", "--prefix", "none", "--target", target)
     # The first line is jkpulse itself; then "name vX.Y.Z", with "(*)" and the like after it.
     named = set(re.findall(r"^(\S+) v(\S+)", tree.split("\n", 1)[1], re.M))

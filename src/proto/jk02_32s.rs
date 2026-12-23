@@ -118,6 +118,8 @@ mod tests {
             assert_eq!([14, 15, 19].map(|v| reports(f, &s, v)), [false; 3], "{key}");
             s[at] = 1;
             assert_eq!([14, 15, 19].map(|v| reports(f, &s, v)), [true; 3], "{key}");
+            // A value that is not 0 does not make up for an older firmware.
+            assert!(!reports(f, &s, 11), "{key}");
         }
         // Elsewhere 0 is a value: a clock at 0, a heating limit of 0 °C.
         for key in ["rtc", "heating_stop", "smart_sleep_voltage"] {

@@ -488,10 +488,14 @@ static TABLE: &[(&str, Help)] = &[
     ("remaining_capacity", h(V, "register-map 3 (0x12A8); device-behaviour 2",
         "The charge the BMS counts as left in the battery, in Ah. It is counted from the current, \
          set to full by the SOC 100 % rule, and estimated afresh from the cell voltages when the \
-         nominal capacity is written or a preset is loaded.",
+         nominal capacity is written or a preset is loaded. The Overview shows it out of the full \
+         charge capacity, the one the BMS counts as full now, and counts the time to full to \
+         that; if the BMS does not give it, the nominal capacity stands there.",
         "Заряд, який BMS вважає залишком у батареї, в А·год. Він рахується зі струму, стає повним \
          за правилом SOC 100 % і оцінюється заново з напруги комірок, коли записують номінальну \
-         ємність або завантажують набір.")),
+         ємність або завантажують набір. На «Огляді» він стоїть поруч з ємністю повного заряду, \
+         тобто тією, яку BMS вважає повною зараз, і час до повного заряду рахується до неї; якщо \
+         BMS її не повідомляє, там стоїть номінальна ємність.")),
     ("full_charge_capacity", h(V, "register-map 3 (0x12AC); device-behaviour 2.2",
         "The capacity the BMS counts as full, in Ah: the state of charge is the remaining \
          capacity against it. After a write of the nominal capacity it equals that value (seen on \
@@ -883,18 +887,22 @@ static TABLE: &[(&str, Help)] = &[
          число вмикає тривогу кількості комірок. Прошивка приймає від 2 до максимуму плати (16 на \
          платі 16S), хоча застосунок JK пропонує до 32. Набір LiFePO4 ставить 16.")),
     ("nominal_capacity", h(V, "register-map 2.4; device-behaviour 2.2, 4; article capacity",
-        "The capacity the BMS counts as 100 %, in Ah: the remaining capacity and the state of \
-         charge are counted against it. Careful: every write, even of the same number, throws the \
-         counted state of charge away and puts in its place an estimate from the average cell \
-         voltage, a straight line between UVP and OVP (seen on a device); it corrects itself at \
-         the next full charge. Range 2–2000 Ah; the LiFePO4 preset sets 200 Ah. Set your cells' \
-         rated capacity, and write it only when it changes.",
-        "Ємність, яку BMS вважає за 100 %, в А·год: від неї рахуються залишок ємності й рівень \
-         заряду. Обережно: кожен запис, навіть того самого числа, відкидає порахований рівень \
-         заряду і ставить на його місце оцінку з середньої напруги комірок, пряму між UVP і OVP \
-         (перевірено на пристрої); вона виправляється на наступному повному заряді. Діапазон \
-         2–2000 А·год; набір LiFePO4 ставить 200 А·год. Ставте паспортну ємність комірок і \
-         записуйте лише тоді, коли вона змінилася.")),
+        "The capacity set for the battery, in Ah: the one the BMS starts from. What it counts as \
+         100 % now is the full charge capacity, which can be lower in a battery that has lost \
+         capacity; the Overview counts with that one and names this one the rated capacity. \
+         Careful: every write, even of the same number, throws the counted state of charge away \
+         and puts in its place an estimate from the average cell voltage, a straight line between \
+         UVP and OVP (seen on a device); it corrects itself at the next full charge. Range \
+         2–2000 Ah; the LiFePO4 preset sets 200 Ah. Set your cells' rated capacity, and write it \
+         only when it changes.",
+        "Задана ємність батареї, в А·год: та, з якої BMS починає. За 100 % вона зараз вважає \
+         ємність повного заряду, а та може бути меншою, якщо батарея втратила ємність; «Огляд» \
+         рахує з нею, а цю показує як ємність за паспортом. Обережно: кожен запис, навіть того \
+         самого числа, відкидає порахований рівень заряду і ставить на його місце оцінку з \
+         середньої напруги комірок, пряму між UVP і OVP (перевірено на пристрої); вона \
+         виправляється на наступному повному заряді. Діапазон 2–2000 А·год; набір LiFePO4 \
+         ставить 200 А·год. Ставте паспортну ємність комірок і записуйте лише тоді, коли вона \
+         змінилася.")),
 
     // Active Balancer
     ("balancer_enable", h(E, "register-map 2.4; device-behaviour 6; article balancer",

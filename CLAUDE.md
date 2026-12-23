@@ -66,7 +66,8 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 - The bench battery is a live installation. Connecting to it needs the user's yes each time. Writes from
   a session: only Normal, reversible fields, each announced in chat first; Careful and Service writes and
   every command need a yes for that action. Save the settings before, read them back after, and restore
-  anything that changed. A subagent never scans or connects.
+  anything that changed. A subagent never scans or connects. Bluetooth is off in every session
+  (`JKPULSE_NO_BLUETOOTH` in `.claude/settings.json`); `bench.md` says how a yes lifts it.
 - Never send 0xFF, 0xA3, 0xC4 or 0xFE (the library refuses them). Never print or log the bytes of a type-3
   (info) frame. `info --show-passcodes` is run only by the user.
 - Nothing with a real serial, Bluetooth name, MAC, passcode or LAN address goes into a commit, a test vector,
@@ -92,6 +93,7 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 | Help texts and the docs reference | `help-docs.md` | `help.rs`, `gui/help.rs`, `docs/*.md` |
 | CI, releases, notices, README and its pictures | `release.md` | `.github/`, `tools/`, `README.md`, `docs/img/`, `Cargo.*` |
 | Work on the bench battery | `bench.md` | nothing: read it before any bench session |
+| Milestones carried out by parallel sessions | `.claude/milestone.md` | the `milestone` plugin reads it |
 
 ## Not done yet (plan 3 and open questions)
 

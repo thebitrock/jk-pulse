@@ -213,6 +213,8 @@ mod socket {
     const BDADDR_LE_PUBLIC: u8 = 1;
     const BDADDR_LE_RANDOM: u8 = 2;
     const MTU: u16 = 517;
+    /// How long the socket's connect may take (the kernel's own limit is 40 s).
+    const CONNECT: Duration = Duration::from_secs(15);
     /// How long a request of the connect sequence waits for its answer.
     const ANSWER: Duration = Duration::from_secs(5);
     /// Larger than any ATT PDU: a SEQPACKET read cuts what does not fit.
@@ -234,8 +236,56 @@ mod socket {
         SockaddrL2 { family, psm: 0, bdaddr, cid: ATT_CID.to_le(), bdaddr_type }
     }
 
+    /// The socket address of the BMS at `addr` (see `AttLink::connect`).
+    fn peer(addr: [u8; 6], random: bool) -> SockaddrL2 {
+        let mut rev = addr;
+        rev.reverse();
+        sockaddr(rev, if random { BDADDR_LE_RANDOM } else { BDADDR_LE_PUBLIC })
+    }
+
     fn check(r: libc::c_int) -> io::Result<()> {
         if r == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+    }
+
+    const OUT_OF_RANGE: &str = "the BMS is out of range, or another app holds it";
+    const NO_ADAPTER: &str = "the Bluetooth adapter is off or gone";
+    const REFUSED: &str = "the Bluetooth adapter or the BMS refused the connection";
+    const BUSY: &str = "the Bluetooth adapter or the BMS is busy with another connection";
+
+    /// `e`, a failure to connect, with what it means put before the system's text; its kind stays
+    /// (`link::lasting`). `at_limit`: the time was over. The kernel then ends the wait with
+    /// EINPROGRESS, or its own timer of the same length does first, with ECONNREFUSED.
+    fn in_words(e: io::Error, at_limit: bool) -> io::Error {
+        let words = match e.raw_os_error() {
+            _ if at_limit => OUT_OF_RANGE,
+            Some(libc::EINPROGRESS | libc::ETIMEDOUT | libc::EHOSTDOWN) => OUT_OF_RANGE,
+            // "No route to host" is no adapter that is up, not a BMS that is far away.
+            Some(libc::EHOSTUNREACH | libc::ENODEV | libc::ENETDOWN | libc::EAFNOSUPPORT) => {
+                NO_ADAPTER
+            }
+            Some(libc::ECONNREFUSED) => REFUSED,
+            Some(libc::EBUSY | libc::EALREADY | libc::EMLINK) => BUSY,
+            _ => return e,
+        };
+        io::Error::new(e.kind(), format!("{words}: {e}"))
+    }
+
+    /// Connects `fd` to the socket address `to`, for at most `limit`, by the socket's send
+    /// timeout (a later send has the same limit). `A` is a `sockaddr_*` struct.
+    fn dial<A>(fd: &OwnedFd, to: &A, limit: Duration) -> io::Result<()> {
+        let tv = libc::timeval {
+            tv_sec: limit.as_secs() as libc::time_t,
+            tv_usec: limit.subsec_micros() as libc::suseconds_t,
+        };
+        let (fd, len) = (fd.as_raw_fd(), size_of_val(&tv) as libc::socklen_t);
+        let (level, name) = (libc::SOL_SOCKET, libc::SO_SNDTIMEO);
+        // SAFETY: `tv` is a timeval of `len` bytes that outlives the call.
+        check(unsafe { libc::setsockopt(fd, level, name, (&raw const tv).cast(), len) })?;
+        let t0 = Instant::now();
+        // SAFETY: `to` is readable for `size_of::<A>()` bytes during the call.
+        let r = unsafe { libc::connect(fd, (&raw const *to).cast(), size_of::<A>() as _) };
+        // The kernel counts in ticks and may be a little early.
+        check(r).map_err(|e| in_words(e, t0.elapsed() >= limit.mul_f32(0.95)))
     }
 
     /// A connected BMS. The socket closes when this is dropped.
@@ -267,26 +317,22 @@ mod socket {
         /// Connects to `addr`, given in the order it is written (the first byte of the text form
         /// first), a random address if `random`. Then: MTU 517, discovery, notifications on. The
         /// BMS's own requests are read and dropped, never answered. Each answer is waited for
-        /// 5 s; the connect itself waits as long as the kernel does.
+        /// 5 s, the connect itself 15 s.
         pub fn connect(addr: [u8; 6], random: bool) -> io::Result<AttLink> {
             crate::bt::radio_allowed()?;
             let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
             // SAFETY: socket(2) with plain integer arguments; the result is checked below.
             let raw = unsafe { libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_L2CAP) };
             if raw < 0 {
-                return Err(io::Error::last_os_error());
+                return Err(in_words(io::Error::last_os_error(), false));
             }
             // SAFETY: `raw` is a fresh descriptor nothing else owns; it is closed on every path.
             let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-            let mut rev = addr;
-            rev.reverse();
             let any = sockaddr([0; 6], BDADDR_LE_PUBLIC);
-            let peer = sockaddr(rev, if random { BDADDR_LE_RANDOM } else { BDADDR_LE_PUBLIC });
             let len = size_of::<SockaddrL2>() as libc::socklen_t;
             // SAFETY: `any` is a sockaddr_l2 of `len` bytes that outlives the call.
             check(unsafe { libc::bind(fd.as_raw_fd(), (&raw const any).cast(), len) })?;
-            // SAFETY: as above, for `peer`.
-            check(unsafe { libc::connect(fd.as_raw_fd(), (&raw const peer).cast(), len) })?;
+            dial(&fd, &peer(addr, random), CONNECT)?;
             handshake(fd, ANSWER)
         }
 
@@ -415,6 +461,92 @@ mod socket {
                 }
                 got
             })
+        }
+
+        #[test]
+        fn the_peer_is_the_address_reversed_and_its_type() {
+            let addr = [0xC8, 0x01, 0x02, 0x03, 0x04, 0x05];
+            for (random, kind) in [(false, 1), (true, 2)] {
+                let p = peer(addr, random);
+                assert_eq!(p.bdaddr, [0x05, 0x04, 0x03, 0x02, 0x01, 0xC8]);
+                assert_eq!(p.bdaddr_type, kind, "random: {random}");
+                assert_eq!((p.family, p.psm, p.cid), (31, 0, 4u16.to_le()));
+            }
+            assert_eq!(size_of::<SockaddrL2>(), 14);
+        }
+
+        /// A local socket whose queue is full never takes the connect: it ends at the limit, and
+        /// is told as out of range whatever code the system gives (here EAGAIN).
+        #[test]
+        fn a_connect_nobody_takes_ends_at_the_limit() {
+            let socket = || {
+                let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
+                // SAFETY: socket(2) with plain integer arguments; the result is checked.
+                let raw = unsafe { libc::socket(libc::AF_UNIX, kind, 0) };
+                assert!(raw >= 0, "socket: {}", io::Error::last_os_error());
+                // SAFETY: a fresh descriptor that nothing else owns.
+                unsafe { OwnedFd::from_raw_fd(raw) }
+            };
+            // SAFETY: all zeroes is a valid sockaddr_un.
+            let mut at: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+            at.sun_family = libc::AF_UNIX as libc::sa_family_t;
+            // An abstract name (it starts with a zero): no file to clean up.
+            let name = format!("jkpulse-test-{}", std::process::id());
+            for (to, from) in at.sun_path[1..].iter_mut().zip(name.bytes()) {
+                *to = from as libc::c_char;
+            }
+            let len = size_of_val(&at) as libc::socklen_t;
+            let server = socket();
+            // SAFETY: `at` is a sockaddr_un of `len` bytes that outlives the call.
+            check(unsafe { libc::bind(server.as_raw_fd(), (&raw const at).cast(), len) }).unwrap();
+            // SAFETY: listen(2) with plain integer arguments.
+            check(unsafe { libc::listen(server.as_raw_fd(), 0) }).unwrap();
+
+            let limit = Duration::from_millis(200);
+            let first = socket();
+            dial(&first, &at, limit).unwrap(); // fills the queue
+            let t0 = Instant::now();
+            let e = dial(&socket(), &at, limit).unwrap_err();
+            let took = t0.elapsed();
+            assert!(took >= limit / 2 && took < Duration::from_secs(5), "{took:?}");
+            assert_eq!(e.kind(), io::ErrorKind::WouldBlock);
+            assert!(e.to_string().starts_with(OUT_OF_RANGE), "{e}");
+        }
+
+        #[test]
+        fn a_failed_connect_is_said_in_words() {
+            let said = |code, at_limit| {
+                let os = io::Error::from_raw_os_error(code);
+                let e = in_words(io::Error::from_raw_os_error(code), at_limit);
+                // The kind decides whether to try again; the system's text stays for a report.
+                assert_eq!(e.kind(), os.kind(), "{os}");
+                assert!(e.to_string().ends_with(&os.to_string()), "{e}");
+                e.to_string().strip_suffix(&os.to_string()).unwrap().to_string()
+            };
+            for (code, words) in [
+                (libc::EINPROGRESS, OUT_OF_RANGE),
+                (libc::ETIMEDOUT, OUT_OF_RANGE),
+                (libc::EHOSTDOWN, OUT_OF_RANGE),
+                (libc::EHOSTUNREACH, NO_ADAPTER),
+                (libc::ENODEV, NO_ADAPTER),
+                (libc::ENETDOWN, NO_ADAPTER),
+                (libc::EAFNOSUPPORT, NO_ADAPTER),
+                (libc::ECONNREFUSED, REFUSED),
+                (libc::EBUSY, BUSY),
+                (libc::EALREADY, BUSY),
+                (libc::EMLINK, BUSY),
+            ] {
+                assert_eq!(said(code, false), format!("{words}: "));
+            }
+            // The kernel's own timer may end the wait first, with "refused".
+            assert_eq!(said(libc::ECONNREFUSED, true), format!("{OUT_OF_RANGE}: "));
+            // Any other error stays as the system words it; a lasting one stays lasting.
+            assert_eq!(said(libc::EACCES, false), "");
+            assert_eq!(said(libc::EOPNOTSUPP, false), "");
+            assert!(crate::link::lasting(&in_words(
+                io::Error::from_raw_os_error(libc::EOPNOTSUPP),
+                false
+            )));
         }
 
         #[test]

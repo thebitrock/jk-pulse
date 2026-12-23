@@ -52,7 +52,7 @@ jobs:
           if [ "$GITHUB_REF_NAME" != "v$v" ]; then
             echo "::error::the tag $GITHUB_REF_NAME is not v and the version of Cargo.toml ($v)"; exit 1
           fi
-          if ! awk -v v="$v" '{sub(/\r$/, "")} /^## /{on = $2 == v; next} on' CHANGELOG.md | grep -q .; then
+          if ! awk -v v="$v" '{sub(/\r$/, "")} /^## /{on = $2 == v; next} on' CHANGELOG.md | grep . >/dev/null; then
             echo "::error::CHANGELOG.md has no part for $v"; exit 1
           fi
       - run: rustup update stable && rustup default stable

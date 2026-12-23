@@ -29,6 +29,7 @@ paths:
   with text: a step before the build fails otherwise. That part stands in front of the fixed release
   notes (`gh release create --verify-tag`). A change that users see goes under `## Unreleased`; the
   release renames that part.
+  One line per entry (GitHub keeps the line breaks in release notes) and full URLs for links.
 - A tag `v*` publishes a GitHub pre-release after every target succeeded, with SHA256SUMS. Releases come only
   from CI; a tag needs the user's yes. The release notes, the README and `docs/devices*.md` do not list what
   was not tested (the user's wish, 2026-12-24): they ask to open an issue, and never claim a test that was

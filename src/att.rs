@@ -269,6 +269,7 @@ mod socket {
         /// BMS's own requests are read and dropped, never answered. Each answer is waited for
         /// 5 s; the connect itself waits as long as the kernel does.
         pub fn connect(addr: [u8; 6], random: bool) -> io::Result<AttLink> {
+            crate::bt::radio_allowed()?;
             let kind = libc::SOCK_SEQPACKET | libc::SOCK_CLOEXEC;
             // SAFETY: socket(2) with plain integer arguments; the result is checked below.
             let raw = unsafe { libc::socket(libc::AF_BLUETOOTH, kind, BTPROTO_L2CAP) };

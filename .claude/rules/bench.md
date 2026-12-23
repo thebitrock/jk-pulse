@@ -18,7 +18,9 @@ except `bt.rs`.
 
 ## How a session goes
 
-1. Build the release binary; never let a subagent scan or connect.
+1. Build the release binary; never let a subagent scan or connect. The program refuses the radio while
+   `JKPULSE_NO_BLUETOOTH` is set, and every session has it set: after the user's yes put
+   `env -u JKPULSE_NO_BLUETOOTH` in front of that one command. Never in a session of a milestone run.
 2. Scan into a private file in the scratchpad (`chmod 700` its folder) and print only what identifies
    nothing (RSSI, a count). Keep the name in a file and pass it as `"$(cat file)"`; filter every output that
    would show the name, the address or the serial (`sed` them to `<name>`, `<addr>`).

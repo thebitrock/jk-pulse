@@ -272,6 +272,7 @@ mod winrt {
         /// and the one to notify with (`bt::pick_complete`) and turns notifications on, all
         /// within `OPEN`. Whatever was opened is closed again on an error.
         pub fn open(f: &Found) -> io::Result<WinLink> {
+            crate::bt::radio_allowed()?;
             let until = Instant::now() + OPEN;
             let dev = Device::open(f, until)?;
             let what = "discovery: services";

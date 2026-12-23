@@ -1,0 +1,14 @@
+{
+  "env": {
+    "JKPULSE_NO_BLUETOOTH": "1"
+  },
+  "permissions": {
+    "deny": [
+      "Edit(/.claude/settings*.json)",
+      "Bash(bluetoothctl *)",
+      "Bash(btmgmt *)",
+      "Bash(hcitool *)",
+      "Bash(gatttool *)"
+    ]
+  }
+}

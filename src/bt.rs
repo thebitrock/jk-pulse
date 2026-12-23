@@ -8,6 +8,7 @@ use btleplug::api::bleuuid::uuid_from_u16;
 use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFilter};
 use btleplug::platform::{Adapter, Manager};
 use std::cmp::Reverse;
+use std::ffi::OsString;
 use std::io;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -50,7 +51,27 @@ fn runtime() -> io::Result<Runtime> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()
 }
 
+/// Set to anything, it keeps this program off the radio. A session that works on the code with
+/// nobody beside it must not reach a live battery (`.claude/settings.json` sets it there).
+const NO_BLUETOOTH: &str = "JKPULSE_NO_BLUETOOTH";
+
+/// Asked before every use of the radio: here for a scan, in `att.rs` and `win.rs` for a connect.
+pub(crate) fn radio_allowed() -> io::Result<()> {
+    allowed(std::env::var_os(NO_BLUETOOTH))
+}
+
+fn allowed(off: Option<OsString>) -> io::Result<()> {
+    match off {
+        Some(v) if !v.is_empty() => {
+            let why = format!("Bluetooth is switched off: {NO_BLUETOOTH} is set");
+            Err(crate::link::unsupported(why))
+        }
+        _ => Ok(()),
+    }
+}
+
 async fn adapter() -> io::Result<Adapter> {
+    radio_allowed()?;
     let adapters = Manager::new().await.map_err(io_err)?.adapters().await.map_err(io_err)?;
     let none = || io::Error::new(io::ErrorKind::NotFound, "no Bluetooth adapter");
     adapters.into_iter().next().ok_or_else(none)
@@ -328,6 +349,15 @@ mod tests {
 
     fn seen(name: &str, rssi: Option<i16>, ffe0: bool) -> Seen {
         (name.into(), format!("id-{name}"), rssi, false, ffe0)
+    }
+
+    #[test]
+    fn the_radio_is_refused_only_while_the_variable_holds_something() {
+        assert!(allowed(None).is_ok());
+        assert!(allowed(Some("".into())).is_ok());
+        let e = allowed(Some("1".into())).unwrap_err();
+        assert!(crate::link::lasting(&e), "it must not be tried again");
+        assert!(e.to_string().contains(NO_BLUETOOTH));
     }
 
     #[test]

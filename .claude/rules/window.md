@@ -26,17 +26,22 @@ An older BMS and an older firmware send only a part of the field table; the rest
   one made of bytes reports everything. Ask before showing a value, with `model.rs`'s `sent`; plain `num` is
   for what every protocol sends (the Cells page, pinned by a test).
 - Settings, Status, Device, Service: no row for such a field, no tab or card without rows; the voltage chain's
-  note names the links there are. The Overview keeps its rows and has «—»: `None` in `model::Overview` is
-  "not sent", and `Some(None)` of a temperature is a sensor that is not connected ("NA"). No alarm word is not
-  "no alarms", and an OVP that is not sent gives no "likely LFP".
+  note names the links there are. The Overview of a BMS keeps its rows and has «—»: `None` in
+  `model::Overview` is "not sent", and `Some(None)` of a temperature is a sensor that is not connected ("NA").
+  No alarm word is not "no alarms", and an OVP that is not sent gives no "likely LFP".
+- A device that sends no charge level (JK04) has another Overview, with no «—»: the large number is the
+  difference between the cells, beside it whether it balances and which way, under it the pack voltage, the
+  average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`). Charts
+  need no rule of their own: the hub's history has NaN for what is not sent, and a plot without a value is
+  not drawn.
 - The model's line (Overview, Device) names an older protocol: «JK02_24S», «JK04» (`model::older`); nothing for
   the usual one.
 - An unknown protocol has an info frame only: the Device page shows it with the reason, every other page says
   so with the address of the repository's issues (plain text: eframe is built without what opens links, and
   the feature would bring a crate). Charts stay reachable while a CSV is recorded, for its Stop.
 - `Hub::demo` tells and translates raw vectors as `drive` does it: `vector_hub!("jk02_24s-10.07")` in
-  `gui/mod.rs`. `pages_show_only_what_the_device_sends` draws every page for 10.07, 7.1, JK04 3.3 and 11.17: a
-  new row needs nothing more. Seen on the vectors only, not on an older device.
+  `gui/mod.rs`. `pages_show_only_what_the_device_sends` draws every page for 10.07, 7.1, JK04 3.3 and 8.0
+  (`balancer_hub`) and 11.17: a new row needs nothing more. Seen on the vectors only, not on an older device.
 
 ## The look
 
@@ -95,8 +100,9 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
 - `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stage-…` the edit's stages, `svc-…` the
-  Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S
-  device, `unknown-…` one of an unknown protocol, both also `min-…`). Clicks are ignored during a shot run.
+  Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
+  `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, these three also `min-…`). Clicks are
+  ignored during a shot run.
 - After a change to a page, take its shots, convert (`magick X.ppm -resize 50% X.png`) and look at them
   before saying it is done: cut text, wrapped tabs and overlaps are only seen there.
 - Tests that drive the UI build an `egui::Context`, run frames with synthetic input and read the shapes

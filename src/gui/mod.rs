@@ -784,6 +784,29 @@ fn unknown_hub() -> Hub {
     Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), info.into())
 }
 
+/// A Ready JK04 balancer at work: the 8.0 vectors, 11 mV apart, the highest cell discharged at
+/// 2.6 A. That capture has no info frame: the 3.3 one with the model and firmware of the 8.0.
+#[cfg(debug_assertions)]
+fn balancer_hub() -> Hub {
+    balancer_doing(2)
+}
+
+/// `balancer_hub` with the balancer's state byte `state`, as a JK04 numbers it (1 charges a
+/// cell, 2 discharges one).
+#[cfg(debug_assertions)]
+fn balancer_doing(state: u8) -> Hub {
+    const S: &[u8; 300] = include_bytes!("../../tests/vectors/jk04-8.0-settings.bin");
+    const T: &[u8; 300] = include_bytes!("../../tests/vectors/jk04-8.0-telemetry.bin");
+    let (mut t, mut info) = (*T, *include_bytes!("../../tests/vectors/jk04-3.3-info.bin"));
+    t[220] = state;
+    poke(&mut info, "model", b"JK-B5A24S");
+    poke(&mut info, "firmware_version", b"8.0.3M\0\0");
+    for f in [&mut t, &mut info] {
+        f[299] = jkpulse::frame::sum8(&f[..299]);
+    }
+    Hub::demo(demo_found(), (*S).into(), t.into(), info.into())
+}
+
 /// Another BMS a search finds (a dummy name and id).
 #[cfg(debug_assertions)]
 fn other_found() -> jkpulse::bt::Found {
@@ -820,6 +843,23 @@ fn demo_history(now: Instant) -> std::collections::VecDeque<jkpulse::hub::Sample
         Some(jkpulse::hub::Sample { t, v: [v, i, v * i, soc, spread, mos, t1, t2] })
     };
     (0..600).filter(|k| !(200..230).contains(k)).filter_map(sample).collect()
+}
+
+/// `demo_history` as a balancer has it (`Device::keep`): the pack voltage and the difference of
+/// the cells, which ends near the vector's 11 mV; NaN for what a JK04 does not send.
+#[cfg(debug_assertions)]
+fn balancer_history(now: Instant) -> std::collections::VecDeque<jkpulse::hub::Sample> {
+    let mut h = demo_history(now);
+    for s in &mut h {
+        for (v, k) in s.v.iter_mut().zip(jkpulse::hub::HISTORY_KEYS) {
+            match k {
+                "pack_voltage" => {}
+                "cell_delta" => *v += 0.0035,
+                _ => *v = f32::NAN,
+            }
+        }
+    }
+    h
 }
 
 /// A search's state as a shot shows it.
@@ -940,6 +980,8 @@ enum Data {
     Older,
     /// A BMS of an unknown protocol (`unknown-…`, `unknown_hub`).
     Unknown,
+    /// A JK04 balancer (`jk04-…`, `balancer_hub`).
+    Balancer,
 }
 
 /// One screenshot of `JKPULSE_SHOTS`.
@@ -1102,8 +1144,8 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// end, the top bar also dark, the Device and Service pages also with an edit, the Settings
 /// page's Data group and a protocol's list); a help popup open on the Settings, Status and
 /// Service pages (`help-…`), a protocol's and the emergency duration's (`help-protocol-…`,
-/// `help-duration-…`); an older BMS on every page that shows it (`old24-…`) and one of an unknown
-/// protocol (`unknown-…`), at both sizes.
+/// `help-duration-…`); an older BMS on every page that shows it (`old24-…`), one of an unknown
+/// protocol (`unknown-…`) and a balancer (`jk04-…`), at both sizes.
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -1362,7 +1404,7 @@ fn shot_list() -> Vec<Shot> {
         let s = shot("help-duration-", Page::Service, Light, lang, Vector, Align::Min, false);
         v.push(Shot { help: Some("emergency_duration"), ..s });
     }
-    // An older BMS on the pages that show it, and one of an unknown protocol.
+    // An older BMS on the pages that show it, one of an unknown protocol, a balancer.
     let old = [
         Page::Overview,
         Page::Cells,
@@ -1372,6 +1414,7 @@ fn shot_list() -> Vec<Shot> {
         Page::Device,
     ];
     let none = [Page::Overview, Page::Device];
+    let balancer = [Page::Overview, Page::Cells, Page::Charts];
     let older = |v: &mut Vec<Shot>, small| {
         for theme in [Light, Dark] {
             for lang in [Lang::Uk, Lang::En] {
@@ -1381,6 +1424,7 @@ fn shot_list() -> Vec<Shot> {
                 };
                 old.into_iter().for_each(|page| add("old24-", page, Data::Older));
                 none.into_iter().for_each(|page| add("unknown-", page, Data::Unknown));
+                balancer.into_iter().for_each(|page| add("jk04-", page, Data::Balancer));
             }
         }
         if !small {
@@ -1464,7 +1508,7 @@ impl App {
             // The demo device alone (a shot before may have left none, two or an older one).
             self.hub.devices = demo_hub().devices;
             let mut tel = match s.data {
-                Data::Vector | Data::Older | Data::Unknown => *TELEMETRY,
+                Data::Vector | Data::Older | Data::Unknown | Data::Balancer => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
                 Data::Stale => drain_telemetry(),
@@ -1510,6 +1554,10 @@ impl App {
             match s.data {
                 Data::Older => self.hub.devices = vector_hub!("jk02_24s-10.07").devices,
                 Data::Unknown => self.hub.devices = unknown_hub().devices,
+                Data::Balancer => {
+                    self.hub.devices = balancer_hub().devices;
+                    self.hub.devices[0].history = balancer_history(Instant::now());
+                }
                 _ => {}
             }
             let _ = self.hub.record(0, None);
@@ -1986,11 +2034,12 @@ mod tests {
     const WHOLE: f32 = 6000.0;
 
     /// The devices whose frames lack fields of the table, by name.
-    fn older_hubs() -> [(&'static str, Hub); 4] {
+    fn older_hubs() -> [(&'static str, Hub); 5] {
         [
             ("24S 10.07", vector_hub!("jk02_24s-10.07")),
             ("24S 7.1", vector_hub!("jk02_24s-7.1")),
             ("JK04 3.3", vector_hub!("jk04-3.3")),
+            ("JK04 8.0", balancer_hub()),
             ("32S 11.17", vector_hub!("v11.17")),
         ]
     }
@@ -2068,17 +2117,12 @@ mod tests {
         for (name, hub) in older_hubs() {
             let mut app = App::with(Lang::En, Page::Overview, hub, Some(0));
             let all = drawn(&ctx, &mut app);
-            let line = |t: &str| all.lines().any(|x| x == t);
             let dashes = all.lines().filter(|x| *x == "—").count();
             let head = all.lines().find(|x| x.contains("  ·  ")).expect("the model line");
             match name {
-                "JK04 3.3" => {
-                    // The SOC, the flow, A, W, the two rows of temperatures, the charge stage, the
-                    // capacity, the cycles, the alarms.
-                    assert_eq!(dashes, 10, "{name}: {all}");
-                    assert!(line("Charge —") && line("Discharge —"), "{all}");
-                    assert!(!line("none") && !all.contains("likely"), "{all}");
-                    assert!(!all.contains("rated") && !all.contains(" 0.0"), "{all}");
+                // The balancer's own page: `overview_of_a_balancer`.
+                "JK04 3.3" | "JK04 8.0" => {
+                    assert!(!all.contains('—'), "{name}: {all}");
                     assert!(head.ends_with("  ·  JK04"), "{head}");
                 }
                 "32S 11.17" => {
@@ -2091,6 +2135,71 @@ mod tests {
                     assert!(head.ends_with("  ·  JK02_24S"), "{head}");
                 }
             }
+        }
+    }
+
+    /// The Overview of a device without a charge level: how far the cells are apart, what the
+    /// balancer does, and nothing of a battery's (no charge, temperatures, switches, alarms).
+    #[test]
+    fn overview_of_a_balancer() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Overview, balancer_hub(), Some(0));
+        let all = drawn(&ctx, &mut app);
+        for want in [
+            "11",
+            "mV",
+            "Balancing",
+            "Discharging the highest cell",
+            "53.14 V",
+            "3.321 V",
+            "\u{2212}2.60 A",
+            "#8 · 3.330 V",
+            "#1 · 3.317 V",
+        ] {
+            assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+        }
+        let battery = ["%", "Current", "Power", "Temperatures", "Switches", "Capacity", "Alarms"];
+        assert!(!all.lines().any(|t| battery.contains(&t)), "{all}");
+        app.lang = Lang::Uk;
+        let all = drawn(&ctx, &mut app);
+        for want in ["Балансує", "Розряджає найвищу комірку", "\u{2212}2.60 А"] {
+            assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+        }
+        // Each state of the balancer in its words; at rest no direction.
+        let states = [
+            (0, "Balancer idle", None),
+            (1, "Balancing", Some("Charging the lowest cell")),
+            (3, "Balancing", None),
+        ];
+        for (code, word, way) in states {
+            let mut app = App::with(Lang::En, Page::Overview, balancer_doing(code), Some(0));
+            let all = drawn(&ctx, &mut app);
+            assert!(all.lines().any(|t| t == word), "{code}: {all}");
+            let ways = ["Discharging the highest cell", "Charging the lowest cell"];
+            assert_eq!(all.lines().find(|t| ways.contains(t)), way, "{code}: {all}");
+        }
+    }
+
+    /// The Charts page has a plot only of what the device sends: the rest is NaN in the history
+    /// (the hub's test `history_has_no_zero_for_what_is_not_sent`).
+    #[test]
+    fn charts_show_only_what_the_device_sends() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let titles = ["Pack voltage, V", "Current, A (+ charge, − discharge)", "SOC, %",
+            "Cell spread, mV", "Temperature, °C"];
+        let now = Instant::now();
+        for (name, mut hub, h, n) in [
+            ("a balancer", balancer_hub(), balancer_history(now), 2),
+            ("the usual", demo_hub(), demo_history(now), 5),
+        ] {
+            hub.devices[0].history = h;
+            let mut app = App::with(Lang::En, Page::Charts, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            let got: Vec<_> = titles.iter().filter(|t| all.lines().any(|x| x == **t)).collect();
+            assert_eq!(got.len(), n, "{name}: {got:?}");
+            assert!(got.contains(&&titles[0]) && got.contains(&&titles[3]), "{name}: {got:?}");
         }
     }
 

@@ -97,7 +97,14 @@ What a firmware does not send is 0 in the frame, or something else: on 11.17 a h
 
 - From 14: `heater_current`, `temperature_3` to `_5`, `rtc`, `detailed_log_count`, `sleep_time_left`,
   `smart_sleep_voltage`, `smart_sleep_delay`, `soc_100_voltage`, `soc_0_voltage`, `cell_rcv`, `cell_rfv`,
-  `discharge_utp`, `discharge_utp_recovery`, `heating_start`, `heating_stop`.
+  `discharge_utp`, `discharge_utp_recovery`, `heating_start`, `heating_stop`; `max_cells` and every info
+  field from byte 182 on (`INFO_TAIL`: ports and protocols, dry contacts and buzzer, `logging_period`,
+  `rcv_time`, `rfv_time`, `rebulk_soc`, `emergency_duration`, `distributor_id`, library versions).
+- Why the info fields (issue #62): bytes 182..286 are all 0 on 11.17, and its command map lists none of the
+  codes that write them (0xA4 to 0xB8; of 0xA0 to 0xB8 only 0xA0 and 0xA1), while 14.20 has values there and
+  lists most of them. syssi (`aeb83c2`) reads them on every JK02_32S without asking the firmware, aiobmsble
+  (`4810c26`) does not read them: neither says that the 0 is a value. ○: one info frame of 11.x.
+- `max_cells` is 0 on 14.20 and 15.38 too and still reported there; 16 on 19.27 and 19.30.
 - From 15: `charge_stage`, `charge_stage_time`. Every other field: always.
 - `soc_100_voltage`, `soc_0_voltage`, `cell_rcv` and `cell_rfv` at 0 are not sent, whatever the firmware.
 - Seen: ✔ telemetry of 11.17, 14.20, 15.38, 19.27, 19.30; ✔ settings of 11.17, 11.26, 19.27, 19.30.
@@ -126,6 +133,9 @@ in the module serves `translate` and `reports`.
 - Settings: 10..29 and 46..141 are the same; the wire resistances 1..24 (u32) are at 158..253 and go to
   142..237. Offset 6 is a cell recognition voltage (0.6 V), not the smart sleep voltage. 30..45 (SOC 100 % and
   0 %, RCV, RFV in JK02_32S) are always 0. Nothing after 253.
+- The wire resistances are 0 on every capture and are reported: 0 is a real value, "no compensation" and the
+  default (jkbms `register-map.md` 2.5), and V19.30, which does send them, holds 0 too. syssi reads the 24 on
+  JK02_24S whatever the firmware.
 - Info: 6..133 are the same (to the setup passcode), nothing after them. Byte 21, `max_cells` in JK02_32S,
   belongs to the model string: it is not copied, or a long name would read as a cell count.
 - Only what stands here is reported. Other bytes that are not 0 on the captures (raw 168..220) are left out.

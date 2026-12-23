@@ -5,13 +5,16 @@
 //! value that is something else. Told by the captures of 11.17, 11.26, 14.20, 15.38 and 19.27
 //! (and 19.30); the versions between them are not known.
 
-use crate::fields::{Field, Value};
+use crate::fields::{Block, Field, Value, byte};
 use crate::frame::Frame;
 
 /// See `Protocol::translate`.
 pub fn translate(raw: Frame) -> Option<Frame> {
     Some(raw)
 }
+
+/// The first byte of the info frame after the command map (150..181).
+const INFO_TAIL: usize = 182;
 
 /// See `Protocol::reports`. `firmware` is the major number of the version: what this protocol
 /// sends grew with it.
@@ -27,6 +30,11 @@ pub fn reports(f: &Field, frame: &[u8; 300], firmware: u32) -> bool {
         "soc_100_voltage" | "soc_0_voltage" | "cell_rcv" | "cell_rfv" => {
             return firmware >= 14 && f.read(frame) != Value::Num(0.0);
         }
+        // Byte 21 of the info frame; 0 up to 15.38, the board's 16 on 19.27.
+        "max_cells" => 14,
+        // The ports, contacts, times and library versions: all 0 on 11.17, which lists none of
+        // the codes that write them (0xA4 to 0xB8).
+        _ if f.block == Block::Info && byte(f.block, f.addr) >= INFO_TAIL => 14,
         _ => return true,
     };
     firmware >= since
@@ -36,10 +44,11 @@ pub fn reports(f: &Field, frame: &[u8; 300], firmware: u32) -> bool {
 mod tests {
     use super::super::tests::vector;
     use super::*;
-    use crate::fields::{Block, FIELDS, byte, field};
+    use crate::fields::{FIELDS, field, listed};
 
-    /// (key, the oldest major version of the firmware that sends it): the rows of issue #6.
-    const ROWS: [(&str, u32); 19] = [
+    /// (key, the oldest major version of the firmware that sends it): the rows of the issues #6
+    /// and, from `max_cells` on, #62.
+    const ROWS: [(&str, u32); 47] = [
         ("heater_current", 14),
         ("temperature_3", 14),
         ("temperature_4", 14),
@@ -59,6 +68,34 @@ mod tests {
         ("heating_start", 14),
         ("heating_stop", 14),
         ("smart_sleep_delay", 14),
+        ("max_cells", 14),
+        ("distributor_id", 14),
+        ("uart1_protocol", 14),
+        ("can_protocol", 14),
+        ("uart1_protocols", 14),
+        ("hardware_option", 14),
+        ("can_protocols", 14),
+        ("uart2_protocol", 14),
+        ("uart2_protocols", 14),
+        ("buzzer_source", 14),
+        ("dry1_source", 14),
+        ("dry2_source", 14),
+        ("mptl_version", 14),
+        ("buzzer_trigger", 14),
+        ("buzzer_release", 14),
+        ("dry1_trigger", 14),
+        ("dry1_release", 14),
+        ("dry2_trigger", 14),
+        ("dry2_release", 14),
+        ("logging_period", 14),
+        ("rcv_time", 14),
+        ("rfv_time", 14),
+        ("can_library_version", 14),
+        ("emergency_duration", 14),
+        ("uart3_protocol", 14),
+        ("uart3_protocols", 14),
+        ("rebulk_soc", 14),
+        ("uart4_protocol", 14),
     ];
 
     fn since(key: &str) -> u32 {
@@ -103,9 +140,21 @@ mod tests {
                 "smart_sleep_voltage" => 0.6,
                 _ => 0.0,
             };
-            let Value::Num(v) = f.read(&frame("v11.17", f)) else { panic!("{key}: a text") };
-            assert!((v - want).abs() < 1e-9, "{key}: {v}");
+            match f.read(&frame("v11.17", f)) {
+                Value::Num(v) => assert!((v - want).abs() < 1e-9, "{key}: {v}"),
+                Value::Text(t) => assert!(t.is_empty(), "{key}"),
+            }
         }
+        // It says so itself: its command map has none of the codes that write the info frame's
+        // tail, 14.20's most of them.
+        let codes = |name: &str| {
+            let info = vector(&format!("{name}-info"));
+            let tail = FIELDS.iter().filter(|f| f.block == Block::Info);
+            let tail = tail.filter(|f| byte(f.block, f.addr) >= INFO_TAIL);
+            let writes = tail.filter_map(|f| f.write.as_ref());
+            writes.filter(|w| listed(&info, w.code)).count()
+        };
+        assert_eq!((codes("v11.17"), codes("v14.20")), (0, 14));
     }
 
     #[test]

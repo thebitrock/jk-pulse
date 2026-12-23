@@ -1485,10 +1485,11 @@ mod tests {
         let lines = of("v11.17");
         assert_eq!(lines[0], "protocol = JK02_32S");
         let keys = keys_of(&lines);
-        for k in ["max_cells", "wire_resistance_32", "cell_count"] {
+        for k in ["model", "wire_resistance_32", "cell_count"] {
             assert!(keys.contains(&k), "{k}");
         }
-        for k in ["smart_sleep_voltage", "cell_rcv", "heating_start", "discharge_utp"] {
+        for k in ["smart_sleep_voltage", "cell_rcv", "heating_start", "discharge_utp", "max_cells",
+            "uart1_protocol", "rcv_time", "emergency_duration", "mptl_version"] {
             assert!(field(k).is_some() && !keys.contains(&k), "{k}");
         }
     }

@@ -1007,7 +1007,7 @@ A factory setting the JK app calls "Current Range": by its name the range of the
 
 `wire_resistance_01` … `wire_resistance_32` (keys: 32; registers 0x1088 … 0x1104)
 
-The resistance of the busbar or cable between this cell and the next, in mΩ. Under current the BMS subtracts current × this resistance from the cell's reading. 0 means no correction and is the factory value; enter only a value you measured, as a guess distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there are: a write past the cell count once coincided with both MOS switching off for a second.
+The resistance of the busbar or cable between this cell and the next, in mΩ. Under current the BMS subtracts current × this resistance from the cell's reading. 0 means no correction and is the factory value. Write only a value you measured: a guess distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there are: a write past the cell count once coincided with both MOS switching off for a second.
 
 <sub>0…2000 mΩ · write: Normal · register 0x1088, code 0x23 · meaning: not checked on a device</sub>
 
@@ -1691,7 +1691,7 @@ The factory identifier, the JK app's serial number: the same text as the factory
 
 `manufacturing_date`
 
-The manufacturing date, as YYMMDD; the JK app calls it "First On Date". It can be written only while it reads 000000, and the JK app then writes today's date by itself, a second after connecting. Once set it cannot be changed, so check a typed date twice.
+The manufacturing date, as YYMMDD; the JK app calls it "First On Date". It can be written only while it reads 000000, and the JK app then writes today's date by itself, a second after connecting. Once written it cannot be changed, so check a typed date twice.
 
 <sub>write: Careful, not verified · register 0x1448, code 0x9E · meaning: not checked on a device</sub>
 
@@ -1755,7 +1755,7 @@ The passcode the JK app asks for when it connects, if the BMS's device info requ
 
 `setup_passcode`
 
-The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone, and this window writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show; at most 12 characters. Write the new one down.
+The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This window writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show; at most 12 characters. Write the new one down.
 
 <sub>write: Careful, not verified · register 0x1470, code 0xA0 · meaning: not checked on a device</sub>
 

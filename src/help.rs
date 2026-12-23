@@ -61,15 +61,23 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
     facts_for(key, uk, true)
 }
 
-/// `help`'s text for a device that is only read: without the range and the presets' value, one
-/// sentence ("Range 2–600 s; the presets set 60 s."): they are JK02_32S's.
-pub fn read_text(h: &Help, uk: bool) -> String {
-    let (text, range) = if uk { (h.text.1, "Діапазон ") } else { (h.text.0, "Range ") };
-    let own = |s: &&str| {
-        let n = s.strip_prefix(range).and_then(|r| r.chars().next());
-        !n.is_some_and(|c| c.is_ascii_digit() || c == '−')
+/// The text of `key`'s help for a device that is only read: a field's without the sentences on
+/// what the firmware accepts ("Range 2–600 s; the presets set 60 s.") and on writing, which are
+/// JK02_32S's; a command's whole.
+pub fn read_text(key: &str, uk: bool) -> Option<String> {
+    let h = help(key)?;
+    if field(key).is_none() {
+        return Some(if uk { h.text.1 } else { h.text.0 }.into());
+    }
+    let (text, range, words) = match uk {
+        true => (h.text.1, "Діапазон ", ["прошивка приймає", "запис", "запиш"]),
+        false => (h.text.0, "Range ", ["the firmware accepts", "write", "written"]),
     };
-    text.split_inclusive(". ").filter(own).collect::<String>().trim_end().into()
+    let own = |s: &&str| {
+        let low = s.to_lowercase();
+        !s.starts_with(range) && !words.iter().any(|w| low.contains(w))
+    };
+    Some(text.split_inclusive(". ").filter(own).collect::<String>().trim_end().into())
 }
 
 /// `facts`; for a device that is only read (not `writes`) the unit and how sure the meaning is,
@@ -1639,13 +1647,13 @@ static TABLE: &[(&str, Help)] = &[
     ("wire_resistance_", h(E, "register-map 2.5; article wireRes",
         "The resistance of the busbar or cable between this cell and the next, in mΩ. Under \
          current the BMS subtracts current × this resistance from the cell's reading. 0 means no \
-         correction and is the factory value; enter only a value you measured, as a guess \
-         distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the \
-         cells there are: a write past the cell count once coincided with both MOS switching off \
-         for a second.",
+         correction and is the factory value. Write only a value you measured: a guess distorts \
+         the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there \
+         are: a write past the cell count once coincided with both MOS switching off for a \
+         second.",
         "Опір шини або кабелю між цією коміркою і наступною, у мОм. Під струмом BMS віднімає від \
-         показу комірки струм × цей опір. 0 — без поправки, заводське значення; вписуйте лише \
-         виміряне, бо вгадане спотворить напруги комірок під навантаженням. Діапазон 0–2000 мОм. \
+         показу комірки струм × цей опір. 0 — без поправки, заводське значення. Записуйте лише \
+         виміряне: вгадане спотворить напруги комірок під навантаженням. Діапазон 0–2000 мОм. \
          Записуйте лише позиції наявних комірок: запис за межами кількості комірок одного разу \
          збігся з вимкненням обох MOS на секунду.")),
 
@@ -1682,7 +1690,8 @@ static TABLE: &[(&str, Help)] = &[
     ("manufacturing_date", h(E, "register-map 4 (0x1448); app inventory 1.7, 2.2 (0x9E)",
         "The manufacturing date, as YYMMDD; the JK app calls it \"First On Date\". It can be \
          written only while it reads 000000, and the JK app then writes today's date by itself, a \
-         second after connecting. Once set it cannot be changed, so check a typed date twice.",
+         second after connecting. Once written it cannot be changed, so check a \
+         typed date twice.",
         "Дата виготовлення, у вигляді РРММДД; застосунок JK називає її «First On Date». Записати \
          її можна, лише поки там 000000, і тоді застосунок JK сам записує сьогоднішню дату за \
          секунду після підключення. Після запису змінити її не можна, тож двічі перевірте введену \
@@ -1739,17 +1748,16 @@ static TABLE: &[(&str, Help)] = &[
     ("setup_passcode", h(E,
         "app inventory 2.3; register-map 3 (alarm bit 19), 4 (0x1470); design 9.4",
         "The passcode the JK app asks for before it lets you change settings. As with the \
-         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone, and \
-         this window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
+         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This \
+         window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
          passcode is still the factory one\") stays on, and another value clears it (seen on \
          another JK model). The window shows it only after Show; at most 12 characters. Write the \
          new one down.",
         "Пароль, який застосунок JK питає, перш ніж дозволити змінювати налаштування. Як і пароль \
-         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні, а це вікно \
-         записує без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі \
-         заводський») лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі \
-         JK). Вікно показує його лише після «Показати»; щонайбільше 12 символів. Запишіть \
-         новий.")),
+         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні. Це вікно записує \
+         без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі заводський») \
+         лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі JK). Вікно \
+         показує його лише після «Показати»; щонайбільше 12 символів. Запишіть новий.")),
 
     // Commands
     ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
@@ -2016,7 +2024,7 @@ mod tests {
         assert_eq!(bare("cell_ovp", false), "unit V · meaning: seen on a device");
         assert_eq!(bare("cell_ovp", true), "одиниця В · зміст: перевірено на пристрої");
         assert_eq!(bare("restart", false), "Service command · meaning: seen on a device");
-        let text = |k, uk| read_text(&help(k).unwrap(), uk);
+        let text = |k, uk| read_text(k, uk).unwrap();
         assert!(help("cell_rfv").unwrap().text.0.contains(" Range 1.2–4.4 V; the LiFePO4"));
         assert!(text("cell_rfv", false).ends_with("Equal to RCV, Float changes nothing."));
         assert!(text("cell_rfv", true).ends_with("Float нічого не змінює."));
@@ -2025,18 +2033,48 @@ mod tests {
         let all = FIELDS.iter().map(|f| f.key).chain(COMMANDS.iter().map(|c| c.key));
         for k in all {
             for uk in [false, true] {
-                let (line, text) = (bare(k, uk), read_text(&help(k).unwrap(), uk));
+                let line = bare(k, uk);
                 for word in ["0x", "…", "write", "запис", "read only", "лише читання",
                     "not verified", "не перевірено ·"] {
                     assert!(!line.contains(word), "{k}: {line}");
                 }
-                assert!(!text.is_empty() && !text.contains("Range 1"), "{k}: {text}");
-                let digit = |w: &str| text.split(w).skip(1).any(|r| {
-                    r.starts_with(|c: char| c.is_ascii_digit() || c == '−')
-                });
-                assert!(!digit("Range ") && !digit("Діапазон "), "{k}: {text}");
             }
         }
+    }
+
+    /// The text on a device that is only read, for every field an older protocol sends: no limit
+    /// of the JK02_32S board and nothing of writing, in whatever words, and something is left.
+    #[test]
+    fn a_read_only_text_has_no_range_and_no_write() {
+        use crate::proto::Protocol;
+        // A limit reads "2–600 s"; the only ones left are of a named model.
+        let limit = |s: &str| {
+            let c: Vec<char> = s.chars().collect();
+            c.windows(3).any(|w| w[0].is_ascii_digit() && "–…".contains(w[1])
+                && (w[2].is_ascii_digit() || w[2] == '−'))
+        };
+        let all = crate::frame::Frame::from([0xFF; 300]);
+        let old = |f: &&Field| {
+            Protocol::Jk02_24s.reports(f, &all) || Protocol::Jk04.reports(f, &all)
+        };
+        let mut n = 0;
+        for f in FIELDS.iter().filter(old) {
+            for uk in [false, true] {
+                let t = read_text(f.key, uk).unwrap();
+                let low = format!(" {}", t.to_lowercase());
+                assert!(!t.is_empty(), "{}", f.key);
+                for w in [" range ", "accepts 1", "write", "written", "0x", "діапазон ", "запис",
+                    "запиш"] {
+                    assert!(!low.contains(w), "{}: {w:?} in {t}", f.key);
+                }
+                let named = t.contains("JK-PB2A16S20P");
+                assert!(f.write.is_none() || named || !limit(&t), "{}: {t}", f.key);
+                n += 1;
+            }
+        }
+        assert!(n > 100, "{n}");
+        assert_eq!(read_text("restart", false).unwrap(), help("restart").unwrap().text.0);
+        assert_eq!(read_text("nope", false), None);
     }
 
     /// A passcode's help never shows a value: the line is made of the tables alone.

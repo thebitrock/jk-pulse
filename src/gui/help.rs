@@ -87,10 +87,8 @@ fn draw(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, rect: Rect, r: Response) 
             ui.set_max_width(WIDTH);
             let writes = ui.data(|d| d.get_temp(egui::Id::unique("jkpulse-help-writes")));
             let (uk, writes) = (l == Lang::Uk, writes.unwrap_or(true));
-            let text = match writes {
-                true => l.t(h.text.0, h.text.1).into(),
-                false => read_text(&h, uk),
-            };
+            let whole = || l.t(h.text.0, h.text.1).to_string();
+            let text = read_text(key, uk).filter(|_| !writes).unwrap_or_else(whole);
             ui.add(egui::Label::new(RichText::new(text).size(14.0).color(p.text)).wrap());
             if let Some(line) = facts_for(key, uk, writes) {
                 ui.add_space(6.0);

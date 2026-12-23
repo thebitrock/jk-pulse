@@ -15,7 +15,7 @@ use jkpulse::guard::{
     Closed, Missing, Toggle, command_ok, guard_ok, list, named, pick, writable,
 };
 use jkpulse::help::{facts, help};
-use jkpulse::link::{DeviceEvent, Link, drive};
+use jkpulse::link::{DeviceEvent, drive};
 use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::session::Event;
 use jkpulse::values::extremes;
@@ -128,8 +128,14 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
 trait Radio {
     /// The devices heard, until `done` says so about them (`bt::scan_until`).
     fn scan(&self, done: &dyn Fn(&[Found]) -> bool) -> std::io::Result<Vec<Found>>;
-    /// The link to `f` (`bt::open`).
-    fn open(&self, f: &Found) -> std::io::Result<Box<dyn Link>>;
+    /// Opens the link to `f` (`bt::open`) and starts its driver on a thread of its own: `drive`,
+    /// with the command's `requests` and the `events` it reads.
+    fn open(
+        &self,
+        f: &Found,
+        requests: Receiver<Request>,
+        events: Sender<DeviceEvent>,
+    ) -> std::io::Result<()>;
 }
 
 struct Bluetooth;
@@ -139,8 +145,15 @@ impl Radio for Bluetooth {
         bt::scan_until(FIND_SECS, done)
     }
 
-    fn open(&self, f: &Found) -> std::io::Result<Box<dyn Link>> {
-        bt::open(f)
+    fn open(
+        &self,
+        f: &Found,
+        requests: Receiver<Request>,
+        events: Sender<DeviceEvent>,
+    ) -> std::io::Result<()> {
+        let link = bt::open(f)?;
+        std::thread::spawn(move || drive(link, requests, events));
+        Ok(())
     }
 }
 
@@ -327,10 +340,9 @@ fn cannot_connect(id: &str, e: &std::io::Error) -> Failed {
 /// Opens the link to `f` and starts its driver.
 fn start(radio: &dyn Radio, f: &Found) -> Result<Dev, Failed> {
     eprintln!("connecting to {} ({})", f.name, f.id);
-    let link = radio.open(f).map_err(|e| cannot_connect(&f.id, &e))?;
     let (tx, requests) = channel();
     let (events, rx) = channel();
-    std::thread::spawn(move || drive(link, requests, events));
+    radio.open(f, requests, events).map_err(|e| cannot_connect(&f.id, &e))?;
     Ok(Dev { found: f.clone(), tx, rx, frames: Default::default(), ready: false })
 }
 
@@ -946,6 +958,7 @@ mod tests {
     use super::*;
     use jkpulse::fields::{Kind, byte, field};
     use jkpulse::frame::{AckStatus, sum8};
+    use jkpulse::link::Link;
     use jkpulse::session::Event;
     use std::collections::VecDeque;
     use std::sync::mpsc::channel;
@@ -1398,18 +1411,15 @@ mod tests {
     type Frames = [[u8; 300]; 3];
 
     /// A BMS on a link: it answers 0x97 and 0x96 with its frames, and any write with "accepted".
-    /// Once asked for its settings it streams telemetry, as a real one does. What it is sent is
-    /// kept, under its id.
+    /// Once asked for its settings it streams telemetry, as a real one does. The codes it is sent
+    /// are kept.
     struct Bms {
-        id: String,
         frames: Frames,
         pending: VecDeque<Vec<u8>>,
         streams: bool,
-        /// Polls since it last said anything.
-        quiet: u32,
         /// The telemetry frames left to send; after the last one the link is lost.
         telemetry: usize,
-        sent: Sender<(String, Request)>,
+        sent: Sender<u8>,
     }
 
     impl Bms {
@@ -1430,7 +1440,7 @@ mod tests {
 
     impl Link for Bms {
         fn send(&mut self, req: &Request) -> std::io::Result<()> {
-            let _ = self.sent.send((self.id.clone(), *req));
+            let _ = self.sent.send(req.code());
             self.take(req);
             let [settings, _, info] = self.frames.map(|f| f.to_vec());
             let mut ack = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, 1, 1];
@@ -1448,20 +1458,13 @@ mod tests {
         fn recv(&mut self, wait: Duration) -> std::io::Result<Option<Vec<u8>>> {
             if self.pending.is_empty() {
                 std::thread::sleep(wait.min(Duration::from_millis(5)));
-                self.quiet += 1;
-                // Not on every poll: the driver ends at the first frame nobody listens to, and
-                // sends in a quiet poll what a command that has ended left in its queue.
-                if self.streams && self.quiet >= 10 {
+                if self.streams {
                     let left = self.telemetry.checked_sub(1);
                     self.telemetry = left.ok_or(ErrorKind::ConnectionAborted)?;
                     self.pending.push_back(self.frames[1].to_vec());
                 }
             }
-            let said = self.pending.pop_front();
-            if said.is_some() {
-                self.quiet = 0;
-            }
-            Ok(said)
+            Ok(self.pending.pop_front())
         }
     }
 
@@ -1471,7 +1474,8 @@ mod tests {
         batteries: Vec<(Found, Frames)>,
         /// `Bms::telemetry` of each link.
         telemetry: usize,
-        sent: Sender<(String, Request)>,
+        asked: Sender<(String, Request)>,
+        sent: Sender<u8>,
     }
 
     impl Radio for Air {
@@ -1486,54 +1490,59 @@ mod tests {
             Ok(found)
         }
 
-        fn open(&self, f: &Found) -> std::io::Result<Box<dyn Link>> {
+        /// Every request is noted on its way to the driver: the driver of a command that has
+        /// ended may stop before it sends the last ones, so the battery's side would miss some.
+        fn open(
+            &self,
+            f: &Found,
+            requests: Receiver<Request>,
+            events: Sender<DeviceEvent>,
+        ) -> std::io::Result<()> {
             let (_, frames) = self.batteries.iter().find(|b| b.0 == *f).unwrap();
-            Ok(Box::new(Bms {
-                id: f.id.clone(),
-                frames: *frames,
-                pending: VecDeque::new(),
-                streams: false,
-                quiet: 0,
-                telemetry: self.telemetry,
-                sent: self.sent.clone(),
-            }))
+            let (frames, telemetry, sent) = (*frames, self.telemetry, self.sent.clone());
+            let bms = Bms { frames, pending: VecDeque::new(), streams: false, telemetry, sent };
+            let (pass_on, passed) = channel();
+            std::thread::spawn(move || drive(Box::new(bms), passed, events));
+            let (id, asked) = (f.id.clone(), self.asked.clone());
+            std::thread::spawn(move || {
+                for r in requests {
+                    let _ = asked.send((id.clone(), r));
+                    let _ = pass_on.send(r);
+                }
+            });
+            Ok(())
         }
     }
 
-    /// Batteries of these frames, each named JK-TEST, with the ids id-1, id-2…; and every request
-    /// that reaches one, with its id.
-    fn air(batteries: &[Frames]) -> (Air, Receiver<(String, Request)>) {
-        let (sent, requests) = channel();
+    /// Batteries of these frames, each named JK-TEST, with the ids id-1, id-2…; every request a
+    /// command makes, with the id of the battery it is for; and every code that reaches one.
+    fn air(batteries: &[Frames]) -> (Air, Receiver<(String, Request)>, Receiver<u8>) {
+        let ((asked, requests), (sent, codes)) = (channel(), channel());
         let found = |i| dev("JK-TEST", &format!("id-{i}"));
         let batteries = (1..).map(found).zip(batteries.iter().copied()).collect();
-        (Air { batteries, telemetry: usize::MAX, sent }, requests)
+        (Air { batteries, telemetry: usize::MAX, asked, sent }, requests, codes)
     }
 
-    /// A device of these frames, ready as a command waits for it, and what it was sent.
-    fn ready(frames: Frames) -> (Dev, Receiver<(String, Request)>) {
-        let (air, sent) = air(&[frames]);
+    /// A device of these frames, ready as a command waits for it, and the codes it was sent.
+    fn ready(frames: Frames) -> (Dev, Receiver<u8>) {
+        let (air, _, codes) = air(&[frames]);
         let mut d = start(&air, &air.batteries[0].0).unwrap_or_else(|e| panic!("{}", e.text));
         d.wait_ready(&[Block::Settings, Block::Info, Block::Telemetry]).unwrap();
-        (d, sent)
-    }
-
-    /// Whether `r` changes something: not one of the two reads.
-    fn writes(r: &Request) -> bool {
-        !matches!(r.code(), 0x96 | 0x97)
+        (d, codes)
     }
 
     /// `jkpulse LINE` with these `batteries` in the `air`: the lines it printed, how it ended, and
-    /// every write and command that reached a battery, with its id.
+    /// every request it made, sent yet or not, with the id of the battery it was for.
     fn typed(
         line: &str,
         batteries: &[Frames],
     ) -> (Vec<String>, Result<(), String>, Vec<(String, Request)>) {
-        let (air, sent) = air(batteries);
+        let (air, asked, _) = air(batteries);
         let mut said = vec![];
         let ended = run(line.split(' ').map(String::from), &air, &mut |l| said.push(l));
         drop(air);
-        // Until the last link is closed: what a command left queued counts too (`Bms::recv`).
-        (said, ended, sent.iter().filter(|(_, r)| writes(r)).collect())
+        // Ends when the command has let go of every device: nothing more can be asked for.
+        (said, ended, asked.iter().collect())
     }
 
     /// The request that writes `typed` to the field `key`.
@@ -1681,7 +1690,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
         let file = path("two-links.csv");
-        let (mut air, _sent) = air(&[vectors("v19.30")]);
+        let (mut air, ..) = air(&[vectors("v19.30")]);
         air.telemetry = 3;
         let (mut said, mut links) = (vec![], 0);
         let ended = watch_on(&mut |l| said.push(l), Some(&file), || {
@@ -1734,7 +1743,7 @@ mod tests {
         let f = field("balance_trigger_delta").unwrap();
         let c = fields::command("restart").unwrap();
         let both = |frames, flags: bool| {
-            let (mut d, sent) = ready(frames);
+            let (mut d, codes) = ready(frames);
             // The value it has: the read-back is the same settings frame.
             let v = f.read(&vectors("v19.30")[0]);
             let given = |s| Some(s).filter(|_| flags);
@@ -1742,8 +1751,7 @@ mod tests {
             let set = set_on(&mut d, &mut drop, f, &v, req, given(f.key), name);
             let restart = || command_request(c, None);
             let cmd = cmd_on(&mut d, &mut drop, c, restart, given(c.key), name);
-            let sent = sent.try_iter().map(|(_, r)| r).filter(writes);
-            (set, cmd, sent.map(|r| r.code()).collect::<Vec<_>>())
+            (set, cmd, codes.try_iter().filter(|c| !matches!(c, 0x96 | 0x97)).collect::<Vec<_>>())
         };
         assert_eq!(both(vectors("v19.30"), true), (Ok(()), Ok(()), vec![0x06, 0x66]));
         let older = "not sent: This BMS speaks an older protocol; JK Pulse only reads it so far.";
@@ -1775,7 +1783,7 @@ mod tests {
     /// ends with the reason: no wait for a frame that never comes, no panic.
     #[test]
     fn an_unknown_protocol_is_told_not_waited_for() {
-        let (d, _sent) = ready(no_protocol());
+        let (d, _codes) = ready(no_protocol());
         assert!(d.read(Block::Info).is_ok());
         let e = d.read(Block::Settings).unwrap_err();
         let why = "the protocol of this BMS is not known: ";
@@ -1791,7 +1799,7 @@ mod tests {
     /// leave nothing out.
     #[test]
     fn a_v19_30_shows_everything() {
-        let (d, _sent) = ready(vectors("v19.30"));
+        let (d, _codes) = ready(vectors("v19.30"));
         let [settings, _, info] = vectors("v19.30");
         let (lines, ok) = info_lines(&d, false);
         assert_eq!(ok, Ok(()));
@@ -1884,7 +1892,7 @@ mod tests {
             ("jk04-3.3", "JK04, firmware 3.3.0"),
             ("v11.17", "JK02_32S, firmware 11.17"),
         ] {
-            let (d, _sent) = ready(vectors(name));
+            let (d, _codes) = ready(vectors(name));
             let e = Err(format!("rtc: this BMS does not report it ({told})"));
             assert_eq!(get(&d, &["rtc"]), e, "{name}");
             assert_eq!(get(&d, &["cell_count", "rtc"]), e, "{name}");
@@ -1897,7 +1905,7 @@ mod tests {
     /// frame holds elsewhere.
     #[test]
     fn an_unknown_protocol_leaves_the_model_and_the_versions() {
-        let (d, _sent) = ready(no_protocol());
+        let (d, _codes) = ready(no_protocol());
         let (lines, ok) = info_lines(&d, false);
         assert_eq!(keys_of(&lines), ["model", "hardware_version", "firmware_version"]);
         assert!(lines[0] == "model = JK-PB2A16S20P", "{}", lines[0]);

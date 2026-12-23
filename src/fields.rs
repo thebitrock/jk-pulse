@@ -1013,7 +1013,7 @@ pub static FIELDS: &[Field] = &[
     Field { key: "charge_stage_time", addr: 0x1310, kind: U16, unit: "s",
         label: ("Time in the charge stage", "Час на етапі заряду"), group: STATUS, ..TEL },
     Field { key: "run_time", addr: 0x12BC, kind: U32, unit: "s",
-        label: ("Run time since power-up", "Час роботи від увімкнення"), group: STATUS, ..TEL },
+        label: ("Run time", "Час роботи"), group: STATUS, ..TEL },
     Field { key: "sleep_time_left", addr: 0x1308, kind: U32, unit: "s",
         label: ("Time until sleep", "Час до сну"), group: STATUS, ..TEL },
     Field { key: "rtc", addr: 0x1300, kind: U32, unit: "s",

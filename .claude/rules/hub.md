@@ -24,8 +24,9 @@ paths:
 - The advertised name: after a Bluetooth-name write the next Info frame renames the device, keeping a
   `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back: a search's
   name is taken only when it is the Info frame's or that with `-NN` (`suffix`, the one rule for both), or
-  when there is no such name to compare or none stored. A scan with no name keeps the stored one. Not yet
-  seen on a device (rename on the bench needs the user's yes).
+  when there is no such name to compare or none stored. One case cannot be told apart: a battery renamed from
+  "JK-2" to "JK", whose old name reads as the new one with a pack address. A scan with no name keeps the stored
+  one. Not yet seen on a device (rename on the bench needs the user's yes).
 - A failed open is kept per device as `Device::connect_error` (`ConnectError { reason, lasting }`, the
   transport's own English text): set by the thread's `Msg::Failed`, kept through `Lost` and `Connecting`,
   cleared when a link opens (`Opened`), on `disconnect` and on `connect` / `reconnect`. A session that drops

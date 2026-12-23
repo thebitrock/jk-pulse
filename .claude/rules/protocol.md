@@ -64,8 +64,22 @@ own file; the program calls them through `Protocol`:
   translated frame of the field's block (for some fields 0 means "not sent"). JK02_32S also gets the
   firmware's major number, which `Protocol::Jk02_32s` carries. What is not sent is 0 in the translated
   frame, so ask before showing it.
-- Until its own task writes it, a module reports nothing, and the two older ones read no frame.
+- Until its own task writes it, one of the two older modules reads no frame and reports nothing.
 - Their tests take the raw frames with `super::tests::vector("jk02_24s-10.07-telemetry")`.
+
+### JK02_32S by firmware (`jk02_32s.rs`)
+
+What a firmware does not send is 0 in the frame, or something else: on 11.17 a heater current of
+-7.722 A, and 0.6 V (the cell recognition voltage) where `smart_sleep_voltage` stands. By the major number:
+
+- From 14: `heater_current`, `temperature_3` to `_5`, `rtc`, `detailed_log_count`, `sleep_time_left`,
+  `smart_sleep_voltage`, `smart_sleep_delay`, `soc_100_voltage`, `soc_0_voltage`, `cell_rcv`, `cell_rfv`,
+  `discharge_utp`, `discharge_utp_recovery`, `heating_start`, `heating_stop`.
+- From 15: `charge_stage`, `charge_stage_time`. Every other field: always.
+- `soc_100_voltage`, `soc_0_voltage`, `cell_rcv` and `cell_rfv` at 0 are not sent, whatever the firmware.
+- Seen: ✔ telemetry of 11.17, 14.20, 15.38, 19.27, 19.30; ✔ settings of 11.17, 11.26, 19.27, 19.30.
+  ○ The settings from 14 (no settings frame of 14.20 or 15.38 was published) and the charge stage from
+  15 (0 on the 15.38 capture; aiobmsble reads it from there). ? Firmware 12 and 13: no capture.
 
 ## The session (`session.rs`)
 

@@ -213,7 +213,7 @@ and end with the reason. `jkpulse --help` has the rest.
 
 - **Bug reports:** open an issue with what you did, what you expected and what happened, the BMS's
   model and firmware (the Overview shows them) and your system. Leave out your BMS's serial number
-  and passcodes.
+  and passcodes, its Bluetooth name and address.
 - **Other JK models and firmware:** the most useful reports. Tell us how reading works on yours, and
   what a write or a command did on a battery you can afford to experiment with.
 - **Windows and macOS:** tell us how scanning, connecting and reading work on your computer.
@@ -410,7 +410,7 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 
 - **Повідомлення про помилки:** відкрийте issue: що ви зробили, чого чекали й що сталося, модель і
   прошивка BMS (їх видно на «Огляді») та ваша система. Не додавайте серійний номер і паролі своєї
-  BMS.
+  BMS, її назву в Bluetooth і адресу.
 - **Інші моделі та прошивки JK:** такі повідомлення найкорисніші. Розкажіть, як працює читання на
   вашій і що зробив запис чи команда на батареї, з якою можна експериментувати.
 - **Windows і macOS:** розкажіть, як на вашому комп'ютері працюють пошук, з'єднання й читання.

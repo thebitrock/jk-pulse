@@ -1319,11 +1319,11 @@ The seconds spent in the current charge stage: 0 in Bulk, and the count starts a
 
 <sub>unit s · read only · register 0x1310 · meaning: seen on a device</sub>
 
-### Run time since power-up
+### Run time
 
 `run_time`
 
-The seconds since the BMS last powered up. The total since it was made is the Device page's "Total run time".
+The run time, in seconds, as the BMS counts it.
 
 <sub>unit s · read only · register 0x12BC · meaning: seen on a device</sub>
 

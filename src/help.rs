@@ -611,10 +611,8 @@ static TABLE: &[(&str, Help)] = &[
         "Скільки секунд триває поточна стадія заряду: у Bulk — 0, і відлік починається заново з \
          кожною зміною стадії. В Absorption він доходить до значення «Час на напрузі RCV».")),
     ("run_time", h(V, "register-map 3 (0x12BC)",
-        "The seconds since the BMS last powered up. The total since it was made is the Device \
-         page's \"Total run time\".",
-        "Секунди від останнього ввімкнення BMS. Загальний час від виготовлення — «Загальний час \
-         роботи» на сторінці «Пристрій».")),
+        "The run time, in seconds, as the BMS counts it.",
+        "Час роботи в секундах, як його рахує BMS.")),
     ("sleep_time_left", h(V, "register-map 2.6, 3 (0x1308); device-behaviour 9",
         "The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per \
          second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A \

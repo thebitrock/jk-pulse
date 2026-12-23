@@ -90,7 +90,7 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
                 out.push(format!("{lo}…{}", t("the board's maximum", "максимум плати")))
             }
             Some((lo, hi)) => out.push(format!("{lo}…{hi} {unit}").trim_end().replace('-', "−")),
-            None if !unit.is_empty() && (writes || f.words().is_none()) => out.push(format!("{} {unit}", t("unit", "одиниця"))),
+            None if !unit.is_empty() => out.push(format!("{} {unit}", t("unit", "одиниця"))),
             None => {}
         }
         let mut write = match w.map(|w| w.guard) {
@@ -312,6 +312,9 @@ pub fn reference_markdown(uk: bool) -> String {
          Cells, Device, and the commands of the Service page. A numbered family such as \
          `cell_01` … `cell_32` has one entry; the register in its small line is its first \
          key's.\n\n\
+         An older device sends less: firmware 14 and older lacks a few readings, firmware 10 and \
+         older and the active balancers many of the settings too. JK Pulse shows only what the \
+         device sends: [which devices send what](devices.md).\n\n\
          **The small line under an entry**, taken from the field table:\n\n\
          - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside \
          it only gets a warning: the BMS is the judge.\n\
@@ -336,6 +339,9 @@ pub fn reference_markdown(uk: bool) -> String {
          йдуть за сторінками вікна: сторінка «Налаштування» за групами, потім «Стан», \
          «Комірки», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
          `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
+         Старіші пристрої надсилають менше: прошивка 14 і старіші — без кількох показників, \
+         прошивка 10 і старіші та активні балансири — ще й без багатьох налаштувань. JK Pulse \
+         показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
          **Малий рядок під записом** береться з таблиці полів:\n\n\
          - *одиниця або межі*: що приймає прошивка, в одиниці, яку показано. Значення поза \
          межами лише викликає попередження: суддя — BMS.\n\
@@ -389,8 +395,8 @@ static TABLE: &[(&str, Help)] = &[
         "The difference between the highest and the lowest cell, in V. The balancer starts when \
          it exceeds the balance trigger delta while the cells are above the balance start \
          voltage. The device measures it itself: it may differ by a few mV from the highest less \
-         the lowest voltage shown. A difference that grows near full charge is the first sign that the cells drift \
-         apart.",
+         the lowest voltage shown. A difference that grows near full charge is the first sign \
+         that the cells drift apart.",
         "Різниця між найвищою і найнижчою коміркою, у В. Балансир вмикається, коли вона перевищує \
          різницю для запуску, поки комірки вище за напругу початку балансування. Пристрій \
          вимірює її сам, тож вона може на кілька мВ відрізнятися від різниці показаних напруг. \
@@ -449,7 +455,7 @@ static TABLE: &[(&str, Help)] = &[
          device). The charge stages compare it with RCV × cells and with the SOC 100 % voltage × \
          cells. A voltage calibration rescales it.",
         "Напруга батареї, у В: сума напруг комірок (на тестовому пристрої — з точністю до 1 мВ). \
-         Стадії заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
+         Етапи заряду порівнюють її з RCV × кількість комірок і з напругою SOC 100 % × кількість \
          комірок. Калібрування напруги змінює її масштаб.")),
     ("pack_current", h(V, "register-map 3 (0x1298); charging-and-soc 1.4",
         "The current into or out of the battery, in A: plus while charging, minus while \
@@ -618,14 +624,14 @@ static TABLE: &[(&str, Help)] = &[
     ("charge_stage", h(V, "register-map 3 (0x1312); charging-and-soc 2.1, 2.3",
         "The charge stage: 0 Bulk, 1 Absorption, 2 Float; all three were seen on a device. The \
          stages move only with float mode on; with it off the value stays 0 (from the firmware).",
-        "Стадія заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
-         (підтримка); усі три бачили на пристрої. Стадії змінюються лише з увімкненим режимом \
+        "Етап заряду: 0 — Bulk (основний заряд), 1 — Absorption (насичення), 2 — Float \
+         (підтримка); усі три бачили на пристрої. Етапи змінюються лише з увімкненим режимом \
          підтримки; коли він вимкнений, значення лишається 0 (з прошивки).")),
     ("charge_stage_time", h(V, "register-map 3 (0x1310); charging-and-soc 2.1",
         "The seconds spent in the current charge stage: 0 in Bulk, and the count starts again at \
          each change of stage. In Absorption it runs up to the RCV time.",
-        "Скільки секунд триває поточна стадія заряду: у Bulk — 0, і відлік починається заново з \
-         кожною зміною стадії. В Absorption він доходить до значення «Час на напрузі RCV».")),
+        "Скільки секунд триває поточний етап заряду: у Bulk — 0, і відлік починається заново з \
+         кожною зміною етапу. В Absorption він доходить до значення «Час на напрузі RCV».")),
     ("run_time", h(V, "register-map 3 (0x12BC)",
         "The run time, in seconds, as the BMS counts it.",
         "Час роботи в секундах, як його рахує BMS.")),
@@ -940,7 +946,7 @@ static TABLE: &[(&str, Help)] = &[
          its charge voltage from the BMS. With float mode on, Absorption starts once the pack is \
          above RCV × cells and lasts the RCV time. It must stay between the SOC 100 % voltage and \
          Cell OVP. The LiFePO4 preset sets 3.450 V.",
-        "Напруга заряду на комірку, яку BMS просить в інвертора на стадіях Bulk і Absorption: RCV \
+        "Напруга заряду на комірку, яку BMS просить в інвертора на етапах Bulk і Absorption: RCV \
          × кількість комірок іде до інвертора через CAN або RS485, тож важить лише тоді, коли \
          інвертор бере напругу заряду від BMS. З увімкненим режимом підтримки Absorption \
          починається, щойно батарея перевищить RCV × кількість комірок, і триває «Час на напрузі \
@@ -1540,7 +1546,7 @@ static TABLE: &[(&str, Help)] = &[
          charge has fallen by the re-bulk SOC drop (seen on a device). Off: the BMS always asks \
          for RCV. It matters when the inverter takes its charge voltage from the BMS over CAN or \
          RS485. The presets leave it Off.",
-        "Вмикає три стадії заряду. На Bulk і Absorption BMS просить в інвертора RCV × кількість \
+        "Вмикає три етапи заряду. На Bulk і Absorption BMS просить в інвертора RCV × кількість \
          комірок, на Float — RFV × кількість комірок (з прошивки); Float закінчується, коли \
          рівень заряду впаде на «Падіння SOC до нового заряду» (перевірено на пристрої). \
          «Вимкнено»: BMS завжди просить RCV. Важить, коли інвертор бере напругу заряду від BMS \
@@ -1570,7 +1576,7 @@ static TABLE: &[(&str, Help)] = &[
          RFV × cells. LiFePO4 needs no trickle charge, so a value near the voltage a full cell \
          settles at keeps almost no current flowing in Float. Equal to RCV, Float changes \
          nothing. Range 1.2–4.4 V; the LiFePO4 preset sets 3.350 V.",
-        "Напруга заряду на комірку, яку BMS просить в інвертора на стадії Float, коли режим \
+        "Напруга заряду на комірку, яку BMS просить в інвертора на етапі Float, коли режим \
          підтримки ввімкнено: RFV × кількість комірок. LiFePO4 не потребує підзаряду, тож \
          значення біля напруги, на якій повна комірка встановлюється сама, майже не пускає струм \
          у Float. Якщо воно дорівнює RCV, Float нічого не змінює. Діапазон 1.2–4.4 В; набір \
@@ -1584,7 +1590,7 @@ static TABLE: &[(&str, Help)] = &[
         "На скільки відсотків рівень заряду може впасти під час Float, перш ніж BMS повернеться \
          до Bulk і знову попросить повну напругу заряду; рахується від рівня заряду на початку \
          Float. Діапазон 1–50 %. З 1 Float закінчується на 99 %, приблизно після пів відсотка \
-         ємності (перевірено на пристрої), тож батарея цілий день переходить між стадіями; більше \
+         ємності (перевірено на пристрої), тож батарея цілий день переходить між етапами; більше \
          значення дає Float пережити невеликі навантаження.")),
 
     // Factory

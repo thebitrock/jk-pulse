@@ -224,7 +224,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
         });
     });
     switches(ui, p, l, o, c);
-    help::row(ui, p, l, l.t("Charge stage", "Стадія заряду"), "charge_stage", false, |ui| {
+    help::row(ui, p, l, l.t("Charge stage", "Етап заряду"), "charge_stage", false, |ui| {
         match o.stage {
             Some((en, uk)) => value(ui, p, l.t(en, uk)),
             None => ui.label(RichText::new("—").size(14.5).color(p.muted)),

@@ -1,7 +1,8 @@
 #!/bin/sh
 # Renders docs/img/readme/ from the window's demo shots (see README.md here).
-# Usage: tools/readme/render.sh [SHOTS]   SHOTS: the folder of an earlier JKPULSE_SHOTS run;
-# without it the debug build takes the shots first (the window opens for about 2 minutes).
+# Usage: tools/readme/render.sh [SHOTS]
+# SHOTS: the folder of an earlier shot run (tools/shots.sh or JKPULSE_SHOTS); without it the debug
+# build takes the shots first, off the desktop.
 set -eu
 # SHOTS as the caller wrote it, before the cd.
 shots=${1:+$(realpath "$1")}
@@ -10,16 +11,17 @@ out=docs/img/readme
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 if [ -z "$shots" ]; then
-    cargo build
     shots=$tmp/shots
-    mkdir "$shots"
-    JKPULSE_SHOTS="$shots" ./target/debug/jkpulse
+    tools/shots.sh "$shots" show-
 fi
 
-# A shot ($1, a PPM) resized to $2's width, its top $2 (W x H) kept, as a PNG $3. The window
-# asks for 1280 x 860 pt; a screen may clamp it (here to 16:10), so only the width is relied on.
+# A shot ($1, a PNG, or a PPM of the old way) resized to $2's width, its top $2 (W x H) kept, as a
+# PNG $3. The window asks for 1280 x 860 pt; a screen may clamp it (here to 16:10), so only the
+# width is relied on.
 shot() {
-    magick "$shots/$1.ppm" -filter Lanczos -resize "${2%x*}x" -gravity North \
+    f=$shots/$1.png
+    [ -f "$f" ] || f=$shots/$1.ppm
+    magick "$f" -filter Lanczos -resize "${2%x*}x" -gravity North \
         -crop "$2+0+0" +repage -strip -define png:compression-level=9 "$3"
 }
 

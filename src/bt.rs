@@ -5,13 +5,18 @@
 use crate::gatt::{self, PickError, WriteKind};
 use crate::link::Link;
 use btleplug::api::bleuuid::uuid_from_u16;
-use btleplug::api::{AddressType, Central, Manager as _, Peripheral as _, ScanFilter};
+use btleplug::api::{
+    AddressType, Central, CentralState, Manager as _, Peripheral as _, ScanFilter,
+};
 use btleplug::platform::{Adapter, Manager};
+use std::cell::{OnceCell, RefCell};
 use std::cmp::Reverse;
 use std::ffi::OsString;
 use std::io;
+use std::pin::pin;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
+use tokio::time::timeout;
 use uuid::Uuid;
 
 const FFE0: Uuid = uuid_from_u16(0xFFE0);
@@ -19,6 +24,7 @@ const FFE0: Uuid = uuid_from_u16(0xFFE0);
 /// A BMS seen in a scan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Found {
+    /// As advertised, without control characters (`keep`).
     pub name: String,
     /// The address on Linux and Windows, the CoreBluetooth UUID on macOS.
     pub id: String,
@@ -32,11 +38,16 @@ type Seen = (String, String, Option<i16>, bool, bool);
 
 /// The devices that advertise FFE0, strongest first (no RSSI last). `require_rssi`: drop those
 /// with no RSSI too (on Linux they are devices BlueZ remembers but did not hear in this scan).
+/// Whoever is in range chooses the name, and it is printed to a terminal: control characters (an
+/// escape sequence) are taken out of it here, for the window and the command line alike.
 fn keep(v: Vec<Seen>, require_rssi: bool) -> Vec<Found> {
     let mut found: Vec<Found> = v
         .into_iter()
         .filter(|s| s.4 && (s.2.is_some() || !require_rssi))
-        .map(|(name, id, rssi, random, _)| Found { name, id, rssi, random })
+        .map(|(name, id, rssi, random, _)| {
+            let name = name.chars().filter(|c| !c.is_control()).collect();
+            Found { name, id, rssi, random }
+        })
         .collect();
     found.sort_by_key(|f| Reverse(f.rssi));
     found
@@ -70,50 +81,114 @@ fn allowed(off: Option<OsString>) -> io::Result<()> {
     }
 }
 
+/// The adapter to use (`pick_on`). Its state is asked first because btleplug's `start_scan` on
+/// Linux switches an adapter on, and one that is off is off by the person's choice.
 async fn adapter() -> io::Result<Adapter> {
     radio_allowed()?;
-    let adapters = Manager::new().await.map_err(io_err)?.adapters().await.map_err(io_err)?;
-    let none = || io::Error::new(io::ErrorKind::NotFound, "no Bluetooth adapter");
-    adapters.into_iter().next().ok_or_else(none)
+    let mut adapters = Manager::new().await.map_err(io_err)?.adapters().await.map_err(io_err)?;
+    let mut states = Vec::new();
+    for a in &adapters {
+        // The name first: on Linux btleplug calls an adapter it cannot ask "off", and this
+        // question fails instead.
+        let name = a.adapter_info().await.map_err(io_err)?;
+        states.push((name, a.adapter_state().await.map_err(io_err)?));
+    }
+    Ok(adapters.swap_remove(pick_on(&states)?))
+}
+
+/// Which of the adapters (name, state) to use: of those that are on, the one with the lowest
+/// name, whatever order the system lists them in. Only one it reports as off counts as off:
+/// "unknown" (macOS, also without the permission) is tried, and the system's own error follows.
+fn pick_on(adapters: &[(String, CentralState)]) -> io::Result<usize> {
+    if adapters.is_empty() {
+        return Err(io::Error::new(io::ErrorKind::NotFound, "no Bluetooth adapter"));
+    }
+    (0..adapters.len())
+        .filter(|&i| adapters[i].1 != CentralState::PoweredOff)
+        .min_by_key(|&i| &adapters[i].0)
+        .ok_or_else(|| io::Error::other("Bluetooth is switched off"))
 }
 
 /// How often a scan looks at what it has heard.
 const POLL: Duration = Duration::from_millis(500);
+/// How often a scan asks its caller whether to end.
+const ASK: Duration = Duration::from_millis(100);
+/// What a whole scan may take beyond the seconds it listens: the system's answers, each of which
+/// may take 30 s when its Bluetooth service hangs (BlueZ), or never come.
+const SPARE: Duration = Duration::from_secs(10);
+/// The longest wait for the system to end a scan, whose outcome is not used.
+const STOPPING: Duration = Duration::from_secs(2);
 
 /// Scans for `secs` seconds; the devices that advertise FFE0, strongest first.
 pub fn scan(secs: u64) -> io::Result<Vec<Found>> {
     scan_until(secs, |_| false)
 }
 
-/// Scans for at most `max_secs` seconds, looking at what it has heard every 500 ms; returns as
-/// soon as `done` says so about it. The devices that advertise FFE0, strongest first. On Linux
-/// btleplug also lists every device BlueZ remembers; those not heard in this scan have no RSSI
-/// (seen on the bench, BlueZ 5.88) and are dropped, so `open` never waits on a battery that is
-/// not there.
+/// Scans for at most `max_secs` seconds, looking at what it has heard every 500 ms; ends as soon
+/// as `done`, asked every 100 ms, says so about it, also while the system does not answer. With
+/// the system's answers it takes at most 10 s more (`SPARE`), then it is an error. The devices
+/// that advertise FFE0, strongest first. On Linux btleplug also lists every device BlueZ
+/// remembers; those not heard in this scan have no RSSI (seen on the bench, BlueZ 5.88) and are
+/// dropped, so `open` never waits on a battery that is not there.
 pub fn scan_until(max_secs: u64, done: impl Fn(&[Found]) -> bool) -> io::Result<Vec<Found>> {
     runtime()?.block_on(async {
-        let a = adapter().await?;
-        a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
-        let found = listen(&a, Duration::from_secs(max_secs), done).await;
-        // Never an error: what was heard is the result. Another client may hold BlueZ's
-        // discovery or end it ("No discovery started"), and that says nothing about the scan.
-        let _ = a.stop_scan().await;
-        found
+        let max = Duration::from_secs(max_secs);
+        let (start, limit) = (Instant::now(), max + SPARE);
+        let (used, found) = (OnceCell::new(), RefCell::new(Vec::new()));
+        let work = async {
+            let a = adapter().await?;
+            let a = used.get_or_init(|| a);
+            a.start_scan(ScanFilter { services: vec![FFE0] }).await.map_err(io_err)?;
+            listen(a, max, &found).await
+        };
+        let ended = limited(limit, || done(&found.borrow()), work).await;
+        if let Some(a) = used.get() {
+            // Never an error, a hang included: what was heard is the result. Another client may
+            // hold BlueZ's discovery or end it ("No discovery started"), and that says nothing
+            // about the scan. With no time left it is still asked once.
+            let left = limit.saturating_sub(start.elapsed()).min(STOPPING);
+            let _ = timeout(left, a.stop_scan()).await;
+        }
+        ended.map(|()| found.into_inner())
     })
 }
 
-/// Looks at the devices heard every `POLL` until `done` is satisfied or `max` has passed.
-async fn listen(
-    a: &Adapter,
-    max: Duration,
-    done: impl Fn(&[Found]) -> bool,
-) -> io::Result<Vec<Found>> {
+/// Runs `work` to its end, but no longer than `limit` (then an error, a passing one) and only
+/// until `done`, asked every `ASK`, whatever `work` waits for.
+async fn limited(
+    limit: Duration,
+    done: impl Fn() -> bool,
+    work: impl Future<Output = io::Result<()>>,
+) -> io::Result<()> {
+    let start = Instant::now();
+    let mut work = pin!(work);
+    loop {
+        let left = limit.saturating_sub(start.elapsed());
+        if let Ok(ended) = timeout(left.min(ASK), &mut work).await {
+            return ended;
+        }
+        if done() {
+            return Ok(());
+        }
+        if start.elapsed() >= limit {
+            let e = format!(
+                "the system's Bluetooth did not answer in time, the search was given up after {} s",
+                limit.as_secs()
+            );
+            return Err(io::Error::new(io::ErrorKind::TimedOut, e));
+        }
+    }
+}
+
+/// Puts the devices heard into `found` every `POLL` until `max` has passed.
+async fn listen(a: &Adapter, max: Duration, found: &RefCell<Vec<Found>>) -> io::Result<()> {
     let until = Instant::now() + max;
     loop {
         tokio::time::sleep(POLL).await;
-        let found = heard(a).await?;
-        if done(&found) || Instant::now() >= until {
-            return Ok(found);
+        let now = heard(a).await?;
+        found.replace(now);
+        if Instant::now() >= until {
+            return Ok(());
         }
     }
 }
@@ -373,6 +448,61 @@ mod tests {
         let one = keep(vec![("JK".into(), "id-1".into(), Some(-70), true, true)], false);
         let want = Found { name: "JK".into(), id: "id-1".into(), rssi: Some(-70), random: true };
         assert_eq!(one, [want]);
+    }
+
+    /// Whoever is in range chooses the name: an escape sequence in it must not reach a terminal.
+    #[test]
+    fn a_name_loses_its_control_characters() {
+        let name = |s: &str| keep(vec![seen(s, Some(-60), true)], true).remove(0).name;
+        assert_eq!(name("JK\u{1b}[2J-\r\n\0\u{7f}\u{9b}01"), "JK[2J-01");
+        assert_eq!(name("Акумулятор №1 ⚡"), "Акумулятор №1 ⚡");
+        assert_eq!(name("\u{1b}\u{7}"), "", "said as no name");
+    }
+
+    /// The system lists its adapters in any order. Only one it reports as off counts as off:
+    /// macOS says "unknown" without the permission, and its own error must follow.
+    #[test]
+    fn the_adapter_that_is_on_is_taken() {
+        use CentralState::{PoweredOff as Off, PoweredOn as On, Unknown};
+        let pick = |v: &[(&str, CentralState)]| {
+            let v: Vec<_> = v.iter().map(|(n, s)| (n.to_string(), s.clone())).collect();
+            pick_on(&v).map(|i| v[i].0.clone()).map_err(|e| {
+                assert!(!crate::link::lasting(&e), "it can be switched on: {e}");
+                e.to_string()
+            })
+        };
+        assert_eq!(pick(&[("hci0", Off), ("hci1", On)]).unwrap(), "hci1");
+        assert_eq!(pick(&[("hci1", On), ("hci0", Off)]).unwrap(), "hci1");
+        assert_eq!(pick(&[("hci1", On), ("hci0", On)]).unwrap(), "hci0", "the lowest name");
+        assert_eq!(pick(&[("hci0", On), ("hci1", On)]).unwrap(), "hci0", "the lowest name");
+        assert_eq!(pick(&[("CoreBluetooth", Unknown)]).unwrap(), "CoreBluetooth");
+        let off = "Bluetooth is switched off";
+        assert_eq!(pick(&[("hci0", Off), ("hci1", Off)]).unwrap_err(), off);
+        assert_eq!(pick(&[]).unwrap_err(), "no Bluetooth adapter");
+    }
+
+    /// A Bluetooth service that hangs: the search ends with an error at its limit, and Stop ends
+    /// it before that, without one.
+    #[test]
+    fn a_search_that_never_ends_is_ended() {
+        let rt = runtime().unwrap();
+        let ms = Duration::from_millis;
+        let start = Instant::now();
+        let hangs = || std::future::pending::<io::Result<()>>();
+        let e = rt.block_on(limited(ms(150), || false, hangs())).unwrap_err();
+        assert!(start.elapsed() >= ms(150) && start.elapsed() < ms(5000), "in time");
+        assert!(e.kind() == io::ErrorKind::TimedOut && !crate::link::lasting(&e), "{e}");
+        assert!(e.to_string().contains("did not answer"), "it says so: {e}");
+        // Stop, pressed while the system does not answer.
+        let start = Instant::now();
+        let stop = || start.elapsed() >= ms(50);
+        rt.block_on(limited(ms(60_000), stop, hangs())).unwrap();
+        assert!(start.elapsed() >= ms(50) && start.elapsed() < ms(5000), "at its next look");
+        // A search that ends by itself is not touched: its own end, its own error.
+        rt.block_on(limited(ms(60_000), || false, async { Ok(()) })).unwrap();
+        let fails = async { Err(io::Error::other("the system's own")) };
+        let e = rt.block_on(limited(ms(60_000), || false, fails)).unwrap_err();
+        assert_eq!(e.to_string(), "the system's own");
     }
 
     /// What a discovery without an FFE1 pair says is lasting only when the module itself shows it:

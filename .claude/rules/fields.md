@@ -11,17 +11,20 @@ paths:
 
 - `FIELDS`: every value of frames 1 / 2 / 3 with its address, kind, scale, unit, `(en, uk)` label and
   group (the settings groups in the JK app's order); a writable one has `Write { code, enc, guard, range,
-  chain, verified }`. `COMMANDS`: the Service commands. Sources: the jkbms docs' `register-map.md` and
+  verified }`. `COMMANDS`: the Service commands. Sources: the jkbms docs' `register-map.md` and
   `bluetooth-jk02.md`, plus the JK app 6.3.01 for what the docs lack (cited per entry).
 - `Guard`: Normal; Careful `{ why }` (the consequence in red and the «Я розумію / I understand» tick);
   Service `{ why }` (the device's advertised name typed). Passcode and cell-count writes are Careful by the
   user's decision.
 - `Field::warnings` returns `Warning`s, values the window and the CLI word themselves: out of the BMS's range,
-  a broken link of the voltage chain (`chain`; between the nearest places this BMS sends: 11.17 has UVP < UVP
-  recovery, as it sends no SOC 0 %; one that reads 0 V is passed over too), a code this BMS's command map does
-  not list, above the board's `max_cells`, a wire slot past the cell count, a protocol value the port's bitmap does not offer
-  (`NotOffered`). Any warning needs the same tick / `--confirm KEY`; the tick belongs to the set of warnings
+  a broken rule (`RULES`: the voltage chain, the temperature protections against their recoveries, heating
+  start < stop; between the nearest places this BMS sends: 11.17 has UVP < UVP recovery, as it sends no
+  SOC 0 %; one that reads 0 V is passed over too, 0 °C is a value and is compared), a code this BMS's
+  command map does not list, above the board's `max_cells`, a wire slot past the cell count, a protocol
+  value the port's bitmap does not offer (`NotOffered`). Any warning needs the same tick / `--confirm KEY`; the tick belongs to the set of warnings
   it was given under (a new Info frame that changes them takes it back).
+- `RULES` is the one source of an order between settings, with its places' `(en, uk)` names: a new rule there
+  gives the warning and the line under the group's title (`rules`). A field stands in one rule only.
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
 - `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,

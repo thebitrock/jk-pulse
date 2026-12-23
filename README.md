@@ -69,9 +69,10 @@ firmware 10 and older and JK's active balancers, but only reads them;
 **Overview** for a glance: the charge, the current and the time to full, the switches, the alarms.
 **Cells**: each cell's deviation from the average and its balance wire. **Status**: every reading
 and every alarm in words. **Settings** in the BMS's groups, each change checked against the
-firmware's range and the voltage chain before it goes. **Device**: names, passcodes (masked), the
-BMS's clock against your PC's. **Service**: the BMS's commands, behind its name. **Charts** and the
-CSV recording. **Devices**: the search and your batteries.
+firmware's range, the voltage chain and the order of the temperature limits before it goes.
+**Device**: names, passcodes (masked), the BMS's clock against your PC's. **Service**: the BMS's
+commands, behind its name. **Charts** and the CSV recording. **Devices**: the search and your
+batteries.
 
 ### 🌗 Light or dark
 
@@ -194,7 +195,8 @@ and end with the reason. `jkpulse --help` has the rest.
   else. A setting the BMS does not send is not changed either. No confirmation opens this lock.
 - **Careful settings** (a wrong value can stop charging or discharging) need the tick "I
   understand", and so does any value with a warning: outside the firmware's range, breaking the
-  voltage chain (UVP < … < RCV < OVP), a code this BMS does not list.
+  voltage chain (UVP < … < RCV < OVP) or the order of the temperature limits (a protection and its
+  recovery, the heater's start and stop), a code this BMS does not list.
 - **Service actions** (commands such as restart or factory reset, and fields such as the emergency
   start's duration) need the device's Bluetooth name typed.
 - **Nothing is rounded or clamped:** a value between two steps of a field is refused; a value
@@ -262,9 +264,9 @@ JK на телефоні, і показує все, що вона повідом
 **Огляд** з першого погляду: заряд, струм і час до повного заряду, ключі, тривоги. **Комірки**:
 відхилення кожної від середнього та її балансувальний дріт. **Стан**: кожен показник і кожна
 тривога словами. **Налаштування** в групах BMS; кожну зміну перед записом звіряють із межами
-прошивки та ланцюжком напруг. **Пристрій**: назви, паролі (приховані), годинник BMS проти годинника
-комп'ютера. **Сервіс**: команди BMS (потрібна її назва). **Графіки** й запис у CSV. **Пристрої**: пошук
-і ваші батареї.
+прошивки, ланцюжком напруг і порядком температурних порогів. **Пристрій**: назви, паролі
+(приховані), годинник BMS проти годинника комп'ютера. **Сервіс**: команди BMS (потрібна її назва).
+**Графіки** й запис у CSV. **Пристрої**: пошук і ваші батареї.
 
 ### 🌗 Світла чи темна
 
@@ -390,7 +392,8 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   Налаштування, якого BMS не надсилає, теж не змінює. Жодне підтвердження цього не обходить.
 - **Налаштування «Обережно»** (хибне значення може зупинити заряд або розряд) потребують позначки
   «Я розумію», і так само будь-яке значення з попередженням: поза межами прошивки, що порушує
-  ланцюжок напруг (UVP < … < RCV < OVP), з кодом, якого немає у списку цієї BMS.
+  ланцюжок напруг (UVP < … < RCV < OVP) чи порядок температурних порогів (захист і його
+  відновлення, увімкнення й вимкнення підігріву), з кодом, якого немає у списку цієї BMS.
 - **Службові дії** (команди на кшталт перезапуску чи скидання до заводських налаштувань і поля на
   кшталт тривалості аварійного пуску) потребують введеної назви пристрою в Bluetooth.
 - **Нічого не округлюється й не обрізається:** значення між двома кроками поля відхиляється;

@@ -13,7 +13,7 @@ use super::i18n::Lang;
 use super::model::value_of;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
-use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Value, field};
+use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
 use jkpulse::frame::{self, AckStatus, read_settings};
 use jkpulse::guard::{Closed, Missing, speaks_ours};
 use jkpulse::hub::{Device, Hub, LinkState, WriteState};
@@ -253,21 +253,14 @@ pub fn write(hub: &mut Hub, e: &mut Edit) {
     }
 }
 
-/// The order the cell voltages must keep, of those this BMS sends; `None` for fewer than two.
-fn chain(l: Lang, settings: &frame::Frame) -> Option<String> {
-    let links = [
-        ("power_off_voltage", l.t("power-off", "вимкнення")),
-        ("cell_uvp", "UVP"),
-        ("soc_0_voltage", "SOC 0 %"),
-        ("cell_uvp_recovery", l.t("UVP recovery", "відновлення UVP")),
-        ("cell_ovp_recovery", l.t("OVP recovery", "відновлення OVP")),
-        ("soc_100_voltage", "SOC 100 %"),
-        ("cell_rcv", "RCV"),
-        ("cell_ovp", "OVP"),
-    ];
-    let sent = |k: &str| field(k).is_some_and(|f| settings.reports(f));
-    let there: Vec<&str> = links.iter().filter(|x| sent(x.0)).map(|x| x.1).collect();
-    (there.len() > 1).then(|| format!("{}: {}", l.t("Chain", "Ланцюжок"), there.join(" < ")))
+/// The orders a group's settings must keep, a line each, of those this BMS sends.
+fn rules(l: Lang, group: &str, settings: &frame::Frame) -> Vec<String> {
+    let line = |rule: Vec<Place>| {
+        let what = if rule.len() > 2 { l.t("Chain", "Ланцюжок") } else { l.t("Rule", "Правило") };
+        let names: Vec<&str> = rule.iter().map(|&(_, (en, uk))| l.t(en, uk)).collect();
+        format!("{what}: {}", names.join(" < "))
+    };
+    jkpulse::fields::rules(group, settings).into_iter().map(line).collect()
 }
 
 /// The page for device `i`; `edit` is the window's one edit, `group` the group shown (the first
@@ -311,8 +304,8 @@ pub fn show(
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(now)).size(16.0).family(bold()).color(p.text));
-        if let Some(chain) = chain(l, s).filter(|_| now == "Voltage") {
-            note(ui, p, chain, 12.5);
+        for rule in rules(l, now, s) {
+            note(ui, p, rule, 12.5);
         }
         ui.add_space(6.0);
         for (n, &f) in rows.iter().enumerate() {
@@ -786,6 +779,26 @@ mod tests {
         // Ticked again for what is shown now: it may go.
         e.understand(true, &c.warnings);
         assert!(e.check(&(*SETTINGS).into(), &newer.into(), "JK-TEST", None).can_write);
+    }
+
+    /// The lines under a group's title: what must stay below what.
+    #[test]
+    fn a_group_says_its_rules() {
+        let told = |l, group| rules(l, group, &(*SETTINGS).into());
+        assert_eq!(told(Lang::En, "Voltage"), ["Chain: power-off < UVP < SOC 0 % < UVP recovery \
+            < OVP recovery < SOC 100 % < RCV < OVP"]);
+        assert_eq!(told(Lang::Uk, "Voltage"), ["Ланцюжок: вимкнення < UVP < SOC 0 % < \
+            відновлення UVP < відновлення OVP < SOC 100 % < RCV < OVP"]);
+        assert_eq!(told(Lang::En, "Temperature"), [
+            "Chain: charge under-temperature < charge under-temperature recovery < charge \
+             over-temperature recovery < charge over-temperature",
+            "Rule: discharge over-temperature recovery < discharge over-temperature",
+            "Rule: discharge under-temperature < discharge under-temperature recovery",
+            "Rule: MOS over-temperature recovery < MOS over-temperature",
+        ]);
+        assert_eq!(told(Lang::Uk, "Heating"), ["Правило: температура увімкнення підігріву < \
+            температура вимкнення підігріву"]);
+        assert_eq!(told(Lang::En, "Current"), [""; 0]);
     }
 
     /// The bitmaps are read for the protocol lists, never rows of the Data group.

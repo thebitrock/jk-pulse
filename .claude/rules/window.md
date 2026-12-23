@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/gui/**"
+  - "tools/shots.sh"
 ---
 
 # The window (`src/gui/`)
@@ -104,7 +105,10 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
 
 ## Screenshots (shot mode, debug builds only)
 
-- `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
+- `tools/shots.sh DIR [NAME...]` builds and runs them off the desktop, in a headless `mutter` of its own
+  (four at once without a NAME), and leaves PNGs. A shot's name ends in theme and language: the split
+  into four counts on it. Without `mutter`: `JKPULSE_SHOTS=DIR` by hand, in a window on the desktop.
+- The mode itself: `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stage-…` the edit's stages, `svc-…` the
   Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
@@ -113,7 +117,7 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
 - Off the desktop and much faster (111 shots in 45 s), from a script that sets the variables and starts
   the program: `dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 --
   SCRIPT`.
-- After a change to a page, take its shots, convert (`magick X.ppm -resize 50% X.png`) and look at them
+- After a change to a page, take its shots (`tools/shots.sh DIR NAME`) and look at them
   before saying it is done: cut text, wrapped tabs and overlaps are only seen there.
 - Tests that drive the UI build an `egui::Context`, run frames with synthetic input and read the shapes
   (e.g. the passcode draw test, the tab width tests).

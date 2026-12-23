@@ -31,8 +31,8 @@ purpose: the local folder `~/Projects/rea/tools/jkble` and the branch names `jkb
 cargo test                                  # everything (lib, bin, doc tests); one test: cargo test NAME
 cargo build --release                       # target/release/jkpulse
 PATH="$HOME/.cargo/bin:$PATH" cargo check --all-targets --target x86_64-pc-windows-msvc   # Windows check
-JKPULSE_SHOTS=DIR ./target/debug/jkpulse    # debug build: every page from the test vectors as PPMs, then closes
-JKPULSE_SHOTS=DIR JKPULSE_SHOTS_ONLY=a,b ./target/debug/jkpulse   # only shots whose names contain a or b
+tools/shots.sh DIR          # every page from the test vectors as PNGs, off the desktop (needs mutter)
+tools/shots.sh DIR a b      # only the shots whose names contain a or b
 JKPULSE_WRITE_DOCS=1 cargo test docs_are_current   # regenerate docs/fields*.md from src/help.rs
 tools/readme/render.sh                      # the README pictures (needs a desktop, Chrome, ffmpeg, magick)
 python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a target (CI runs it)
@@ -40,8 +40,7 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 ```
 
 - The rustup toolchain is in `~/.cargo/bin`; `/usr/bin/cargo` (Fedora's) has no Windows standard library,
-  so the Windows check needs the PATH above. A full shot run takes about half an hour: use
-  `JKPULSE_SHOTS_ONLY` and `magick X.ppm -resize 50% X.png` to look at them.
+  so the Windows check needs the PATH above.
 - `rustfmt` and `clippy` are not installed; installing them is a download: ask the user first. CI runs
   neither. Keep lines under 100 columns by hand.
 

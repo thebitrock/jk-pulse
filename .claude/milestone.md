@@ -19,7 +19,6 @@ gh run list --branch main --limit 1 --json status,conclusion,displayTitle --jq '
 Take a line out when a run has shown it.
 
 - A run in this repository at all.
-- Three windows taking their pictures at the same time on one desktop.
 
 ## Set up
 
@@ -72,11 +71,10 @@ A write or a command that reaches a battery without its guard, or with another v
 
 - **Logic, the protocol, values, guards:** tests on the vectors in `tests/vectors/`; no device is needed.
 - **The command line:** `./target/debug/jkpulse keys`, `--help`, and what `set` and `cmd` refuse before they connect.
-- **The window:** a debug build takes its own pictures from the demo device and closes. It needs the desktop, and a full set takes half an hour, so name the pages:
+- **The window:** a debug build takes its own pictures from the demo device, off the desktop (several sessions may do so at once). Name the pages to have only theirs:
 
   ```bash
-  JKPULSE_SHOTS=<dir> JKPULSE_SHOTS_ONLY=<part of a name>,<another> ./target/debug/jkpulse
-  magick <dir>/<name>.ppm -resize 50% <dir>/<name>.png
+  tools/shots.sh <dir> <part of a name> <another>
   ```
 
 - **Windows and macOS:** only the build is seen. Say «not run» for how it behaves there.

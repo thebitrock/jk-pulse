@@ -200,10 +200,10 @@ impl Reassembler {
     /// Notification boundaries mean nothing: the bytes are appended to one buffer and a frame or an
     /// ack is cut out at its header. Bytes before a header are dropped.
     ///
-    /// The one exception is the module's `AT\r\n` as a notification of its own: it never reaches the
-    /// buffer, for the one-byte sum of a frame with it inside is good one time in 256. A line glued
-    /// to a piece of a message is taken out when the sum is wrong as received (a frame that holds
-    /// those bytes itself keeps them if its sum is good).
+    /// The one exception is the module's `AT\r\n` as a notification of its own: it never reaches
+    /// the buffer, for the one-byte sum of a frame with it inside is good one time in 256. A line
+    /// glued to a piece of a message is taken out when the sum is wrong as received (a frame that
+    /// holds those bytes itself keeps them if its sum is good).
     pub fn push(&mut self, notification: &[u8]) -> Vec<Rx> {
         if notification == AT {
             return Vec::new();

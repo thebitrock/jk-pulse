@@ -53,11 +53,18 @@ VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
 --confirm KEY   needed by a Careful field, by any write with a warning and by a command this
                 BMS does not list
 --service NAME  the device's advertised name: needed by a Service field and by every command
+What can be changed: set and cmd work on a BMS that speaks JK02_32S (firmware 11 and newer), and
+set only on a field it sends. An older one (JK02_24S, JK04) is only read: whatever the flags, set
+and cmd send nothing, print the reason and end with 1. On a BMS that can be changed, without a flag
+it needs, `set` or `cmd` shows what it would do and sends nothing.
 What a BMS does not send (an older one sends less) is never printed as 0: info and watch leave it
-out, and get of it prints nothing and fails. Of a BMS whose protocol is not known, info prints the
-model, the versions and the reason, with exit status 1; watch, and get of a reading, end with the
-reason and 1 too.
-Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
+out, and get of it prints nothing and fails. A cell that is not there is sent, as 0.000 V: get and
+the CSV have it so, and `cell_mask` names the cells that exist (`cell_mask = 65535 (1–16)`; in the
+CSV the number alone: bit 0 is cell 1).
+Of a BMS whose protocol is not known, info prints the model, the versions and the reason, with exit
+status 1; watch, get of a reading, set and cmd end with the reason and 1 too. Please tell us about
+it at https://github.com/thebitrock/jk-pulse/issues: the model, the versions and the reason, without
+the device's Bluetooth name and address.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
 several ends any of them at once, and so does a module this program cannot use (it has FFE0
@@ -507,14 +514,27 @@ impl Dev {
     }
 }
 
+/// Where to write about a BMS whose protocol is not known.
+const ISSUES: &str = "https://github.com/thebitrock/jk-pulse/issues";
+
+/// What the user can do about a BMS whose protocol is not known. Not "the output of `info`": it
+/// begins with the device's name and address (`start`), and the issues are public.
+fn tell_us() -> String {
+    format!(
+        "Please tell us at {ISSUES}: the model and the versions `jkpulse info` prints and this \
+         reason, without the Bluetooth name and address"
+    )
+}
+
 /// Why nothing but the model and the versions can be read from a device, in the CLI's words.
 fn unknown(why: Unknown) -> String {
-    format!("the protocol of this BMS is not known: {}", why.text(false))
+    format!("the protocol of this BMS is not known: {}. {}", why.text(false), tell_us())
 }
 
 /// What the lock says of a request, in the CLI's words.
 fn closed(why: Closed) -> String {
-    format!("not sent: {}", why.text(false))
+    let said = format!("not sent: {}", why.text(false));
+    if let Closed::Unknown(_) = why { format!("{said} {}", tell_us()) } else { said }
 }
 
 /// A Careful or Service field's consequence, printed before the write is confirmed.
@@ -1398,7 +1418,7 @@ mod tests {
         let (set, cmd, sent) = both(no_protocol(), true);
         for e in [set.unwrap_err(), cmd.unwrap_err()] {
             let why = "not sent: JK Pulse does not know the protocol of this BMS";
-            assert!(e.starts_with(why), "{e}");
+            assert!(e.starts_with(why) && e.contains(ISSUES), "{e}");
         }
         assert!(sent.is_empty(), "{sent:02X?}");
     }
@@ -1418,7 +1438,8 @@ mod tests {
         let (d, _codes) = ready(no_protocol());
         assert!(d.read(Block::Info).is_ok());
         let e = d.read(Block::Settings).unwrap_err();
-        assert!(e.starts_with("the protocol of this BMS is not known: "), "{e}");
+        let why = "the protocol of this BMS is not known: ";
+        assert!(e.starts_with(why) && e.contains(ISSUES), "{e}");
     }
 
     /// The keys of `info`'s lines.
@@ -1531,7 +1552,8 @@ mod tests {
     }
 
     /// Of a BMS of an unknown protocol `info` prints the model and the versions and ends with the
-    /// reason; `get` of a reading ends with it too, also of one an info frame holds elsewhere.
+    /// reason and where to write; `get` of a reading ends with them too, also of one an info
+    /// frame holds elsewhere.
     #[test]
     fn an_unknown_protocol_leaves_the_model_and_the_versions() {
         let (d, _codes) = ready(no_protocol());
@@ -1539,9 +1561,13 @@ mod tests {
         assert_eq!(keys_of(&lines), ["model", "hardware_version", "firmware_version"]);
         assert!(lines[0] == "model = JK-PB2A16S20P", "{}", lines[0]);
         let why = "the protocol of this BMS is not known: It gives its protocol the number 3";
-        assert!(ok.unwrap_err().starts_with(why));
+        let private = "without the Bluetooth name and address";
+        let told = |e: String| {
+            e.starts_with(why) && e.contains(ISSUES) && e.contains(private)
+        };
+        assert!(told(ok.unwrap_err()));
         for k in ["soc", "cell_ovp", "uart1_protocol"] {
-            assert!(get_lines(&d, &[known(k).unwrap()]).unwrap_err().starts_with(why), "{k}");
+            assert!(told(get_lines(&d, &[known(k).unwrap()]).unwrap_err()), "{k}");
         }
         assert_eq!(get_lines(&d, &[known("model").unwrap()]).unwrap(), lines[..1]);
     }

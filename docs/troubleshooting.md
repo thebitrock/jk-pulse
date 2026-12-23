@@ -35,6 +35,17 @@ A battery that has connected since the window was opened is always retried. On t
 `jkpulse` stops at such an error at once and prints the system's words, unless a link to the battery
 opened in an earlier try of the same command (`watch` keeps trying after its first session).
 
+## "The protocol of this BMS is not known"
+
+JK Pulse tells the protocol from the device's own frames. When they do not agree, or name a protocol
+it does not know, it reads the model and the versions and nothing more, and changes nothing: a value
+read by the wrong protocol would be a wrong value. In the window only the Device page has something to
+show, and `jkpulse info` prints the model, the versions and the reason.
+
+Please tell us about such a BMS at <https://github.com/thebitrock/jk-pulse/issues>: the model, the
+versions and the reason. Leave out its Bluetooth name and address: `jkpulse info` prints them in its
+first line, "connecting to …".
+
 ## Linux
 
 - `bluetoothd` must be running (`systemctl status bluetooth`) and the adapter on: `bluetoothctl show`
@@ -45,9 +56,8 @@ opened in an earlier try of the same command (`watch` keeps trying after its fir
   normal user may open it). It still needs `bluetoothd` for the adapter and for the search.
 - **A link that drops in its first seconds** is a weak signal meeting a short timeout: the kernel opens
   a Bluetooth LE link with a supervision timeout of 420 ms, and the BMS asks for 5 s only about three
-  seconds after the connection. Raise the default in `/etc/bluetooth/main.conf`. This should let the first
-  seconds survive; it has not yet been measured with JK Pulse, and whether the setting reaches JK Pulse's own
-  socket is still open:
+  seconds after the connection. Raising the default in `/etc/bluetooth/main.conf` may help the link
+  through its first seconds:
 
   ```ini
   [LE]
@@ -64,11 +74,11 @@ opened in an earlier try of the same command (`watch` keeps trying after its fir
 
 - The program is not signed, so SmartScreen warns: choose to run it anyway.
 - Bluetooth must be on in the system settings.
-- The Windows build has not been run against a BMS yet. If scanning or connecting fails, open an issue
-  (<https://github.com/thebitrock/jk-pulse/issues>) with what you saw.
+- Tell us how scanning, connecting and reading work on your computer, and what fails:
+  <https://github.com/thebitrock/jk-pulse/issues>.
 - JK Pulse talks to the module through Windows' own Bluetooth GATT interface, so a module with two
   `FFE1` characteristics (some newer ones: one to write to, one to notify with) should work as on
-  Linux. Neither has been seen on such a module yet.
+  Linux. If you have such a module, tell us how it works there.
 
 ## macOS
 
@@ -76,16 +86,18 @@ opened in an earlier try of the same command (`watch` keeps trying after its fir
   Bluetooth).
 - The program is not signed or notarized: allow it once with `xattr -d com.apple.quarantine jkpulse`.
 - The id `scan` shows is a CoreBluetooth UUID, not an address.
-- The macOS build has not been run against a BMS yet.
+- Tell us how scanning, connecting and reading work on your Mac, and what fails:
+  <https://github.com/thebitrock/jk-pulse/issues>.
 - A module with two `FFE1` characteristics (some newer ones) does not work on macOS yet: the
   Bluetooth library JK Pulse uses there keeps one characteristic per UUID. It says "this module has
   separate write and notify FFE1 characteristics", the row turns red with an explanation and JK
-  Pulse stops trying. On Linux and Windows such a module should work (not seen yet).
+  Pulse stops trying. On Linux and Windows such a module should work.
 
 ## Still stuck
 
 Open an issue at <https://github.com/thebitrock/jk-pulse/issues> with your system, the BMS model and firmware (the Overview page shows them), and what
-the window or `jkpulse scan` said. Leave out the BMS's serial number and passcodes.
+the window or `jkpulse scan` said. Leave out the BMS's serial number and passcodes, its
+Bluetooth name and address.
 
 The protocol itself, with what was seen on a device, is written down at
 [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).

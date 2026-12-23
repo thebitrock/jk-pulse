@@ -30,6 +30,7 @@ pub struct Alarm {
 /// `None` in a reading: this BMS does not send it (`Frame::reports`); the page has «—» there.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Overview {
+    /// `None` (a JK04 balancer): the page is about the cells instead of the charge.
     pub soc: Option<f64>,
     pub flow: Option<Flow>,
     pub volts: Option<f64>,

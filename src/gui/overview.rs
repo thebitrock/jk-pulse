@@ -1,14 +1,16 @@
 //! The Overview page as the approved mock-up: the SOC card and the temperatures left; cells,
-//! capacity, switches, charge stage, cycles and alarms right, the model line below them.
+//! capacity, switches, charge stage, cycles and alarms right, the model line below them. A device
+//! that sends no charge level (a JK04 balancer) has a page of its own: how far its cells are apart
+//! and what it does about it.
 
 use super::help;
 use super::i18n::{Lang, signed};
-use super::model::{self, Cells, Flow, Overview};
+use super::model::{self, Balance, Cell, Cells, Flow, Overview};
 use super::theme::{
     self, GAP, Pal, big_value, bold, card, note, pill, separator, two_cols, value,
 };
 use eframe::egui::{
-    self, Align, CursorIcon, FontFamily, FontId, Label, Layout, Margin, Rect, RichText,
+    self, Align, Color32, CursorIcon, FontFamily, FontId, Label, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, pos2, vec2,
 };
 use jkpulse::frame::Frame;
@@ -25,13 +27,21 @@ pub fn show(
 ) -> bool {
     let (o, c) = (model::overview(t, s), model::cells(t));
     let mut to_cells = false;
-    let left = |ui: &mut egui::Ui| {
-        card(ui, p, |ui| soc(ui, p, l, &o));
-        ui.add_space(GAP);
-        card(ui, p, |ui| temps(ui, p, l, &o));
+    let left = |ui: &mut egui::Ui| match o.soc {
+        Some(percent) => {
+            card(ui, p, |ui| soc(ui, p, l, &o, percent));
+            ui.add_space(GAP);
+            card(ui, p, |ui| temps(ui, p, l, &o));
+        }
+        None => card(ui, p, |ui| spread(ui, p, l, &o, &c)),
     };
     let right = |ui: &mut egui::Ui| {
-        card(ui, p, |ui| to_cells = state(ui, p, l, &o, &c));
+        card(ui, p, |ui| {
+            to_cells = match o.soc {
+                Some(_) => state(ui, p, l, &o, &c),
+                None => extremes(ui, p, l, &c),
+            }
+        });
         ui.add_space(GAP);
         card(ui, p, |ui| about(ui, p, l, &o, info));
     };
@@ -44,8 +54,89 @@ fn or_dash<T>(v: Option<T>, words: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| "—".into(), words)
 }
 
+/// The large number with its unit; right of it `word` in `color` and `under` below that.
+fn head(
+    ui: &mut egui::Ui,
+    p: Pal,
+    [number, unit]: [&str; 2],
+    word: &str,
+    color: Color32,
+    under: Option<&str>,
+) {
+    ui.horizontal(|ui| {
+        let number = RichText::new(number).size(86.0).family(bold());
+        ui.label(number.color(p.text));
+        ui.label(RichText::new(unit).size(34.0).color(p.text));
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            // The word and the line under it as one block, centred on the numeral's row.
+            let rh = |size, fam| ui.ctx().fonts_mut(|f| f.row_height(&FontId::new(size, fam)));
+            let mut h = rh(19.0, bold());
+            if under.is_some() {
+                h += ui.spacing().item_spacing.y + rh(13.5, FontFamily::Proportional);
+            }
+            let size = vec2(ui.available_width(), h);
+            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Max), |ui| {
+                ui.label(RichText::new(word).size(19.0).family(bold()).color(color));
+                if let Some(t) = under {
+                    note(ui, p, t, 13.5);
+                }
+            });
+        });
+    });
+}
+
+/// A balancer's first card: the difference between its cells, what it does about it; the pack
+/// voltage, the average cell and the balance current.
+fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
+    let (word, color) = match c.balancing {
+        true => (l.t("Balancing", "Балансує"), p.warn),
+        false => (l.t("Balancer idle", "Балансир чекає"), p.muted),
+    };
+    let way = match c.balance {
+        Balance::MaxDischarging => {
+            Some(l.t("Discharging the highest cell", "Розряджає найвищу комірку"))
+        }
+        Balance::MinCharging => Some(l.t("Charging the lowest cell", "Заряджає найнижчу комірку")),
+        Balance::Off | Balance::On => None,
+    };
+    head(ui, p, [&format!("{:.0}", c.spread_mv), l.unit("mV")], word, color, way);
+    ui.add_space(14.0);
+    ui.columns(3, |cols| {
+        let room = help::SIZE + cols[0].spacing().item_spacing.x;
+        let volts = or_dash(o.volts, |v| format!("{v:.2} {}", l.unit("V")));
+        let average = format!("{:.3} {}", c.avg, l.unit("V"));
+        let amps = format!("{} {}", signed(c.balance_a, 2), l.unit("A"));
+        for (ui, (name, v, key)) in cols.iter_mut().zip([
+            (l.t("Voltage", "Напруга"), volts, "pack_voltage"),
+            (l.t("Average cell", "Середня комірка"), average, "cell_average"),
+            (l.t("Balance current", "Струм балансування"), amps, "balance_current"),
+        ]) {
+            big_value(ui, p, name, v, room, |ui, r| help::beside(ui, p, l, key, r));
+        }
+    });
+}
+
+/// A balancer's second card: the cells as bars, the highest and the lowest one (no row for one
+/// the device does not name); true when the cells row was clicked.
+fn extremes(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) -> bool {
+    let of = |f: fn(&Cell) -> bool| c.cells.iter().find(|x| f(x));
+    let rows = [
+        (l.t("Highest cell", "Найвища комірка"), "cell_max_index", of(|x| x.is_max)),
+        (l.t("Lowest cell", "Найнижча комірка"), "cell_min_index", of(|x| x.is_min)),
+    ];
+    let rows: Vec<_> = rows.into_iter().filter_map(|(n, key, x)| Some((n, key, x?))).collect();
+    let go = cells_row(ui, p, l, c, rows.is_empty());
+    for (i, (name, key, x)) in rows.iter().enumerate() {
+        help::row(ui, p, l, name, key, i + 1 == rows.len(), |ui| {
+            let n = format!("{}{} · {:.3} {}", l.t("#", "№"), x.n, x.volts, l.unit("V"));
+            value(ui, p, n);
+        });
+    }
+    go
+}
+
 /// SOC, the flow and the time to full or empty under it, the battery, V / A / W.
-fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
+fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, percent: f64) {
     let (flow, eta) = match o.flow {
         Some(Flow::Charging) => (l.t("Charging", "Заряджається"), l.t("to full", "до повного")),
         Some(Flow::Discharging) => {
@@ -55,32 +146,13 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
         None => ("—", ""),
     };
     let eta = o.time_left.map(|d| format!("{eta} ≈ {}", l.dur(d)));
-    ui.horizontal(|ui| {
-        let soc = RichText::new(or_dash(o.soc, |n| format!("{n:.0}"))).size(86.0).family(bold());
-        ui.label(soc.color(p.text));
-        ui.label(RichText::new("%").size(34.0).color(p.text));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            // The flow and the time as one block, centred on the numeral's row.
-            let rh = |size, fam| ui.ctx().fonts_mut(|f| f.row_height(&FontId::new(size, fam)));
-            let mut h = rh(19.0, bold());
-            if eta.is_some() {
-                h += ui.spacing().item_spacing.y + rh(13.5, FontFamily::Proportional);
-            }
-            let size = vec2(ui.available_width(), h);
-            ui.allocate_ui_with_layout(size, Layout::top_down(Align::Max), |ui| {
-                ui.label(RichText::new(flow).size(19.0).family(bold()).color(p.muted));
-                if let Some(e) = &eta {
-                    note(ui, p, e, 13.5);
-                }
-            });
-        });
-    });
-    // The battery: a body with the SOC's fill (none without a SOC), a terminal at the right.
+    head(ui, p, [&format!("{percent:.0}"), "%"], flow, p.muted, eta.as_deref());
+    // The battery: a body with the SOC's fill, a terminal at the right.
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
     let body = Rect::from_min_max(r.min, pos2(r.max.x - 7.0, r.max.y));
     ui.painter().rect_stroke(body, 7, Stroke::new(2.0, p.text), StrokeKind::Inside);
     let inner = body.shrink(5.0);
-    let fill = (o.soc.unwrap_or(0.0).clamp(0.0, 100.0) / 100.0) as f32;
+    let fill = (percent.clamp(0.0, 100.0) / 100.0) as f32;
     let fill = Rect::from_min_size(inner.min, vec2(inner.width() * fill, inner.height()));
     ui.painter().rect_filled(fill, 3, p.bar);
     let terminal = Rect::from_center_size(pos2(r.max.x - 2.5, r.center().y), vec2(5.0, 12.0));
@@ -124,15 +196,21 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     });
 }
 
-/// The right card's rows; true when the cells row was clicked.
-fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
+/// The cells row: the bars, the difference, the way to the Cells page; true when clicked.
+fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool) -> bool {
     let mut go = false;
-    help::row(ui, p, l, l.t("Cells", "Комірки"), "cell_delta", false, |ui| {
+    help::row(ui, p, l, l.t("Cells", "Комірки"), "cell_delta", last, |ui| {
         let more = Label::new(RichText::new("›").size(18.0).color(p.muted)).sense(Sense::click());
         go |= ui.add(more).on_hover_cursor(CursorIcon::PointingHand).clicked();
         value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
         go |= mini_cells(ui, p, c).on_hover_cursor(CursorIcon::PointingHand).clicked();
     });
+    go
+}
+
+/// The right card's rows; true when the cells row was clicked.
+fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
+    let go = cells_row(ui, p, l, c, false);
     help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
         let n = |v| or_dash(v, |n: f64| format!("{n:.1}"));

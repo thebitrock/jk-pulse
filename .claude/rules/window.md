@@ -110,6 +110,9 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
   Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
   `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a
   balancer switched off, these also `min-…`). Clicks are ignored during a shot run.
+- Off the desktop and much faster (111 shots in 45 s), from a script that sets the variables and starts
+  the program: `dbus-run-session -- mutter --headless --wayland --no-x11 --virtual-monitor 1600x1000 --
+  SCRIPT`.
 - After a change to a page, take its shots, convert (`magick X.ppm -resize 50% X.png`) and look at them
   before saying it is done: cut text, wrapped tabs and overlaps are only seen there.
 - Tests that drive the UI build an `egui::Context`, run frames with synthetic input and read the shapes

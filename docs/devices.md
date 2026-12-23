@@ -50,8 +50,7 @@ What an older firmware does not send is not shown, and a setting that is not sen
 | 14 | charge stage | none for this reason |
 | 15 and newer | nothing for this reason | none for this reason |
 
-The SOC 100 % and 0 % voltages, cell RCV and cell RFV are also left out by any firmware that sends
-them as 0 V. Firmware 12 and 13 have no published frames: they are treated as 11.
+Firmware 12 and 13 have no published frames: they are treated as 11.
 
 ### JK02_24S (firmware 10 and older)
 

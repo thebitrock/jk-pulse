@@ -473,7 +473,8 @@ impl Field {
                 let holds = |f: &&Field| f.write.as_ref().is_some_and(|w| w.chain == Some(i));
                 Some((CHAIN[i as usize], sent(FIELDS.iter().find(holds)?, settings)?))
             };
-            // The nearest place on either side that this BMS sends.
+            // The nearest place on either side that this BMS sends; 0 V is no threshold.
+            let at = |i| at(i).filter(|x| x.1 > 0.0);
             let (this, unit) = (CHAIN[k as usize], self.unit);
             if let Some((low, other)) = (0..k).rev().find_map(at).filter(|x| x.1 >= n) {
                 out.push(Warning::Chain { low, high: this, other, unit });
@@ -1842,6 +1843,24 @@ mod tests {
             "cell_ovp"] {
             assert_eq!(texts(key, num(key, &s)), [""; 0], "{key}");
         }
+        // Sent at 0 V, a neighbour is no threshold either (issue #63).
+        let mut z = settings();
+        for key in ["soc_100_voltage", "soc_0_voltage", "cell_rcv", "cell_rfv"] {
+            z[byte(Block::Settings, field(key).unwrap().addr)..][..4].fill(0);
+        }
+        let on_zeros = |key, n| {
+            let f = field(key).unwrap();
+            let rule = |w: &Warning| w.text(false).split(" (").next().unwrap().to_owned();
+            let w = f.warnings(&Value::Num(n), &z.into(), &info().into());
+            w.iter().map(rule).collect::<Vec<_>>()
+        };
+        for key in ["power_off_voltage", "cell_uvp", "cell_uvp_recovery", "cell_ovp_recovery",
+            "cell_ovp"] {
+            assert_eq!(on_zeros(key, num(key, &z)), [""; 0], "{key}");
+        }
+        assert_eq!(on_zeros("cell_rcv", 3.5), [""; 0]);
+        assert_eq!(on_zeros("cell_rcv", 3.7), ["Breaks the rule RCV < OVP"]);
+        assert_eq!(on_zeros("cell_uvp", 3.3), ["Breaks the rule UVP < UVP recovery"]);
         // 19.30 sends them all: the same as frames taken as they stand.
         for (key, v) in [("cell_uvp", "3.3"), ("cell_rcv", "3.7"), ("cell_ovp", "3.4")] {
             let n = v.parse().unwrap();

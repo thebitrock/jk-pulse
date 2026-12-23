@@ -61,9 +61,8 @@ own file; the program calls them through `Protocol`:
   `super::sealed`, which makes the sum good. `None`: the frame cannot be read and is dropped whole.
   JK02_32S passes byte for byte.
 - `reports(f: &Field, frame: &[u8; 300]) -> bool`: whether the device sends the field at all; `frame` is the
-  translated frame of the field's block (for some fields 0 means "not sent"). JK02_32S also gets the
-  firmware's major number, which `Protocol::Jk02_32s` carries. What is not sent is 0 in the translated
-  frame, so ask before showing it.
+  translated frame of the field's block. JK02_32S also gets the firmware's major number, which
+  `Protocol::Jk02_32s` carries. What is not sent is 0 in the translated frame, so ask before showing it.
 - All three are written. The two older ones read no frame whose type is not 1, 2 or 3 (`None`).
 - Their tests take the raw frames with `super::tests::vector("jk02_24s-10.07-telemetry")`.
 
@@ -106,7 +105,8 @@ What a firmware does not send is 0 in the frame, or something else: on 11.17 a h
   (`4810c26`) does not read them: neither says that the 0 is a value. ○: one info frame of 11.x.
 - `max_cells` is 0 on 14.20 and 15.38 too and still reported there; 16 on 19.27 and 19.30.
 - From 15: `charge_stage`, `charge_stage_time`. Every other field: always.
-- `soc_100_voltage`, `soc_0_voltage`, `cell_rcv` and `cell_rfv` at 0 are not sent, whatever the firmware.
+- `soc_100_voltage`, `soc_0_voltage`, `cell_rcv` and `cell_rfv` go by the firmware alone: from 14 a 0 is shown
+  as 0.000 V and can be written over (the owner's decision of 2026-12-24, issue #63).
 - Seen: ✔ telemetry of 11.17, 14.20, 15.38, 19.27, 19.30; ✔ settings of 11.17, 11.26, 19.27, 19.30.
   ○ The settings from 14 (no settings frame of 14.20 or 15.38 was published) and the charge stage from
   15 (0 on the 15.38 capture; aiobmsble reads it from there). ? Firmware 12 and 13: no capture.

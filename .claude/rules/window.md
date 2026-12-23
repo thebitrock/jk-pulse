@@ -34,14 +34,18 @@ An older BMS and an older firmware send only a part of the field table; the rest
   average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`). Charts
   need no rule of their own: the hub's history has NaN for what is not sent, and a plot without a value is
   not drawn.
+- The highest and the lowest cell are found among the voltages shown (`values::extremes`, `watch` too), not
+  taken from the device's indexes, which may name others (10.07, 11.17); `get` and the CSV keep the indexes.
+  The difference stays the device's own number, so it may differ from them by a few mV. The balance current
+  is worded in one place, with its sign, in A (`Cells::balance_amps`).
 - The balancer at rest reads «Balancer off» when `balancer_enable` is 0, else "idle"
   (`model::Cells::balancer_off`): both Overviews and Cells take it from there. What the device does
   wins over its switch, and without the settings, or the field in them, it is "idle".
 - The model's line (Overview, Device) names an older protocol: «JK02_24S», «JK04» (`model::older`); nothing for
   the usual one.
 - An unknown protocol has an info frame only: the Device page shows it with the reason, every other page says
-  so with the address of the repository's issues (plain text: eframe is built without what opens links, and
-  the feature would bring a crate). Charts stay reachable while a CSV is recorded, for its Stop.
+  so; all with the address of the repository's issues (plain text: eframe is built without what opens
+  links, and the feature would bring a crate). Charts stay reachable while a CSV is recorded, for its Stop.
 - `Hub::demo` tells and translates raw vectors as `drive` does it: `vector_hub!("jk02_24s-10.07")` in
   `gui/mod.rs`. `pages_show_only_what_the_device_sends` draws every page for 10.07, 7.1, JK04 3.3 and 8.0
   (`balancer_hub`) and 11.17: a new row needs nothing more. Seen on the vectors only, not on an older device.

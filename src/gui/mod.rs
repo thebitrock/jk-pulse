@@ -442,8 +442,16 @@ impl App {
 /// Where to write about a BMS whose protocol is not known.
 const ISSUES: &str = "github.com/thebitrock/jk-pulse/issues";
 
-/// The pages of a device whose protocol is not known: none but Device has something to show. The
-/// address is plain text, to select: eframe is built without what opens a link.
+/// `text`, and the address to write to about an unknown protocol: plain text, to select (eframe
+/// is built without what opens a link).
+fn tell_us(ui: &mut egui::Ui, p: Pal, text: &str) {
+    note(ui, p, text, 14.5);
+    ui.add_space(6.0);
+    let to = RichText::new(ISSUES).size(14.5).family(bold()).color(p.text);
+    ui.add(egui::Label::new(to).selectable(true));
+}
+
+/// The pages of a device whose protocol is not known: none but Device has something to show.
 fn unknown_protocol(ui: &mut egui::Ui, p: Pal, l: Lang) {
     let t = l.t(
         "JK Pulse does not know the protocol of this BMS yet, so it cannot show its readings. \
@@ -451,10 +459,7 @@ fn unknown_protocol(ui: &mut egui::Ui, p: Pal, l: Lang) {
         "JK Pulse ще не знає протоколу цієї BMS, тому не може показати її дані. Напишіть нам про \
          неї, вказавши модель і версії зі сторінки «Пристрій»:",
     );
-    note(ui, p, t, 14.5);
-    ui.add_space(6.0);
-    let to = RichText::new(ISSUES).size(14.5).family(bold()).color(p.text);
-    ui.add(egui::Label::new(to).selectable(true));
+    tell_us(ui, p, t);
 }
 
 /// W-6: why the device the pages show cannot change now: the window's write or command was sent
@@ -2380,7 +2385,6 @@ mod tests {
             for (page, e, go) in [
                 (Page::Settings, write, "Write"),
                 (Page::Service, demo_cmd("restart", "", &name_typed), "Run"),
-                (Page::Device, demo_cmd("clock", "", &name_typed), "Run"),
             ] {
                 if name == "unknown" {
                     continue;
@@ -2393,6 +2397,11 @@ mod tests {
                 let e = app.edit.take().expect("still open");
                 assert_eq!(e.stage, Stage::Editing, "{name}, {page:?}");
             }
+            // The clock's Sync has no card there, an edit of it no Run.
+            (app.page, app.edit) = (Page::Device, Some(demo_cmd("clock", "", &name_typed)));
+            drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            assert!(!all.iter().any(|(t, _)| t == "Run"), "{name}: {all:?}");
             assert!(app.hub.devices[0].last_sent.is_none(), "{name}: nothing sent");
         }
     }
@@ -2425,8 +2434,8 @@ mod tests {
         }
     }
 
-    /// A BMS of an unknown protocol: every page but Device says so and where to write, in both
-    /// languages; Device has the model, the versions and the reason, and no clock.
+    /// A BMS of an unknown protocol: every page says so and where to write, in both languages;
+    /// Device also has the model, the versions and the reason, and no clock.
     #[test]
     fn unknown_protocol_shows_the_device_page_only() {
         let ctx = egui::Context::default();
@@ -2437,7 +2446,7 @@ mod tests {
                 app.page = page;
                 let all = drawn(&ctx, &mut app);
                 assert!(!all.contains("Чекаю") && !all.contains("Waiting"), "{page:?}: {all}");
-                assert_eq!(all.contains(ISSUES), page != Page::Device, "{page:?}: {all}");
+                assert!(all.contains(ISSUES), "{page:?}: {all}");
             }
             app.page = Page::Device;
             let all = drawn(&ctx, &mut app);
@@ -2484,7 +2493,7 @@ mod tests {
         let mut app = App::with(Lang::En, Page::Settings, hub, Some(0));
         let why = settings::closed(&app.hub.devices[0]).unwrap().text(false);
         let hovers = [(Page::Settings, "Edit"), (Page::Service, "Run…")];
-        for (page, button) in hovers.into_iter().chain([(Page::Device, "Sync to this PC…")]) {
+        for (page, button) in hovers.into_iter().chain([(Page::Device, "Edit")]) {
             app.page = page;
             drawn_at(&ctx, &mut app, WHOLE, vec![]);
             let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
@@ -2495,6 +2504,27 @@ mod tests {
                 said = all.iter().filter(|(t, _)| *t == why).count();
             }
             assert_eq!(said, 2, "{page:?}: above the page and by the button");
+        }
+    }
+
+    /// The Device page: a Clock card where the clock is sent or can be set (11.17 only sets it),
+    /// none on a BMS that does neither; the address to write to for an unknown protocol only.
+    #[test]
+    fn the_device_page_has_no_dead_clock() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (name, hub, clock, address) in [
+            ("19.30", demo_hub(), true, false),
+            ("32S 11.17", vector_hub!("v11.17"), true, false),
+            ("24S 10.07", vector_hub!("jk02_24s-10.07"), false, false),
+            ("JK04 8.0", balancer_hub(), false, false),
+            ("unknown", unknown_hub(), false, true),
+        ] {
+            let mut app = App::with(Lang::En, Page::Device, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            assert_eq!(all.lines().any(|t| t == "Clock"), clock, "{name}: {all}");
+            assert_eq!(all.contains("This PC, UTC"), clock, "{name}: {all}");
+            assert_eq!(all.contains(ISSUES), address, "{name}: {all}");
         }
     }
 

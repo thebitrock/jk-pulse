@@ -56,7 +56,7 @@ that pin them.
 ## Device and Service pages
 
 - A BMS that does not send its clock (firmware before 14, the older protocols) has no BMS row and no drift on
-  the Device page; Sync stays where the BMS can be written to.
+  the Device page; Sync stays where the BMS can be written to, and where it cannot there is no Clock card.
 - The clock's Sync on the Device page always sends the PC's time now (no input there); the Service page's
   own `clock` row takes a chosen time. The drift is shown against the PC's clock on the UTC+8 base
   (`fields.md`).

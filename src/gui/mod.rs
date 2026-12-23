@@ -1500,7 +1500,7 @@ fn shot_list() -> Vec<Shot> {
 
 /// Debug builds only: `JKPULSE_SHOTS=<dir>` takes the shots of `shot_list` (a PPM each), then
 /// closes. `JKPULSE_SHOTS_ONLY=<a>,<b>` takes only those whose names contain `a` or `b` (all of
-/// them take half an hour).
+/// them take half an hour in a window on the desktop: `tools/shots.sh` runs them off it).
 #[cfg(debug_assertions)]
 impl App {
     fn shots(&mut self, ctx: &egui::Context) {

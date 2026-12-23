@@ -2,6 +2,7 @@
 //! telemetry key. Nothing of the settings or of frame 0x03 (passcodes, serial, names) goes in.
 
 use crate::fields::{Block, FIELDS, Field};
+use crate::frame::Frame;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::Path;
@@ -24,9 +25,13 @@ pub fn header() -> String {
     std::iter::once("time").chain(keys).collect::<Vec<_>>().join(",")
 }
 
-/// One row: unix time, then every telemetry value as a plain number (`NA`: no sensor).
-pub fn row(unix_secs: f64, telemetry: &[u8; 300]) -> String {
+/// One row: unix time, then every telemetry value as a plain number (`NA`: no sensor). The
+/// cell of a field the BMS does not send is empty: a 0 there would be no reading.
+pub fn row(unix_secs: f64, telemetry: &Frame) -> String {
     let plain = |f: &Field| {
+        if !telemetry.reports(f) {
+            return String::new();
+        }
         let s = f.show(telemetry, false);
         s.strip_suffix(f.unit).unwrap_or(&s).trim_end().to_string()
     };
@@ -37,11 +42,13 @@ pub fn row(unix_secs: f64, telemetry: &[u8; 300]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fields::{Block, FIELDS, field};
+    use crate::fields::{Block, FIELDS, byte, field};
+    use crate::proto::{Protocol, tests::vector};
+    use std::collections::HashMap;
     use std::io::ErrorKind;
 
-    fn telemetry() -> [u8; 300] {
-        *include_bytes!("../tests/vectors/v19.30-telemetry.bin")
+    fn telemetry() -> Frame {
+        Frame::from(*include_bytes!("../tests/vectors/v19.30-telemetry.bin"))
     }
 
     #[test]
@@ -57,7 +64,7 @@ mod tests {
         for k in ["bt_passcode", "setup_passcode", "serial", "bt_name", "cell_ovp", "model"] {
             assert!(!cols.contains(&k), "{k}");
         }
-        // A row has a value under every column: plain numbers, no units.
+        // A V19.30 row has a value under every column: plain numbers, no units.
         let r = row(1_766_000_000.25, &telemetry());
         let vals: Vec<&str> = r.split(',').collect();
         assert_eq!(vals.len(), cols.len());
@@ -74,7 +81,44 @@ mod tests {
         // A telemetry frame of zeros has as many fields too: the count never depends on the data.
         let mut zeros = [0; 300];
         zeros[4] = Block::Telemetry as u8;
-        assert_eq!(row(0.0, &zeros).split(',').count(), cols);
+        assert_eq!(row(0.0, &Frame::from(zeros)).split(',').count(), cols);
+    }
+
+    /// What the BMS does not send is an empty cell, never a zero, and the columns stay; a sensor
+    /// that is not connected is still `NA`. A V19.30 sends everything.
+    #[test]
+    fn what_is_not_sent_is_an_empty_cell() {
+        let head = header();
+        let cells = |name: &str, p: Protocol| {
+            let raw = Frame::from(vector(&format!("{name}-telemetry")));
+            let r = row(0.0, &p.translate(raw).unwrap().from_device(Ok(p)));
+            assert_eq!(r.split(',').count(), head.split(',').count(), "{name}");
+            let r = r.split(',').map(String::from);
+            head.split(',').map(String::from).zip(r).collect::<HashMap<_, _>>()
+        };
+        let empty = |c: &HashMap<String, String>, keys: &[&str], want: bool| {
+            for k in keys {
+                assert_eq!(c[*k].is_empty(), want, "{k}: {:?}", c[*k]);
+            }
+        };
+        let c = cells("jk02_24s-10.07", Protocol::Jk02_24s);
+        empty(&c, &["cell_25", "rtc", "temperature_3", "heater_current", "charge_stage"], true);
+        empty(&c, &["cell_01", "cell_24", "pack_current", "soc", "mos_temperature"], false);
+        let c = cells("jk04-3.3", Protocol::Jk04);
+        empty(&c, &["pack_current", "pack_power", "soc", "mos_temperature", "alarms"], true);
+        empty(&c, &["cell_01", "pack_voltage", "cell_delta", "cell_min_index"], false);
+        let c = cells("v11.17", Protocol::Jk02_32s { firmware: 11 });
+        empty(&c, &["heater_current", "temperature_3", "rtc", "charge_stage"], true);
+        // Cells the mask does not name (this pack has 8) are sent, as 0.
+        empty(&c, &["cell_32", "pack_current", "temperature_1", "alarms"], false);
+        let c = cells("v19.30", Protocol::Jk02_32s { firmware: 19 });
+        let untold = row(0.0, &telemetry());
+        assert!(head.split(',').zip(untold.split(',')).all(|(k, v)| !v.is_empty() && c[k] == v));
+        let mut t = vector("v19.30-telemetry");
+        let at = byte(Block::Telemetry, field("temperature_2").unwrap().addr);
+        t[at..at + 2].copy_from_slice(&(-2000i16).to_le_bytes());
+        let i = head.split(',').position(|k| k == "temperature_2").unwrap();
+        assert_eq!(row(0.0, &Frame::from(t)).split(',').nth(i), Some("NA"));
     }
 
     #[test]

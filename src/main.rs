@@ -30,7 +30,8 @@ const USAGE: &str = "usage:
   jkpulse keys                          every field key and command
   jkpulse keys KEY                      one key's help: what it is and does, then its range,
                                         write guard, register and code
-  jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
+  jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04), then device
+                                        info and settings, a line each: `key = value`,
                                         a code with its name: `port_switch = 0 (CAN)`; the
                                         value is the first word after `= `
   jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
@@ -47,10 +48,15 @@ NAME: the device's advertised name or its id, as `scan` shows them; exactly one 
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
---csv FILE      a new file: an existing one is refused, never overwritten
+--csv FILE      a new file: an existing one is refused, never overwritten. An empty cell: the BMS
+                does not send that value; NA: a temperature sensor that is not connected
 --confirm KEY   needed by a Careful field, by any write with a warning and by a command this
                 BMS does not list
 --service NAME  the device's advertised name: needed by a Service field and by every command
+What a BMS does not send (an older one sends less) is never printed as 0: info and watch leave it
+out, and get of it prints nothing and fails. Of a BMS whose protocol is not known, info prints the
+model, the versions and the reason, with exit status 1; watch, and get of a reading, end with the
+reason and 1 too.
 Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing.
 info, get, set and cmd try a failing connect up to 4 times, 2 s apart (a weak signal often kills
 the first seconds of a link); watch keeps trying until Ctrl-C. A NAME that matches no device or
@@ -362,8 +368,8 @@ impl Dev {
         self.next(left)
     }
 
-    fn frame(&self, b: Block) -> Option<&[u8; 300]> {
-        self.frames[b as usize - 1].as_deref()
+    fn frame(&self, b: Block) -> Option<&Frame> {
+        self.frames[b as usize - 1].as_ref()
     }
 
     /// What the device speaks, or why that is not known: as its frames say (`drive` told it).
@@ -371,9 +377,25 @@ impl Dev {
         self.frames.iter().flatten().find_map(Frame::protocol)
     }
 
+    /// `info`'s and `get`'s line for `f` (`line`); `Err` when the BMS does not send it.
+    fn line(&self, f: &Field, reveal: bool) -> Result<String, String> {
+        let frame = self.read(f.block)?;
+        if frame.reports(f) {
+            return Ok(line(f, frame, reveal));
+        }
+        let speaks = match self.protocol() {
+            Some(Ok(p)) => p.to_string(),
+            Some(Err(why)) => return Err(unknown(why)),
+            None => "protocol not told".into(),
+        };
+        let version = known("firmware_version")?;
+        let firmware = version.show(self.read(Block::Info)?, false);
+        Err(format!("{}: this BMS does not report it ({speaks}, firmware {firmware})", f.key))
+    }
+
     /// `frame` of a block that was waited for; `Err` with the reason when the protocol is not
     /// known: only an info frame comes then.
-    fn read(&self, b: Block) -> Result<&[u8; 300], String> {
+    fn read(&self, b: Block) -> Result<&Frame, String> {
         self.frame(b).ok_or_else(|| match self.protocol() {
             Some(Err(why)) => unknown(why),
             _ => "the BMS did not send what was asked".into(),
@@ -382,7 +404,8 @@ impl Dev {
 
     /// The lock (`guard::writable`): whether `req` may go to this device at all.
     fn may_send(&self, req: &Request) -> Result<(), String> {
-        let (settings, info) = (self.frame(Block::Settings), self.frame(Block::Info));
+        let bytes = |b| self.frame(b).map(|f| &**f);
+        let (settings, info) = (bytes(Block::Settings), bytes(Block::Info));
         writable(req, self.protocol(), settings, info).map_err(closed)
     }
 
@@ -561,20 +584,46 @@ fn line(f: &Field, frame: &[u8; 300], reveal: bool) -> String {
 
 fn info(name: &str, reveal: bool) -> Result<(), String> {
     let d = connect_ready(name, &[Block::Settings, Block::Info], false)?;
-    for f in FIELDS.iter().filter(|f| f.block != Block::Telemetry) {
-        println!("{}", line(f, d.read(f.block)?, reveal));
+    let (lines, ok) = info_lines(&d, reveal);
+    for l in lines {
+        println!("{l}");
     }
-    Ok(())
+    ok
+}
+
+/// What `info` prints, and how it ends: the protocol and every field outside the telemetry that
+/// the BMS sends; of an unknown protocol the model and the versions, then `Err` with the reason.
+fn info_lines(d: &Dev, reveal: bool) -> (Vec<String>, Result<(), String>) {
+    let protocol = match d.protocol() {
+        Some(Ok(p)) => p,
+        told => {
+            let rows = ["model", "hardware_version", "firmware_version"];
+            let rows = rows.iter().filter_map(|k| d.line(field(k)?, reveal).ok()).collect();
+            let why = told.and_then(Result::err).map(unknown);
+            return (rows, Err(why.unwrap_or("the BMS did not send what was asked".into())));
+        }
+    };
+    let sent = |f: &&Field| {
+        f.block != Block::Telemetry && d.frame(f.block).is_some_and(|x| x.reports(f))
+    };
+    let rows = FIELDS.iter().filter(sent).filter_map(|f| d.line(f, reveal).ok());
+    (std::iter::once(format!("protocol = {protocol}")).chain(rows).collect(), Ok(()))
 }
 
 fn get(name: &str, keys: &[&str]) -> Result<(), String> {
     let fs = keys.iter().map(|k| known(k)).collect::<Result<Vec<_>, _>>()?;
-    let need: Vec<Block> = fs.iter().map(|f| f.block).collect();
+    // The info frame too: a refusal names the firmware.
+    let need: Vec<Block> = fs.iter().map(|f| f.block).chain([Block::Info]).collect();
     let d = connect_ready(name, &need, false)?;
-    for f in fs {
-        println!("{}", line(f, d.read(f.block)?, false));
+    for l in get_lines(&d, &fs)? {
+        println!("{l}");
     }
     Ok(())
+}
+
+/// What `get` prints: all of `fs`, or nothing and why when the BMS does not send one of them.
+fn get_lines(d: &Dev, fs: &[&Field]) -> Result<Vec<String>, String> {
+    fs.iter().map(|f| d.line(f, false)).collect()
 }
 
 fn set(
@@ -601,7 +650,7 @@ fn set_on(
     service: Option<&str>,
 ) -> Result<(), String> {
     d.may_send(&req)?;
-    let frames = (d.read(Block::Settings)?, d.read(Block::Info)?);
+    let frames = (&**d.read(Block::Settings)?, &**d.read(Block::Info)?);
     let (lines, ok) = before_set(f, v, frames, confirm, service, &d.found.name);
     for l in lines {
         println!("{l}");
@@ -787,35 +836,32 @@ fn reconnect_with<T>(
     with_retries(FOREVER, pause, |_| attempt().map_err(|f| f.text))
 }
 
-/// One telemetry frame in a line: pack V / A / W, SOC, cell min / max / delta, temperatures.
-fn watch_line(t: &[u8; 300]) -> String {
-    let show = |k: &str| field(k).map_or("?".into(), |f| f.show(t, false));
+/// One telemetry frame in a line: pack V / A / W, SOC, cell min / max / delta, temperatures. A
+/// part the BMS does not send is left out, and so is a temperature 1..5 with no sensor.
+fn watch_line(t: &Frame) -> String {
+    let sent = |k: &str| field(k).filter(|f| t.reports(f));
+    let show = |name: &str, k: &str| Some(format!("{name}{}", sent(k)?.show(t, false)));
     // The lowest / highest cell: its voltage and number (the frame gives its index from 0).
-    let cell = |k: &str| match field(k).map(|f| f.read(t)) {
-        Some(Value::Num(i)) => {
+    let cell = |name: &str, k: &str| match sent(k)?.read(t) {
+        Value::Num(i) => {
             let n = i as usize + 1;
-            format!("{} #{n}", show(&format!("cell_{n:02}")))
+            Some(format!("{} #{n}", show(name, &format!("cell_{n:02}"))?))
         }
-        _ => "?".into(),
+        Value::Text(_) => None,
     };
-    let mut line = format!(
-        "{}  {}  {}  SOC {}  min {}  max {}  delta {}  MOS {}",
-        show("pack_voltage"),
-        show("pack_current"),
-        show("pack_power"),
-        show("soc"),
-        cell("cell_min_index"),
-        cell("cell_max_index"),
-        show("cell_delta"),
-        show("mos_temperature"),
-    );
-    for i in 1..=5 {
-        let s = show(&format!("temperature_{i}"));
-        if s != "NA" {
-            line += &format!("  T{i} {s}");
-        }
-    }
-    line
+    let parts = [
+        show("", "pack_voltage"),
+        show("", "pack_current"),
+        show("", "pack_power"),
+        show("SOC ", "soc"),
+        cell("min ", "cell_min_index"),
+        cell("max ", "cell_max_index"),
+        show("delta ", "cell_delta"),
+        show("MOS ", "mos_temperature"),
+    ];
+    let sensors = (1..=5).map(|i| show(&format!("T{i} "), &format!("temperature_{i}")));
+    let sensors = sensors.filter(|s| !s.as_ref().is_some_and(|s| s.ends_with(" NA")));
+    parts.into_iter().chain(sensors).flatten().collect::<Vec<_>>().join("  ")
 }
 
 #[cfg(test)]
@@ -1068,7 +1114,7 @@ mod tests {
 
     #[test]
     fn watch_line_names_real_keys() {
-        let line = watch_line(&telemetry());
+        let line = watch_line(&Frame::from(telemetry()));
         assert!(!line.contains('?'), "{line}");
         assert!(line.contains("SOC") && line.contains(" V") && line.contains(" A"), "{line}");
     }
@@ -1373,5 +1419,130 @@ mod tests {
         assert!(d.read(Block::Info).is_ok());
         let e = d.read(Block::Settings).unwrap_err();
         assert!(e.starts_with("the protocol of this BMS is not known: "), "{e}");
+    }
+
+    /// The keys of `info`'s lines.
+    fn keys_of(lines: &[String]) -> Vec<&str> {
+        lines.iter().map(|l| l.split(" = ").next().unwrap()).collect()
+    }
+
+    /// `info` of a V19.30: the protocol, then every row there is, as before; `watch` and `get`
+    /// leave nothing out.
+    #[test]
+    fn a_v19_30_shows_everything() {
+        let (d, _codes) = ready(vectors("v19.30"));
+        let [settings, _, info] = vectors("v19.30");
+        let (lines, ok) = info_lines(&d, false);
+        assert_eq!(ok, Ok(()));
+        let shown = FIELDS.iter().filter(|f| f.block != Block::Telemetry);
+        let all = shown.map(|f| {
+            line(f, if f.block == Block::Info { &info } else { &settings }, false)
+        });
+        let want: Vec<String> = std::iter::once("protocol = JK02_32S".into()).chain(all).collect();
+        assert_eq!(lines, want);
+        assert_eq!(
+            watch_line(d.read(Block::Telemetry).unwrap()),
+            "53.229 V  0.000 A  0.000 W  SOC 98 %  min 3.326 V #1  max 3.328 V #8  delta 0.002 V  \
+             MOS 21.4 °C  T1 20.0 °C  T2 20.1 °C  T3 21.4 °C  T4 19.9 °C  T5 20.1 °C"
+        );
+        let every: Vec<&Field> = FIELDS.iter().collect();
+        assert_eq!(get_lines(&d, &every).unwrap().len(), FIELDS.len());
+    }
+
+    /// `info` of an older BMS: what it sends and nothing else, its protocol first.
+    #[test]
+    fn info_leaves_out_what_is_not_sent() {
+        let of = |name: &str| {
+            let (lines, ok) = info_lines(&ready(vectors(name)).0, false);
+            assert_eq!(ok, Ok(()), "{name}");
+            lines
+        };
+        assert_eq!(of("jk04-3.3"), [
+            "protocol = JK04",
+            "cell_count = 16",
+            "balancer_enable = 1 (On)",
+            "balance_trigger_delta = 0.005 V",
+            "max_balance_current = 2.000 A",
+            "power_off_voltage = 3.000 V",
+            "model = JK-B2A16S",
+            "hardware_version = 3.0",
+            "firmware_version = 3.3.0",
+            "total_run_time = 36867600 s",
+            "power_on_count = 19",
+            "bt_name = JK-TEST",
+            "bt_passcode = ••••••",
+        ]);
+        let lines = of("jk02_24s-10.07");
+        assert_eq!(lines[0], "protocol = JK02_24S");
+        let keys = keys_of(&lines);
+        for k in ["model", "serial", "cell_count", "cell_ovp", "wire_resistance_24"] {
+            assert!(keys.contains(&k), "{k}");
+        }
+        for k in ["max_cells", "rtc", "soc_100_voltage", "cell_rcv", "smart_sleep_voltage",
+            "wire_resistance_25", "uart1_protocol", "port_switch"] {
+            assert!(field(k).is_some() && !keys.contains(&k), "{k}");
+        }
+        let lines = of("v11.17");
+        assert_eq!(lines[0], "protocol = JK02_32S");
+        let keys = keys_of(&lines);
+        for k in ["max_cells", "wire_resistance_32", "cell_count"] {
+            assert!(keys.contains(&k), "{k}");
+        }
+        for k in ["smart_sleep_voltage", "cell_rcv", "heating_start", "discharge_utp"] {
+            assert!(field(k).is_some() && !keys.contains(&k), "{k}");
+        }
+    }
+
+    /// `watch` of an older BMS: the parts it sends, and no zero for the others.
+    #[test]
+    fn watch_leaves_out_what_is_not_sent() {
+        let of = |name| watch_line(ready(vectors(name)).0.read(Block::Telemetry).unwrap());
+        assert_eq!(of("jk04-3.3"), "53.800 V  min 3.357 V #2  max 3.367 V #1  delta 0.010 V");
+        assert_eq!(
+            of("jk02_24s-10.07"),
+            "78.735 V  0.000 A  0.000 W  SOC 85 %  min 3.280 V #4  max 3.284 V #1  delta 0.005 V  \
+             MOS 23.4 °C  T1 20.7 °C  T2 20.7 °C"
+        );
+        assert_eq!(
+            of("v11.17"),
+            "26.052 V  0.000 A  0.000 W  SOC 60 %  min 3.216 V #1  max 3.297 V #8  delta 0.085 V  \
+             MOS 30.9 °C  T1 28.4 °C  T2 29.6 °C"
+        );
+    }
+
+    /// `get` of a field the BMS does not send: refused with what it speaks, and nothing of the
+    /// other fields named.
+    #[test]
+    fn get_refuses_what_is_not_sent() {
+        let get = |d: &Dev, keys: &[&str]| {
+            get_lines(d, &keys.iter().map(|k| known(k).unwrap()).collect::<Vec<_>>())
+        };
+        for (name, told) in [
+            ("jk02_24s-10.07", "JK02_24S, firmware 10.07"),
+            ("jk04-3.3", "JK04, firmware 3.3.0"),
+            ("v11.17", "JK02_32S, firmware 11.17"),
+        ] {
+            let (d, _codes) = ready(vectors(name));
+            let e = Err(format!("rtc: this BMS does not report it ({told})"));
+            assert_eq!(get(&d, &["rtc"]), e, "{name}");
+            assert_eq!(get(&d, &["cell_count", "rtc"]), e, "{name}");
+            assert_eq!(get(&d, &["cell_count"]).unwrap().len(), 1, "{name}");
+        }
+    }
+
+    /// Of a BMS of an unknown protocol `info` prints the model and the versions and ends with the
+    /// reason; `get` of a reading ends with it too, also of one an info frame holds elsewhere.
+    #[test]
+    fn an_unknown_protocol_leaves_the_model_and_the_versions() {
+        let (d, _codes) = ready(no_protocol());
+        let (lines, ok) = info_lines(&d, false);
+        assert_eq!(keys_of(&lines), ["model", "hardware_version", "firmware_version"]);
+        assert!(lines[0] == "model = JK-PB2A16S20P", "{}", lines[0]);
+        let why = "the protocol of this BMS is not known: It gives its protocol the number 3";
+        assert!(ok.unwrap_err().starts_with(why));
+        for k in ["soc", "cell_ovp", "uart1_protocol"] {
+            assert!(get_lines(&d, &[known(k).unwrap()]).unwrap_err().starts_with(why), "{k}");
+        }
+        assert_eq!(get_lines(&d, &[known("model").unwrap()]).unwrap(), lines[..1]);
     }
 }

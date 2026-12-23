@@ -127,7 +127,8 @@ builds every target and publishes a pre-release only when all of them succeeded.
 jkpulse                               the window
 jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
 jkpulse keys                          every field key and command
-jkpulse info NAME [--show-passcodes]  device info and settings, a line each: `key = value`,
+jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04), then device
+                                      info and settings, a line each: `key = value`,
                                       a code with its name: `port_switch = 0 (CAN)`; the
                                       value is the first word after `= `
 jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
@@ -153,7 +154,13 @@ and sends nothing. `jkpulse --help` has the rest.
   scanning as soon as the device is heard, so a second one with the same name may go unseen (use
   the id then); `set` and `cmd` listen the whole 20 s and refuse a name heard twice.
 - `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
-- `--csv FILE` must be a new file: an existing one is refused, never overwritten.
+- What a BMS does not send (an older one sends less) is never printed as 0: `info` and `watch` leave
+  it out, and `get` of it prints nothing and fails. Of a BMS whose protocol is not known, `info`
+  prints the model, the versions and the reason, with exit status 1; `watch`, and `get` of a
+  reading, end with the reason and 1 too.
+- `--csv FILE` must be a new file: an existing one is refused, never overwritten. The columns are
+  the same for every BMS: an empty cell is a value the BMS does not send, `NA` a temperature sensor
+  that is not connected.
 - Passcodes stay masked except in `info --show-passcodes`.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
   kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
@@ -302,7 +309,8 @@ cargo test
 jkpulse                               вікно
 jkpulse scan                          пристрої JK-BMS поруч: назва, RSSI, ідентифікатор
 jkpulse keys                          усі ключі полів і команди
-jkpulse info NAME [--show-passcodes]  дані пристрою й налаштування, по рядку `ключ = значення`
+jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (або JK02_24S, JK04), далі дані
+                                      пристрою й налаштування, по рядку `ключ = значення`
 jkpulse watch NAME [--csv FILE]       рядок на кадр телеметрії; з'єднується знову до Ctrl-C
 jkpulse get NAME KEY...               названі поля
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
@@ -329,7 +337,13 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   відмовляються від назви, почутої двічі.
 - `VALUE` приймає `,` або `.` як десятковий знак, після числа може стояти одиниця (`3,6` або
   `3.6V`).
-- `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується.
+- Те, чого BMS не надсилає (старіші надсилають менше), ніколи не друкується як 0: `info` і `watch`
+  це пропускають, а `get` такого поля нічого не друкує й завершується помилкою. Якщо протокол BMS
+  невідомий, `info` друкує модель, версії й причину, код виходу 1; `watch` і `get` показника теж
+  завершуються цією причиною й кодом 1.
+- `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується. Стовпці
+  однакові для всіх BMS: порожня клітинка — значення, якого BMS не надсилає, `NA` — датчик
+  температури, який не під'єднано.
 - Паролі приховано скрізь, крім `info --show-passcodes`.
 - `info`, `get`, `set` і `cmd` пробують невдале з'єднання до 4 разів з інтервалом 2 с (слабкий
   сигнал часто обриває перші секунди зв'язку); `watch` пробує до Ctrl-C. `NAME`, якому не

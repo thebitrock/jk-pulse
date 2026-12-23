@@ -31,7 +31,8 @@ that pin them.
   the library with a write that is never sent, and Edit, Run, the emergency buttons and Sync are all off. The
   reason, `Closed::text`, stands above the page once (`closed_note`) and on each button's hover
   (`settings::lock`); never a copy of the words. No "not listed by this BMS" there (an older BMS has no
-  command map), and the help names no write code (`help::codes`): the same code may do another thing.
+  command map), and the help tells no write, code, register or range (`help::writes`): they are JK02_32S's,
+  and the same code may do another thing.
 - `Hub::send` drops a write of a field the BMS does not send without a word, so no such field may be left
   editable: it has no row, `settings::apply` opens no edit of it, and an edit that is open all the same (a
   link told anew) has Write off with the reason (`settings::off`). `edit_opens_what_the_lock_lets_through`

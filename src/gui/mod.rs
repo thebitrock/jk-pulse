@@ -404,8 +404,8 @@ impl App {
         if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
             stale(ui, p, l, &d.state, at.elapsed());
         }
-        // The help names no write code of a BMS that is not written to.
-        help::codes(ui.ctx(), settings::closed(d).is_none());
+        // The help tells nothing of the write on a BMS that is only read.
+        help::writes(ui.ctx(), settings::closed(d).is_none());
         // Only the Device page has something to show; a running recording can still be stopped.
         let stop = self.page == Page::Charts && d.recording().is_some();
         if settings::unknown(d) && self.page != Page::Device && !stop {
@@ -2498,12 +2498,12 @@ mod tests {
         }
     }
 
-    /// The help of a BMS that is not written to names no write code.
+    /// The help of a BMS that is only read has no write code, register or range.
     #[test]
-    fn help_names_no_code_of_a_locked_device() {
+    fn help_tells_no_write_of_a_locked_device() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
-        for (hub, codes) in [(vector_hub!("jk02_24s-10.07"), false), (demo_hub(), true)] {
+        for (hub, writes) in [(vector_hub!("jk02_24s-10.07"), false), (demo_hub(), true)] {
             let mut app = App::with(Lang::En, Page::Settings, hub, Some(0));
             app.group = "Voltage";
             egui::Popup::open_id(&ctx, help::id("cell_ovp"));
@@ -2512,8 +2512,10 @@ mod tests {
                 egui::Popup::open_id(&ctx, help::id("cell_ovp"));
                 all = drawn(&ctx, &mut app);
             }
-            assert!(all.contains("register 0x100C"), "the popup is open: {all}");
-            assert_eq!(all.contains("code 0x04"), codes, "{all}");
+            assert!(all.contains("meaning: seen on a device"), "the popup is open: {all}");
+            for word in ["code 0x04", "register 0x100C", "1.2…4.4 V", "not verified"] {
+                assert_eq!(all.contains(word), writes, "{word}: {all}");
+            }
         }
     }
 

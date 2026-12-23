@@ -61,9 +61,21 @@ pub fn facts(key: &str, uk: bool) -> Option<String> {
     facts_for(key, uk, true)
 }
 
-/// `facts`, with the write and command codes only if `codes`: they are JK02_32S's, and on a BMS
-/// that speaks another protocol the same code may do something else.
-pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
+/// `help`'s text for a device that is only read: without the range and the presets' value, one
+/// sentence ("Range 2–600 s; the presets set 60 s."): they are JK02_32S's.
+pub fn read_text(h: &Help, uk: bool) -> String {
+    let (text, range) = if uk { (h.text.1, "Діапазон ") } else { (h.text.0, "Range ") };
+    let own = |s: &&str| {
+        let n = s.strip_prefix(range).and_then(|r| r.chars().next());
+        !n.is_some_and(|c| c.is_ascii_digit() || c == '−')
+    };
+    text.split_inclusive(". ").filter(own).collect::<String>().trim_end().into()
+}
+
+/// `facts`; for a device that is only read (not `writes`) the unit and how sure the meaning is,
+/// no more: the range, the write, its code and the register are JK02_32S's, and on a BMS that
+/// speaks another protocol the same code may do something else.
+pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
     let t = |en: &'static str, ukr: &'static str| if uk { ukr } else { en };
     let mut out = Vec::new();
     if let Some(f) = field(key) {
@@ -72,13 +84,13 @@ pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
         // A switch's or a list's range is its choices. The cell count's top is the board's own
         // (as `Field::warnings` has it); the pack address is the DIP switches' (0x24 refused).
         let code = w.map(|w| w.code);
-        match w.and_then(|w| w.range).filter(|_| f.words().is_none()) {
+        match w.and_then(|w| w.range).filter(|_| writes && f.words().is_none()) {
             Some(_) if code == Some(0x24) => {}
             Some((lo, _)) if code == Some(0x1C) => {
                 out.push(format!("{lo}…{}", t("the board's maximum", "максимум плати")))
             }
             Some((lo, hi)) => out.push(format!("{lo}…{hi} {unit}").trim_end().replace('-', "−")),
-            None if !unit.is_empty() => out.push(format!("{} {unit}", t("unit", "одиниця"))),
+            None if !unit.is_empty() && (writes || f.words().is_none()) => out.push(format!("{} {unit}", t("unit", "одиниця"))),
             None => {}
         }
         let mut write = match w.map(|w| w.guard) {
@@ -90,23 +102,27 @@ pub fn facts_for(key: &str, uk: bool, codes: bool) -> Option<String> {
         if w.is_some_and(|w| !w.verified) {
             write += t(", not verified", ", не перевірено");
         }
-        out.push(write);
+        if writes {
+            out.push(write);
+        }
         let mut at = format!("{} 0x{:04X}", t("register", "регістр"), f.addr);
         if let Kind::Bit { bit, .. } = f.kind {
             at += &format!(", {} {bit}", t("bit", "біт"));
         }
-        if let Some(w) = w.filter(|_| codes) {
+        if let Some(w) = w {
             at += &format!(", {} 0x{:02X}", t("code", "код"), w.code);
         }
-        out.push(at);
+        if writes {
+            out.push(at);
+        }
     } else {
         let c = command(key)?;
         let mut what = t("Service command", "службова команда").to_string();
-        if !c.verified {
+        if writes && !c.verified {
             what += t(", not verified", ", не перевірено");
         }
         out.push(what);
-        if codes {
+        if writes {
             out.push(format!("{} 0x{:02X}", t("code", "код"), c.code));
         }
     }
@@ -899,12 +915,12 @@ static TABLE: &[(&str, Help)] = &[
          навіть розвести комірки; біля верху різниця напруг — це різниця заряду. Діапазон 1.2–4.4 \
          В; набір LiFePO4 ставить 3.000 В.")),
     ("max_balance_current", h(V, "register-map 2.2; capabilities limits; article maxBal",
-        "The largest current the balancer moves between cells, in A. The firmware accepts 0.3–2.0 \
-         A: the JK app's field offers up to 15 A, but 2.001 A was refused on a device. The \
-         presets set 2.0 A, the board's maximum.",
-        "Найбільший струм, який балансир переносить між комірками, в А. Прошивка приймає 0.3–2.0 \
-         А: поле застосунку JK пропонує до 15 А, але 2.001 А на пристрої було відхилено. Набори \
-         ставлять 2.0 А, максимум плати.")),
+        "The largest current the balancer moves between cells, in A. A JK-PB2A16S20P accepts \
+         0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on that device. \
+         The presets set 2.0 A, that board's maximum. Other models have limits of their own.",
+        "Найбільший струм, який балансир переносить між комірками, в А. JK-PB2A16S20P приймає \
+         0.3–2.0 А: поле застосунку JK пропонує до 15 А, але 2.001 А цей пристрій відхилив. \
+         Набори ставлять 2.0 А, максимум його плати. В інших моделей межі свої.")),
 
     // Voltage
     ("cell_ovp", h(V, "register-map 2.1; device-behaviour 1, 4; article cellOvp",
@@ -1989,14 +2005,30 @@ mod tests {
         assert!(f("restart", false).starts_with("Service command, not verified · code 0x66"));
         assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service, not"));
         assert_eq!(facts("nope", false), None);
-        // A BMS that is not written to: the same line without the code.
-        let bare = |k| facts_for(k, false, false).unwrap();
-        assert!(bare("cell_ovp").contains(" · register 0x100C · "), "{}", bare("cell_ovp"));
-        assert!(bare("restart").starts_with("Service command, not verified · "));
+        // A device that is only read: the unit and the meaning.
+        let bare = |k, uk| facts_for(k, uk, false).unwrap();
+        assert_eq!(bare("cell_ovp", false), "unit V · meaning: seen on a device");
+        assert_eq!(bare("cell_ovp", true), "одиниця В · зміст: перевірено на пристрої");
+        assert_eq!(bare("restart", false), "Service command · meaning: seen on a device");
+        let text = |k, uk| read_text(&help(k).unwrap(), uk);
+        assert!(help("cell_rfv").unwrap().text.0.contains(" Range 1.2–4.4 V; the LiFePO4"));
+        assert!(text("cell_rfv", false).ends_with("Equal to RCV, Float changes nothing."));
+        assert!(text("cell_rfv", true).ends_with("Float нічого не змінює."));
+        // In the middle of a text: what stands after it stays.
+        assert!(text("rebulk_soc", false).contains("when Float began. At 1 Float ends at 99 %"));
         let all = FIELDS.iter().map(|f| f.key).chain(COMMANDS.iter().map(|c| c.key));
         for k in all {
-            for (uk, word) in [(false, "code 0x"), (true, "код 0x")] {
-                assert!(!facts_for(k, uk, false).unwrap().contains(word), "{k}");
+            for uk in [false, true] {
+                let (line, text) = (bare(k, uk), read_text(&help(k).unwrap(), uk));
+                for word in ["0x", "…", "write", "запис", "read only", "лише читання",
+                    "not verified", "не перевірено ·"] {
+                    assert!(!line.contains(word), "{k}: {line}");
+                }
+                assert!(!text.is_empty() && !text.contains("Range 1"), "{k}: {text}");
+                let digit = |w: &str| text.split(w).skip(1).any(|r| {
+                    r.starts_with(|c: char| c.is_ascii_digit() || c == '−')
+                });
+                assert!(!digit("Range ") && !digit("Діапазон "), "{k}: {text}");
             }
         }
     }

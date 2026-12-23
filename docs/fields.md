@@ -153,7 +153,7 @@ Balancing is allowed only while the cells are above this voltage (the JK app cal
 
 `max_balance_current`
 
-The largest current the balancer moves between cells, in A. The firmware accepts 0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on a device. The presets set 2.0 A, the board's maximum.
+The largest current the balancer moves between cells, in A. A JK-PB2A16S20P accepts 0.3–2.0 A: the JK app's field offers up to 15 A, but 2.001 A was refused on that device. The presets set 2.0 A, that board's maximum. Other models have limits of their own.
 
 <sub>0.3…2 A · write: Normal · register 0x1048, code 0x13 · meaning: seen on a device</sub>
 

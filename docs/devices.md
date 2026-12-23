@@ -44,9 +44,9 @@ command, only the two requests that ask for the data.
 
 What an older firmware does not send is not shown, and a setting that is not sent cannot be changed:
 
-| Firmware | Not reported | Ten settings that cannot be changed |
+| Firmware | Not reported | Settings that cannot be changed |
 |---|---|---|
-| 11 to 13 | temperatures 3 to 5, heater current, the BMS clock, the detailed log count, sleep time left, charge stage | SOC 100 % voltage, SOC 0 % voltage, cell RCV, cell RFV, smart sleep voltage, smart sleep delay, discharge under-temperature and its recovery, heating start and stop temperature |
+| 11 to 13 | temperatures 3 to 5, heater current, the BMS clock, the detailed log count, sleep time left, charge stage, the maximum cell count, the hardware option, the CAN library and MPTL versions | thirty: SOC 100 % voltage, SOC 0 % voltage, cell RCV, cell RFV, smart sleep voltage, smart sleep delay, discharge under-temperature and its recovery, heating start and stop temperature, RCV and RFV time, re-bulk SOC drop, emergency start duration, data logging period, CAN protocol, UART1 to UART4 protocols, source, trigger and release value of the display buzzer and of dry contacts 1 and 2, distributor ID |
 | 14 | charge stage | none for this reason |
 | 15 and newer | nothing for this reason | none for this reason |
 

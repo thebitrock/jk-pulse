@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Writes THIRD-PARTY-NOTICES.txt for a jkpulse binary of one target: every crate it is built
-from (the normal and build dependencies `cargo metadata` resolves for that target), its licence
-expression and the licence and notice files its package carries; the fonts egui embeds
+from (the normal and build dependencies `cargo tree` names for that target), its licence
+expression and the licence and notice files its package carries (from `cargo metadata`); the
+Rust standard library of the toolchain that runs; the fonts egui embeds
 (`epaint_default_fonts`); on Linux the vendored libdbus (`libdbus-sys`). Identical texts are
 written once and referred to by number.
 
@@ -46,26 +47,29 @@ NOTE = {
 }
 
 
-def host() -> str:
+def rustc() -> dict:
+    """What `rustc -vV` says: the host, the release, the commit."""
     out = subprocess.run(["rustc", "-vV"], capture_output=True, text=True, check=True).stdout
-    return re.search(r"^host: (\S+)$", out, re.M).group(1)
+    return dict(re.findall(r"^([\w -]+): (\S+)", out, re.M))
+
+
+def cargo(*args: str) -> str:
+    out = subprocess.run(["cargo", *args, "--locked"], capture_output=True, check=True).stdout
+    return out.decode("utf-8")
 
 
 def crates(target: str) -> list:
-    """The packages the binary for `target` is built from (not jkpulse itself, no dev ones)."""
-    cmd = ["cargo", "metadata", "--format-version", "1", "--locked", "--filter-platform", target]
-    out = subprocess.run(cmd, capture_output=True, check=True).stdout
-    meta = json.loads(out.decode("utf-8"))
-    pkgs = {p["id"]: p for p in meta["packages"]}
-    nodes = {n["id"]: n for n in meta["resolve"]["nodes"]}
-    seen, todo = set(), [meta["resolve"]["root"]]
-    while todo:
-        for d in nodes[todo.pop()]["deps"]:
-            built = any(k["kind"] != "dev" for k in d["dep_kinds"])
-            if built and d["pkg"] not in seen:
-                seen.add(d["pkg"])
-                todo.append(d["pkg"])
-    return sorted((pkgs[i] for i in seen), key=lambda p: (p["name"], p["version"]))
+    """The packages the binary for `target` is built from (not jkpulse itself, no dev ones): those
+    `cargo tree` names. `cargo metadata` alone also counts optional packages no feature turns on."""
+    tree = cargo("tree", "-e", "normal,build", "--prefix", "none", "--target", target)
+    # The first line is jkpulse itself; then "name vX.Y.Z", with "(*)" and the like after it.
+    named = set(re.findall(r"^(\S+) v(\S+)", tree.split("\n", 1)[1], re.M))
+    meta = json.loads(cargo("metadata", "--format-version", "1", "--filter-platform", target))
+    ps = [p for p in meta["packages"] if (p["name"], p["version"]) in named]
+    differ = named ^ {(p["name"], p["version"]) for p in ps}
+    if differ or len(ps) != len(named):
+        sys.exit(f"{target}: the list differs from cargo tree's: {sorted(differ) or 'twice'}")
+    return sorted(ps, key=lambda p: (p["name"], p["version"]))
 
 
 def files(p: dict) -> list:
@@ -129,7 +133,8 @@ def main() -> int:
     a.add_argument("--target", default=None)
     a.add_argument("--out", default="THIRD-PARTY-NOTICES.txt")
     args = a.parse_args()
-    target = args.target or host()
+    rust = rustc()
+    target = args.target or rust["host"]
     ps = crates(target)
     texts, ids, rows, bare = [], {}, [], []
     for p in ps:
@@ -159,6 +164,11 @@ def main() -> int:
             texts[n - 1][1].append(f"{p['name']} {p['version']} (the standard {i} text)")
             row = next(r for r in rows if r[0] is p)
             row[2].append(f"[{n}] the standard {i} text")
+    std = fallback("MIT OR Apache-2.0", best)
+    if not std:
+        missing.append("the Rust standard library (MIT OR Apache-2.0)")
+    for i, n in std:
+        texts[n - 1][1].append(f"Rust standard library {rust['release']} (the standard {i} text)")
     if missing:
         print("no licence text for: " + ", ".join(missing), file=sys.stderr)
         return 1
@@ -180,7 +190,8 @@ def main() -> int:
     count = {}
     for _, licence, _ in rows:
         count[licence] = count.get(licence, 0) + 1
-    w(f"{len(rows)} packages. Their licences:")
+    w(f"{len(rows)} packages, and the Rust standard library (last in part 1). The packages'"
+      " licences:")
     for licence, n in sorted(count.items(), key=lambda x: (-x[1], x[0])):
         w(f"  {n:4}  {licence}")
     w("")
@@ -201,6 +212,12 @@ def main() -> int:
         if any("the standard" in r for r in refs):
             w("           (the package carries no licence file: the standard text of its licence,")
             w("           with the copyright of its authors above)")
+    w("")
+    w("Rust standard library " + rust["release"])
+    w("  Licence: MIT OR Apache-2.0")
+    w(f"  Source:  https://github.com/rust-lang/rust/tree/{rust['commit-hash']}/library")
+    w("  Authors: The Rust Project Contributors")
+    wrap("  Texts:   ", "; ".join(f"[{n}] the standard {i} text" for i, n in std))
     w("")
     w("=" * 78)
     w("PART 2: THE TEXTS")

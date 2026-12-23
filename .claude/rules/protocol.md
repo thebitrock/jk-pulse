@@ -95,6 +95,43 @@ in the module serves `translate` and `reports`.
 - A pack of 16 cells reports cells and leads 17..24 too, as 0: the cell mask says which are there, as in
   JK02_32S.
 
+### JK04 (`jk04.rs`)
+
+The active balancers JK-B2A16S and JK-B5A24S: values are IEEE-754 floats, and there is no current, charge
+level, capacity, cycles, temperature or alarm word. ○: read from two captures (3.3 and 8.0), not run on a
+device. "To" is the byte in the translated frame; the keys behind these places are all that `reports` says.
+
+| Frame | Raw | Type | To | What |
+|---|---|---|---|---|
+| telemetry | 6 + 4i, i < 24 | f32 V | 6 + 2i | cells, u16 mV |
+| | 102 + 4i, i < 24 | f32 Ω | 80 + 2i | lead resistances, u16 mΩ |
+| | 202, 206 | f32 V | 74, 76 | average, difference, u16 mV |
+| | 210, 214 | u32 | 146, 70 | lead resistance alarms, cell mask |
+| | 220 | u8 | 172 | balancer: 0 off; 1 and 2 change places (below) |
+| | worked out | | 78, 79 | highest and lowest cell, from 0 (below) |
+| | 222 | f32 A | 170 | balance current, i16 mA |
+| | 230 | f64 V | 150 | pack voltage, u32 mV |
+| | 286 | u32 s | 194 | run time |
+| settings | 34 | u8 | 114 | cell count |
+| | 38, 106 | f32 V | 46, 26 | power-off voltage, balance trigger difference, u32 mV |
+| | 110 | f32 A | 78 | largest balance current, u32 mA |
+| | 114 | u8 | 126 | balancer switch |
+| info | 6..77 | | same | model, versions, run time, starts, Bluetooth name and passcode |
+
+- The translator gives the map's meaning, not the raw byte, in two places (decided in issue #5, 2026-12-23):
+  - The balancer's 1 charges a cell and 2 discharges one (syssi; the 8.0 capture agrees: 2 with -2.60 A), and
+    `BALANCE_STATES` in `values.rs` has them the other way round, so 1 and 2 are swapped; any other number
+    passes as it is. If those words are ever turned (the open question in `CLAUDE.md`), the swap goes too.
+  - The highest and the lowest cell are worked out in mV from the cells the mask names, the first of equal
+    ones; with no cell in the mask the two keys are not reported. Bytes 218 and 219 are not copied: they are
+    the cells being discharged and charged, and syssi notes that only the one of the current direction is
+    fresh (on the 8.0 capture, discharging, 219 names cell 3 while cell 1 is the lowest).
+- The balance start voltage is not reported: the sources name offset 94 and offset 98, and the captures hold
+  0.0 and 4.25 there. The manufacturing date is empty. `max_cells` reads a byte of the model string.
+- The whole frame is refused for a cell voltage (the average, the difference and the two settings in V too)
+  outside 0 to 5 V, and for any float that is no number or does not fit its place: never a zero, never cut.
+- Writes are closed: 0x20, 0x64, 0x68 and 0x6C are other things here than in JK02.
+
 ## The session (`session.rs`)
 
 - Exactly one request in flight. The handshake: wait 300 ms after connecting, send 0x97 (answers with frame

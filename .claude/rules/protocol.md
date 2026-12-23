@@ -90,8 +90,12 @@ device. "To" is the byte in the translated frame; the keys behind these places a
 | | 114 | u8 | 126 | balancer switch |
 | info | 6..77 | | same | model, versions, run time, starts, Bluetooth name and passcode |
 
-- 78 and 79 are the highest and the lowest cell in JK02_32S. Here they are the two the balancer works on: on
-  the 8.0 capture 219 names cell 3 while cell 1 is the lowest.
+- 78 and 79 are the highest and the lowest cell in JK02_32S. Here they are the two the balancer works on, and
+  syssi notes that only the index of the current direction is fresh: on the 8.0 capture (discharging) 219
+  names cell 3 while cell 1 is the lowest. Do not show them as highest and lowest for JK04.
+- The balancer's 1 is charging and 2 discharging a cell (syssi; the 8.0 capture agrees: 2 with -2.60 A, and
+  218 names the highest cell). `BALANCE_STATES` in `values.rs` and `balance` in `gui/model.rs` word them the
+  other way round, after the JK app: the number passes as it is, the words are wrong for JK04.
 - The balance start voltage is not reported: the sources name offset 94 and offset 98, and the captures hold
   0.0 and 4.25 there. The manufacturing date is empty. `max_cells` reads a byte of the model string.
 - The whole frame is refused for a cell voltage (the average, the difference and the two settings in V too)

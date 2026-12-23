@@ -414,3 +414,30 @@ mod tests {
         assert!(texts.iter().any(|t| t == "More"), "{texts:?}");
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// The help of a BMS that is only read has no write code, register or range.
+    #[test]
+    fn help_tells_no_write_of_a_locked_device() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (hub, writes) in [(vector_hub!("jk02_24s-10.07"), false), (demo_hub(), true)] {
+            let mut app = App::with(Lang::En, Page::Settings, hub, Some(0));
+            app.group = "Voltage";
+            egui::Popup::open_id(&ctx, help::id("cell_ovp"));
+            let mut all = String::new();
+            for _ in 0..3 {
+                egui::Popup::open_id(&ctx, help::id("cell_ovp"));
+                all = drawn(&ctx, &mut app);
+            }
+            assert!(all.contains("meaning: seen on a device"), "the popup is open: {all}");
+            for word in ["code 0x04", "register 0x100C", "1.2…4.4 V", "not verified"] {
+                assert_eq!(all.contains(word), writes, "{word}: {all}");
+            }
+        }
+    }
+}

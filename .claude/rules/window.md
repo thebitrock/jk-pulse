@@ -8,11 +8,14 @@ paths:
 
 ## Structure
 
-- `mod.rs`: the app, the top bar, the pages, `App::logic` (polls the hub and feeds the edit, before
-  any page draws), the shot mode. Pages: Пристрої / Devices (`devices.rs`), Огляд / Overview
-  (`overview.rs`), Комірки / Cells (`cells.rs`), Стан / Status (`status.rs`), Налаштування / Settings
-  (`settings.rs`), Пристрій / Device (`device.rs`), Сервіс / Service (`service.rs`), Графіки / Charts
-  (`charts.rs`). The write path is `writes.md`.
+- `mod.rs`: the app, the pages, `App::logic` (polls the hub and feeds the edit, before any page
+  draws). `bar.rs`: the top bar (tabs, the device's name and signal; the title bar on Linux).
+  `shots.rs` (debug builds only): the demo data (hubs from the vectors) and the shot mode.
+  `testing.rs`: what the tests share (drawing a frame, clicking, the older devices). A test goes into
+  the file of the page or part it tests; only one over several pages goes into `mod.rs`. Pages:
+  Пристрої / Devices (`devices.rs`), Огляд / Overview (`overview.rs`), Комірки / Cells (`cells.rs`),
+  Стан / Status (`status.rs`), Налаштування / Settings (`settings.rs`), Пристрій / Device (`device.rs`),
+  Сервіс / Service (`service.rs`), Графіки / Charts (`charts.rs`). The write path is `writes.md`.
 - `model.rs`: what Overview, Cells and Status show, as plain data with no egui, tested on the V19.30
   vectors. Keep page logic there and the page files thin.
 - The window never waits on Bluetooth: the search runs on its own thread, connections on the hub's; the
@@ -51,7 +54,7 @@ An older BMS and an older firmware send only a part of the field table; the rest
   so; all with the address of the repository's issues (plain text: eframe is built without what opens
   links, and the feature would bring a crate). Charts stay reachable while a CSV is recorded, for its Stop.
 - `Hub::demo` tells and translates raw vectors as `drive` does it: `vector_hub!("jk02_24s-10.07")` in
-  `gui/mod.rs`. `pages_show_only_what_the_device_sends` draws every page for 10.07, 7.1, JK04 3.3 and 8.0
+  `gui/shots.rs`. `pages_show_only_what_the_device_sends` draws every page for 10.07, 7.1, JK04 3.3 and 8.0
   (`balancer_hub`) and 11.17: a new row needs nothing more. Seen on the vectors only, not on an older device.
 
 ## The look

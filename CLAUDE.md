@@ -60,6 +60,8 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
 - Binary: `main.rs` is the CLI and starts the window (`gui/`) with no arguments. The window never waits on
   Bluetooth: it polls the hub in `App::logic`. It has one `Edit` (`gui/edit.rs`): one write or command at a
   time, through the one send gate in `gui/settings.rs`, which the Device and Service pages also use.
+  Its files: `gui/mod.rs` the app, `gui/bar.rs` the top bar, a file a page, `gui/shots.rs` the demo data
+  and pictures of a debug build, `gui/testing.rs` what its tests share.
 - Tests run on the V19.30 vectors in `tests/vectors/` (dummies for every identifier) and a demo hub.
 
 ## Rules that hold everywhere

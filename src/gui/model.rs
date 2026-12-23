@@ -130,7 +130,7 @@ fn num(f: &[u8; 300], key: &str) -> f64 {
 }
 
 /// `num`, if the BMS that sent `f` sends `key` at all: what it does not send reads as 0.
-fn sent(f: &Frame, key: &str) -> Option<f64> {
+pub(super) fn sent(f: &Frame, key: &str) -> Option<f64> {
     let k = field(key).unwrap_or_else(|| panic!("no field {key}"));
     f.reports(k).then(|| num(f, key))
 }
@@ -726,5 +726,55 @@ mod tests {
         assert!(status_rows(T, Lang::En).iter().all(|(f, _)| f.group != "Cells"));
         // The sensors stay: the NA test reads its row here.
         assert!(keys.contains(&"temperature_3"));
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use crate::gui::testing::*;
+
+    /// The highest and the lowest cell are those of the voltages shown, the first of equal ones,
+    /// not the device's own indexes (10.07 names #1 and #4).
+    #[test]
+    fn extremes_are_of_the_voltages_shown() {
+        let hub = vector_hub!("jk02_24s-10.07");
+        let c = model::cells(hub.devices[0].telemetry.as_ref().unwrap(), None);
+        let first = |v: f64| c.cells.iter().find(|x| x.volts == v).map(|x| x.n);
+        let of = |f: fn(&model::Cell) -> bool| {
+            c.cells.iter().filter(|x| f(x)).map(|x| (x.n, x.volts)).collect::<Vec<_>>()
+        };
+        assert_eq!(of(|x| x.is_max), [(23, 3.285)]);
+        assert_eq!(of(|x| x.is_min), [(first(3.279).unwrap(), 3.279)]);
+    }
+
+    /// What the Cells page reads (`model::cells`) is sent by every protocol, for the cells there
+    /// are: no 0 there that is not a reading. 24 cells are drawn of a device that has 24.
+    #[test]
+    fn every_protocol_sends_what_the_cells_page_reads() {
+        for (name, hub) in older_hubs() {
+            let t = hub.devices[0].telemetry.as_ref().unwrap();
+            let all = model::cells(t, None);
+            let mut keys: Vec<String> = [
+                "cell_mask",
+                "lead_resistance_alarms",
+                "cell_average",
+                "cell_delta",
+                "balance_state",
+                "balance_current",
+            ]
+            .map(Into::into)
+            .into();
+            for c in &all.cells {
+                keys.push(format!("cell_{:02}", c.n));
+                keys.push(format!("lead_resistance_{:02}", c.n));
+                assert!(c.volts > 0.0, "{name}: cell {}", c.n);
+            }
+            for k in keys {
+                assert!(t.reports(jkpulse::fields::field(&k).unwrap()), "{name}: {k}");
+            }
+            let n = all.cells.len();
+            let want = if name == "24S 10.07" { 24 } else { n.max(1) };
+            assert_eq!(n, want, "{name}");
+        }
     }
 }

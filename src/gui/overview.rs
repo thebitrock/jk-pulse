@@ -384,3 +384,82 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>)
     ];
     note(ui, p, parts.into_iter().flatten().collect::<Vec<_>>().join(", "), 13.0);
 }
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// The Overview has «—» for a reading that is not sent, and says nothing of it elsewhere:
+    /// no "none" for alarms, no "likely" LFP, no 0 of a capacity.
+    #[test]
+    fn overview_has_a_dash_for_what_is_not_sent() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (name, hub) in older_hubs() {
+            let mut app = App::with(Lang::En, Page::Overview, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            let dashes = all.lines().filter(|x| *x == "—").count();
+            let head = all.lines().find(|x| x.contains("  ·  ")).expect("the model line");
+            match name {
+                // The balancer's own page: `overview_of_a_balancer`.
+                "JK04 3.3" | "JK04 8.0" => {
+                    assert!(!all.contains('—'), "{name}: {all}");
+                    assert!(head.ends_with("  ·  JK04"), "{head}");
+                }
+                "32S 11.17" => {
+                    assert_eq!(dashes, 2, "{name}: T3 to T5, the charge stage: {all}");
+                    assert!(!head.contains("JK0"), "the usual protocol is not named: {head}");
+                }
+                _ => {
+                    assert_eq!(dashes, 2, "{name}: T3 to T5, the charge stage: {all}");
+                    assert!(all.contains("likely") && all.contains("rated"), "{all}");
+                    assert!(head.ends_with("  ·  JK02_24S"), "{head}");
+                }
+            }
+        }
+    }
+
+    /// The Overview of a device without a charge level: how far the cells are apart, what the
+    /// balancer does, and nothing of a battery's (no charge, temperatures, switches, alarms).
+    #[test]
+    fn overview_of_a_balancer() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Overview, balancer_hub(), Some(0));
+        let all = drawn(&ctx, &mut app);
+        for want in [
+            "11",
+            "mV",
+            "Balancing",
+            "Discharging the highest cell",
+            "53.14 V",
+            "3.321 V",
+            "\u{2212}2.60 A",
+            "#8 · 3.330 V",
+            "#1 · 3.317 V",
+        ] {
+            assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+        }
+        let battery = ["%", "Current", "Power", "Temperatures", "Switches", "Capacity", "Alarms"];
+        assert!(!all.lines().any(|t| battery.contains(&t)), "{all}");
+        app.lang = Lang::Uk;
+        let all = drawn(&ctx, &mut app);
+        for want in ["Балансує", "Розряджає найвищу комірку", "\u{2212}2.60 А"] {
+            assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+        }
+        // Each state of the balancer in its words; at rest no direction.
+        let states = [
+            (0, "Balancer idle", None),
+            (1, "Balancing", Some("Charging the lowest cell")),
+            (3, "Balancing", None),
+        ];
+        for (code, word, way) in states {
+            let mut app = App::with(Lang::En, Page::Overview, balancer_doing(code, true), Some(0));
+            let all = drawn(&ctx, &mut app);
+            assert!(all.lines().any(|t| t == word), "{code}: {all}");
+            let ways = ["Discharging the highest cell", "Charging the lowest cell"];
+            assert_eq!(all.lines().find(|t| ways.contains(t)), way, "{code}: {all}");
+        }
+    }
+}

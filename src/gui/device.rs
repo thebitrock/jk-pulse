@@ -4,7 +4,7 @@
 //! through the Settings page's edit row and send gate; the clock's Sync is the Service page's
 //! `clock` command, confirmed as every command is.
 
-use super::{Page, tell_us};
+use super::{Page, tell_us, waiting};
 use super::edit::Edit;
 use super::help;
 use super::i18n::Lang;
@@ -146,7 +146,7 @@ pub fn show(
     let unknown = unknown(d);
     let s = d.settings.as_ref().filter(|_| !unknown);
     let Some(info) = d.info.as_ref().filter(|_| unknown || s.is_some()) else {
-        return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
+        return waiting(ui, p, l);
     };
     // The clock as last read, and when; `None`: this BMS does not send it.
     let f = field("rtc").expect("in the table");
@@ -463,5 +463,101 @@ mod tests {
         assert_eq!(drift_text(Lang::En, 5), "the BMS is ahead by 5 s");
         assert_eq!(drift_text(Lang::Uk, -90), "BMS відстає на 1 хв");
         assert_eq!(drift_text(Lang::Uk, 3 * 3600 + 120), "BMS поспішає на 3 год 2 хв");
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// The Device page: a Clock card where the clock is sent or can be set (11.17 only sets it),
+    /// none on a BMS that does neither; the address to write to for an unknown protocol only.
+    #[test]
+    fn the_device_page_has_no_dead_clock() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (name, hub, clock, address) in [
+            ("19.30", demo_hub(), true, false),
+            ("32S 11.17", vector_hub!("v11.17"), true, false),
+            ("24S 10.07", vector_hub!("jk02_24s-10.07"), false, false),
+            ("JK04 8.0", balancer_hub(), false, false),
+            ("unknown", unknown_hub(), false, true),
+        ] {
+            let mut app = App::with(Lang::En, Page::Device, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            assert_eq!(all.lines().any(|t| t == "Clock"), clock, "{name}: {all}");
+            assert_eq!(all.contains("This PC, UTC"), clock, "{name}: {all}");
+            assert_eq!(all.contains(ISSUES), address, "{name}: {all}");
+        }
+    }
+
+    /// The Device page never draws a passcode unless its Show is on: not the stored ones (the
+    /// vector's dummies "1111" and "222222" in the Info frame), not one being typed.
+    #[test]
+    fn device_page_draws_no_passcode_unless_shown() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (key, lang) in [("bt_passcode", Lang::En), ("setup_passcode", Lang::Uk)] {
+            let mut app = App::with(lang, Page::Device, demo_hub(), Some(0));
+            for _ in 0..2 {
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains("1111") && !all.contains("222222"), "{all}");
+            }
+            app.edit = Some(demo_edit(key, "4321"));
+            for _ in 0..2 {
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains("1111") && !all.contains("222222"), "{all}");
+                assert!(!all.contains("4321"), "typed, masked: {all}");
+            }
+            app.edit = None;
+            app.reveal.toggle("bt_passcode");
+            let all = drawn(&ctx, &mut app);
+            assert!(all.lines().any(|t| t == "1111"), "Show: the row's value: {all}");
+            assert!(!all.contains("222222"), "the other stays masked");
+        }
+    }
+
+    /// The Device page's Sync sends this PC's time: it has no value to type, and a value typed
+    /// for the clock elsewhere (the Service page) is not what it sends.
+    #[test]
+    fn sync_sends_now() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        app.edit = Some(demo_cmd("clock", "1797760633", &demo_found().name));
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("Set the clock") && !all.contains("1797760633"), "{all}");
+        let e = app.edit.as_mut().unwrap();
+        assert_eq!(e.text, "", "Sync's value is now");
+        settings::write(&mut app.hub, e);
+        let sent = app.hub.devices[0].last_sent.take().expect("sent");
+        let raw = u32::from_le_bytes(sent.bytes()[6..10].try_into().unwrap()) as f64;
+        let now = crate::unix_now() - jkpulse::fields::CLOCK_EPOCH;
+        assert!((raw - now).abs() < 2.0, "{raw} for {now}");
+    }
+
+    /// `logic` (it also runs while the window is hidden) masks a shown passcode when the link
+    /// drops or the device is disconnected.
+    #[test]
+    fn passcodes_masked_on_a_drop_while_hidden() {
+        let ctx = egui::Context::default();
+        let mut frame = eframe::Frame::_new_kittest();
+        let input = egui::RawInput::default();
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let mut logic = |app: &mut App| {
+            let _ = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        };
+        let (reason, retry_at) = (String::new(), Instant::now());
+        for down in [LinkState::Lost { reason, retry_at }, LinkState::Off] {
+            app.hub.devices[0].state = LinkState::Ready;
+            logic(&mut app);
+            app.reveal.toggle("bt_passcode");
+            logic(&mut app);
+            assert!(app.reveal.shown("bt_passcode"), "shown while up");
+            app.hub.devices[0].state = down.clone();
+            logic(&mut app);
+            assert!(!app.reveal.shown("bt_passcode"), "{down:?}");
+        }
     }
 }

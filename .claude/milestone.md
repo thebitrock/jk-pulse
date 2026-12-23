@@ -47,7 +47,7 @@ A folder of its own for each worktree, never a shared `CARGO_TARGET_DIR`: with a
 ## Files
 
 - **Shared by everything, so `run:solo`:** `Cargo.lock`, a new major version of eframe, a rename across the tree.
-- **Where merges break:** `src/gui/mod.rs` (the app, the shots and their tests in one file) and `src/help.rs`. Keep the tasks that write there few.
+- **Where merges break:** `src/help.rs` and, on the window, `src/gui/mod.rs` (the app and its pages) and `src/gui/shots.rs` (the one list of pictures). Keep the tasks that write there few; a test of one page goes into that page's file.
 - `docs/fields.md` and `docs/fields.uk.md` are made from `src/help.rs`: after a merge make them again with `JKPULSE_WRITE_DOCS=1 cargo test docs_are_current`, do not merge them by hand.
 - `README.md` says the same in English and in Ukrainian: a change goes into both.
 

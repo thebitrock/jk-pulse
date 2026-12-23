@@ -35,6 +35,10 @@ const FIRST_DELAY: Duration = Duration::from_millis(300);
 const ACK_TIMEOUT: Duration = Duration::from_secs(3);
 /// Not Ready this long after the start, or Ready and no frame this long: the link is silent.
 const SILENCE: Duration = Duration::from_secs(20);
+/// Ready this long and no telemetry yet: a 0x96 asks for it (some firmware streams only then).
+const ASK_FIRST: Duration = Duration::from_secs(5);
+/// The next ask comes no sooner than this after a 0x96 went (each makes the BMS beep).
+const ASK_AGAIN: Duration = Duration::from_secs(10);
 
 /// 0x97 / 0x96 only read: they are the only requests that may be sent twice.
 fn is_read(code: u8) -> bool {
@@ -65,6 +69,8 @@ struct Sent {
     /// For a read: this copy's own ack came without its answer frame (one lost), so its timeout
     /// owes no more ack.
     acked: bool,
+    /// A 0x96 of the session's own that asks for telemetry.
+    ask: bool,
 }
 
 pub struct Session {
@@ -83,6 +89,10 @@ pub struct Session {
     /// No write or command goes before this, nor a read an owed copy could answer: a late ack
     /// then finds nothing in flight.
     hold: Instant,
+    /// A telemetry frame has come: the stream runs, it is never asked for again.
+    streams: bool,
+    /// Until then, once Ready: when a 0x96 asks for it.
+    ask_at: Instant,
 }
 
 impl Session {
@@ -96,6 +106,8 @@ impl Session {
             silent: false,
             owed: VecDeque::new(),
             hold: now,
+            streams: false,
+            ask_at: now,
         }
     }
 
@@ -107,6 +119,7 @@ impl Session {
                 if let Some(s) = &mut self.cur {
                     s.answered |= answer_of(s.req.code()) == Some(f[4]);
                 }
+                self.streams |= f[4] == 0x02;
                 // Frames during the handshake do not count: Ready is what is waited for.
                 if self.ready {
                     self.last_rx = now;
@@ -149,6 +162,7 @@ impl Session {
                     }
                     if code == 0x96 && !self.ready {
                         self.ready = true;
+                        self.ask_at = now + ASK_FIRST;
                         self.last_rx = now;
                         self.silent = false;
                         out.push(Action::Emit(Event::Ready));
@@ -174,7 +188,7 @@ impl Session {
             if !s.acked {
                 self.owed.push_back(code);
             }
-            if is_read(code) && !s.resent {
+            if is_read(code) && !s.resent && !(s.ask && self.streams) {
                 out.push(Action::Send(s.req));
                 self.cur = Some(Sent { resent: true, at: now, acked: false, ..s });
             } else {
@@ -229,6 +243,8 @@ impl Session {
     }
 
     /// Sends the next request if none is in flight (and, before Ready, if it is a handshake read).
+    /// With nothing queued it may be a 0x96 that asks for telemetry; that one never enters the
+    /// queue, so no write ever waits behind it unsent.
     /// A write waits for Ready and the hold; a read waits for the hold only while an owed copy
     /// could answer it (that copy's ack, a stray, ends the wait sooner).
     /// ponytail: past the hold such a copy is taken as lost; one answered later still would
@@ -238,13 +254,19 @@ impl Session {
         if self.cur.is_some() || now < self.start {
             return;
         }
-        let Some(&req) = self.queue.front() else { return };
+        let due = self.ready && !self.streams && now >= self.ask_at;
+        let queued = self.queue.front().copied();
+        let Some(req) = queued.or_else(|| due.then(read_settings)) else { return };
         let read = is_read(req.code());
         if (!read && !self.ready) || (now < self.hold && (!read || self.twin(req.code()))) {
             return;
         }
         self.queue.pop_front();
-        self.cur = Some(Sent { req, at: now, resent: false, answered: false, acked: false });
+        if req.code() == 0x96 {
+            self.ask_at = now + ASK_AGAIN;
+        }
+        let ask = queued.is_none();
+        self.cur = Some(Sent { req, at: now, resent: false, answered: false, acked: false, ask });
         out.push(Action::Send(req));
     }
 }
@@ -591,6 +613,7 @@ mod tests {
     fn write_without_answer_is_not_resent() {
         let t0 = Instant::now();
         let mut s = ready_session(t0);
+        s.on_rx(frame(0x02), ms(t0, 400)); // telemetry runs: no 0x96 asks for it
         s.queue(write_0x6b());
         assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(write_0x6b())]);
         assert_eq!(s.tick(ms(t0, 3499)), vec![]);
@@ -665,6 +688,7 @@ mod tests {
     fn silent_after_20s_without_frames() {
         let t0 = Instant::now();
         let mut s = ready_session(t0); // Ready at 400 ms
+        s.on_rx(frame(0x02), ms(t0, 400)); // telemetry runs: no 0x96 asks for it
         assert_eq!(s.tick(ms(t0, 20_399)), vec![]);
         assert_eq!(s.tick(ms(t0, 20_400)), vec![Action::Emit(Event::Silent)]);
         // Once per silence, not on every tick.
@@ -738,5 +762,84 @@ mod tests {
         let mut s = ready_session(t0);
         assert_eq!(s.on_rx(ack(AckStatus::Accepted), ms(t0, 500)), vec![]);
         assert_eq!(s.tick(ms(t0, 600)), vec![]);
+    }
+
+    /// Runs `s` from `from` to `to` ms in steps of 100; a 0x96 is answered at once (frames 0x01
+    /// and 0x03, then the ack). Returns when each 0x96 went.
+    fn asked(s: &mut Session, t0: Instant, from: u64, to: u64) -> Vec<u64> {
+        let mut at = Vec::new();
+        for n in (from..=to).step_by(100) {
+            if sends(&s.tick(ms(t0, n)), read_settings()) {
+                at.push(n);
+                s.on_rx(frame(0x01), ms(t0, n));
+                s.on_rx(frame(0x03), ms(t0, n));
+                s.on_rx(ack(OK), ms(t0, n));
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn telemetry_that_does_not_start_is_asked_for() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0); // Ready at 400 ms
+        assert_eq!(asked(&mut s, t0, 500, 26_000), vec![5_400, 15_400, 25_400]);
+        // The first telemetry ends it.
+        s.on_rx(frame(0x02), ms(t0, 26_100));
+        assert_eq!(asked(&mut s, t0, 26_200, 46_000), vec![]);
+    }
+
+    /// Telemetry within 5 s of Ready, or before it: never asked for, not even when it stops (that
+    /// is a silent link).
+    #[test]
+    fn telemetry_that_started_is_never_asked_for() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        s.on_rx(frame(0x02), ms(t0, 5_300));
+        assert_eq!(asked(&mut s, t0, 5_400, 25_200), vec![]);
+        assert_eq!(s.tick(ms(t0, 25_300)), vec![Action::Emit(Event::Silent)]);
+
+        let mut s = Session::new(t0);
+        s.tick(ms(t0, 300));
+        s.on_rx(frame(0x03), ms(t0, 310));
+        s.on_rx(ack(OK), ms(t0, 310));
+        s.on_rx(frame(0x02), ms(t0, 350));
+        s.on_rx(frame(0x01), ms(t0, 400));
+        s.on_rx(ack(OK), ms(t0, 400));
+        assert!(s.ready());
+        assert_eq!(asked(&mut s, t0, 500, 20_300), vec![]);
+    }
+
+    /// The ask waits for the request in flight and goes behind a queued write, whose read-back
+    /// then does its work: the next ask is 10 s after that.
+    #[test]
+    fn asking_for_telemetry_never_passes_a_write() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0); // the ask is due at 5400 ms
+        let write_0x6c = build(0x6C, 4, &[1, 0, 0, 0]).unwrap();
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 5_300)), vec![Action::Send(write_0x6b())]);
+        s.queue(write_0x6c);
+        assert_eq!(s.tick(ms(t0, 5_400)), vec![]);
+        let refused = AckStatus::OutOfRange;
+        let a = s.on_rx(ack(refused), ms(t0, 5_500));
+        assert_eq!(a, vec![acked(0x6B, refused, true), Action::Send(write_0x6c)]);
+        let a = s.on_rx(ack(OK), ms(t0, 5_600));
+        assert_eq!(a, vec![acked(0x6C, OK, true), Action::Send(read_settings())]);
+        s.on_rx(frame(0x01), ms(t0, 5_700));
+        s.on_rx(ack(OK), ms(t0, 5_700));
+        assert_eq!(asked(&mut s, t0, 5_800, 16_000), vec![15_600]);
+    }
+
+    /// Telemetry starts and the ask's own ack is lost: the ask did its work, it is not resent.
+    #[test]
+    fn answered_by_telemetry_the_ask_is_not_resent() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        assert_eq!(s.tick(ms(t0, 5_400)), vec![Action::Send(read_settings())]);
+        s.on_rx(frame(0x02), ms(t0, 5_500));
+        let no_answer = Action::Emit(Event::NoAnswer { code: 0x96 });
+        assert_eq!(s.tick(ms(t0, 8_400)), vec![no_answer]);
+        assert_eq!(asked(&mut s, t0, 8_500, 25_400), vec![]);
     }
 }

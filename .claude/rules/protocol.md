@@ -39,6 +39,10 @@ history.
   was dropped on the bench. Telemetry then streams about every 0.37 s.
 - 3 s without an answer is NoAnswer; 20 s of silence is a lost link. Only 0x97 and 0x96 are ever resent;
   a write is never resent (its fate after a drop is "unknown, read back").
+- Telemetry that does not start by itself is asked for: no type-2 frame 5 s after Ready sends 0x96, again
+  10 s after the last 0x96 that went (a read-back counts; each makes the BMS beep), until the first type-2
+  frame and never after it. It goes only with nothing queued or in flight. syssi and aiobmsble ask the
+  same way; V19.30 streams by itself; not run on a device that does not.
 - The session has no I/O and no clock: the driver feeds it what came and `Instant`s, and sends what it
   returns. Test it that way, with the vectors.
 

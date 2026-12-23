@@ -190,6 +190,9 @@ impl Session {
             }
             if is_read(code) && !s.resent && !s.ask {
                 out.push(Action::Send(s.req));
+                if code == 0x96 {
+                    self.ask_at = now + ASK_AGAIN;
+                }
                 self.cur = Some(Sent { resent: true, at: now, acked: false, ..s });
             } else {
                 out.push(Action::Emit(Event::NoAnswer { code }));
@@ -851,6 +854,16 @@ mod tests {
             let no_answer = Action::Emit(Event::NoAnswer { code: 0x96 });
             assert_eq!(rest, vec![(8_400, no_answer), (next.0, Action::Send(next.1))]);
         }
+    }
+
+    /// A read-back's resend counts too: the next ask is 10 s after the last 0x96 that went.
+    #[test]
+    fn a_resent_read_back_puts_the_ask_off() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        s.queue(read_settings());
+        assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(read_settings())]);
+        assert_eq!(asked(&mut s, t0, 600, 14_000), vec![3_500, 13_500]);
     }
 
     /// Telemetry starts and the ask's own ack is lost: the ask did its work, it is not resent.

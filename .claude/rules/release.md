@@ -7,6 +7,7 @@ paths:
   - "Cargo.toml"
   - "Cargo.lock"
   - "LICENSE"
+  - "CHANGELOG.md"
   - ".gitignore"
 ---
 
@@ -22,7 +23,12 @@ paths:
   before a tag, macOS x86_64 is compiled nowhere else. Runners: Ubuntu 22.04 x86_64 and arm64 (glibc
   2.35 floor; libdbus built from the vendored source, nothing from apt), Windows x86_64, and one macOS job
   for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
-  binary, README, LICENSE and `THIRD-PARTY-NOTICES.txt`.
+  binary, README, LICENSE, `docs/` (the pages and pictures the README links to) and
+  `THIRD-PARTY-NOTICES.txt`.
+- A tag must be `v` and the version of `Cargo.toml`, and `CHANGELOG.md` must have a `## <version>` part
+  with text: a step before the build fails otherwise. That part stands in front of the fixed release
+  notes (`gh release create --verify-tag`). A change that users see goes under `## Unreleased`; the
+  release renames that part.
 - A tag `v*` publishes a GitHub pre-release after every target succeeded, with SHA256SUMS. Releases come only
   from CI; a tag needs the user's yes. The release notes, the README and `docs/devices*.md` do not list what
   was not tested (the user's wish, 2026-12-24): they ask to open an issue, and never claim a test that was

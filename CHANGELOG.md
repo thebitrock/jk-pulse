@@ -1,0 +1,38 @@
+# Changelog
+
+What is new in each release of JK Pulse, newest first. The part of a released version is put in front of
+the text of its GitHub release.
+
+## Unreleased
+
+## 0.2.0
+
+- Older BMSes (firmware 10 and older, JK02_24S) and JK's active balancers (JK04) are read, in the window
+  and on the command line. They are only read: nothing is written to them.
+- The protocol of a device is told from its own frames; a device whose protocol is not known shows its
+  model and versions and the reason.
+- Only what a BMS sends is shown, compared with and set: no more zeros or foreign values from older
+  firmware. On firmware 11 to 13 the settings it does not report can no longer be written.
+- A voltage threshold that reads 0 V is shown and can be set (firmware 14 and newer).
+- A balancer's Overview shows how far its cells are apart and what it does about it; a balancer that is
+  switched off says so, and the numbers and words on the pages agree with one another.
+- Telemetry that does not start by itself is asked for again.
+- `JKPULSE_NO_BLUETOOTH` keeps the program off the radio.
+- New pages: [which devices work](docs/devices.md), in English and Ukrainian.
+
+## 0.1.1
+
+- Windows: the program talks to the BMS through its own GATT link, so a module with two `FFE1`
+  characteristics works there.
+- A failed connect says why, and a failure that will not pass is no longer retried.
+
+## 0.1.0
+
+The first release.
+
+- A window and a command line for JK-PB BMSes (JK02) over Bluetooth, for Linux, Windows and macOS, in
+  English and Ukrainian, light and dark.
+- Live readings, every cell, alarms in words, settings in the BMS's own groups, with a help text for
+  every field.
+- Guarded writes: the BMS's answer in words, then the value read back.
+- Several batteries at once, charts of the last two hours, CSV recording.

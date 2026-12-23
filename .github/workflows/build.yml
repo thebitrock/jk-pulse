@@ -43,7 +43,18 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+      - name: the tag fits the version and the changelog
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          v=$(sed -n 's/^version = "\([^"]*\)".*/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME is not v and the version of Cargo.toml ($v)"; exit 1
+          fi
+          if ! awk -v v="$v" '{sub(/\r$/, "")} /^## /{on = $2 == v; next} on' CHANGELOG.md | grep -q .; then
+            echo "::error::CHANGELOG.md has no part for $v"; exit 1
+          fi
       - run: rustup update stable && rustup default stable
       - run: cargo test --locked
         timeout-minutes: 6
@@ -66,7 +77,7 @@ jobs:
             rustup target add "$t"
             cargo build --release --locked --target "$t"
             mkdir "$d"
-            cp README.md LICENSE "$d"/
+            cp -R README.md LICENSE docs "$d"/
             "$py" tools/notices.py --target "$t" --out "$d/THIRD-PARTY-NOTICES.txt"
             if [ "$RUNNER_OS" = Windows ]; then
               cp "target/$t/release/jkpulse.exe" "$d"/
@@ -76,7 +87,7 @@ jobs:
               tar czf "$d.tar.gz" "$d"
             fi
           done
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         with:
           name: build-${{ matrix.os }}
@@ -91,7 +102,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           merge-multiple: true
       - run: sha256sum jkpulse-*.tar.gz jkpulse-*.zip > SHA256SUMS && cat SHA256SUMS
@@ -99,8 +111,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         # pre-release until the tool has been verified on a real device
         run: |
+          changes=$(awk -v v="${GITHUB_REF_NAME#v}" '/^## /{on = $2 == v; next} on' CHANGELOG.md)
           gh release create "$GITHUB_REF_NAME" jkpulse-*.tar.gz jkpulse-*.zip SHA256SUMS --repo "$GITHUB_REPOSITORY" \
-            --prerelease --title "JK Pulse $GITHUB_REF_NAME" --notes "Built by GitHub Actions from the tagged source.
+            --verify-tag --prerelease --title "JK Pulse $GITHUB_REF_NAME" --notes "$changes
+
+          Built by GitHub Actions from the tagged source.
 
           **Unofficial:** not affiliated with JK BMS / Jikong. **Pre-release:** it can change a battery's settings. Start by reading: the window, or the read-only commands (scan, info, watch, get). No warranty (MIT licence).
 

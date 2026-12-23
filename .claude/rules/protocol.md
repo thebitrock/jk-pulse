@@ -206,7 +206,15 @@ device. "To" is the byte in the translated frame; the keys behind these places a
 ## Scanning and opening (`bt.rs`)
 
 - A scan lasts up to 12 s and stops early once the wanted name is heard; an error from `stop_scan` is
-  ignored. The first connect often fails on a weak signal: the CLI tries 4 times, 2 s apart.
+  ignored. The whole of it, the system's answers included, has 10 s more (`bt::limited`), then it is a
+  passing error; `done` (the window's Stop) is asked every 100 ms whatever the scan waits for, and
+  `stop_scan` has 2 s. Tested with futures that never end, not on a computer whose BlueZ hangs.
+- The adapter (`bt::pick_on`): of those not reported as off, the lowest name (`hci0` first); BlueZ lists
+  them in any order. "Unknown" counts as on (macOS without the permission: its own error follows). All off
+  is "Bluetooth is switched off", a passing error: btleplug's `start_scan` on Linux powers an adapter on, so
+  it is never called on one that is off. Not run with two adapters.
+- An advertised name loses its control characters in `bt::keep`, the one place that makes a `Found`.
+- The first connect often fails on a weak signal: the CLI tries 4 times, 2 s apart.
 - One central at a time: while the JK phone app (or another client) holds the module, it stops advertising
   and a search finds nothing. Seen on the bench 2026-12-21.
 - btleplug keeps one characteristic per UUID in every backend (0.13.7 too), so it opens no link
@@ -268,8 +276,8 @@ btleplug pulls in) only calls them.
 - Every async call is waited with `when` + a channel until a deadline, then `Cancel` (`wait_or_cancel`):
   windows-future 0.3's blocking `join()` (there is no `.get()`) waits forever, and some drivers never
   answer an uncached query (btleplug issue 325). The open's WinRT calls and the scan's listening share
-  one deadline of about 45 s; the scan's adapter setup (btleplug's manager, `start_scan`) is not
-  bounded. A write has 5 s. Past it: "Windows did not answer in time", passing.
+  one deadline of about 45 s; the scan's adapter setup (btleplug's manager, `start_scan`) may add
+  10 s (`bt::SPARE`). A write has 5 s. Past it: "Windows did not answer in time", passing.
   No cached fallback for a query that hangs (btleplug has one); add it if a driver needs it.
 - Drop: both handlers removed, then the service, the session and the device closed (Windows keeps the
   link while any of them lives).

@@ -19,7 +19,7 @@ use std::time::Instant;
 /// How long a search listens at most, in seconds.
 const SEARCH: u64 = 12;
 
-/// What the search's thread sends: what it has heard so far (every 500 ms), then its result.
+/// What the search's thread sends: what it has heard so far (every 100 ms), then its result.
 pub enum Heard {
     So(Vec<Found>),
     Done(io::Result<Vec<Found>>),
@@ -28,7 +28,8 @@ pub enum Heard {
 /// The search for the BMSes nearby.
 pub enum Search {
     Idle,
-    /// On its thread since `since`; `stop` ends it at its next look (500 ms at most).
+    /// On its thread since `since`; `stop` ends it at its next look (100 ms), also while the
+    /// system's Bluetooth does not answer.
     Running { rx: Receiver<Heard>, stop: Arc<AtomicBool>, since: Instant, heard: Vec<Found> },
     Done(io::Result<Vec<Found>>),
 }

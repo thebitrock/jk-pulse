@@ -10,8 +10,9 @@ use eframe::egui::{
 };
 use jkpulse::frame::Frame;
 
-pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame) {
-    let c = model::cells(t);
+/// The page for the telemetry `t` and the settings `s` (once read).
+pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
+    let c = model::cells(t, s);
     if c.cells.is_empty() {
         note(ui, p, l.t("The BMS reports no cells.", "BMS не повідомляє про жодну комірку."), 14.5);
         return;
@@ -79,6 +80,8 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     };
     let balancer = if c.balancing {
         format!("{:.0} {}", c.balance_a.abs() * 1000.0, l.unit("mA"))
+    } else if c.balancer_off {
+        l.t("off", "вимкнено").into()
     } else {
         l.t("idle", "чекає").into()
     };

@@ -432,7 +432,7 @@ impl App {
                     self.page = Page::Cells;
                 }
             }
-            (Page::Cells, Some(t), _) => cells::show(ui, p, l, t),
+            (Page::Cells, Some(t), _) => cells::show(ui, p, l, t, s),
             (Page::Status, Some(t), _) => status::show(ui, p, l, t),
             _ => note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5),
         }
@@ -784,27 +784,36 @@ fn unknown_hub() -> Hub {
     Hub::demo(demo_found(), (*SETTINGS).into(), (*TELEMETRY).into(), info.into())
 }
 
+/// The demo hub with its balancer switched off (`balancer_enable` 0) and at rest.
+#[cfg(debug_assertions)]
+fn balancer_off_hub() -> Hub {
+    let mut s = *SETTINGS;
+    poke(&mut s, "balancer_enable", &0u32.to_le_bytes());
+    Hub::demo(demo_found(), s.into(), (*TELEMETRY).into(), (*INFO).into())
+}
+
 /// A Ready JK04 balancer at work: the 8.0 vectors, 11 mV apart, the highest cell discharged at
 /// 2.6 A. That capture has no info frame: the 3.3 one with the model and firmware of the 8.0.
 #[cfg(debug_assertions)]
 fn balancer_hub() -> Hub {
-    balancer_doing(2)
+    balancer_doing(2, true)
 }
 
 /// `balancer_hub` with the balancer's state byte `state`, as a JK04 numbers it (1 charges a
-/// cell, 2 discharges one).
+/// cell, 2 discharges one), and its switch `on` or off.
 #[cfg(debug_assertions)]
-fn balancer_doing(state: u8) -> Hub {
+fn balancer_doing(state: u8, on: bool) -> Hub {
     const S: &[u8; 300] = include_bytes!("../../tests/vectors/jk04-8.0-settings.bin");
     const T: &[u8; 300] = include_bytes!("../../tests/vectors/jk04-8.0-telemetry.bin");
-    let (mut t, mut info) = (*T, *include_bytes!("../../tests/vectors/jk04-3.3-info.bin"));
-    t[220] = state;
+    let (mut s, mut t) = (*S, *T);
+    let mut info = *include_bytes!("../../tests/vectors/jk04-3.3-info.bin");
+    (s[114], t[220]) = (on as u8, state);
     poke(&mut info, "model", b"JK-B5A24S");
     poke(&mut info, "firmware_version", b"8.0.3M\0\0");
-    for f in [&mut t, &mut info] {
+    for f in [&mut s, &mut t, &mut info] {
         f[299] = jkpulse::frame::sum8(&f[..299]);
     }
-    Hub::demo(demo_found(), (*S).into(), t.into(), info.into())
+    Hub::demo(demo_found(), s.into(), t.into(), info.into())
 }
 
 /// Another BMS a search finds (a dummy name and id).
@@ -982,6 +991,10 @@ enum Data {
     Unknown,
     /// A JK04 balancer (`jk04-…`, `balancer_hub`).
     Balancer,
+    /// A BMS with its balancer switched off (`off-…`, `balancer_off_hub`).
+    Off,
+    /// A JK04 balancer switched off (`jk04-off-…`).
+    BalancerOff,
 }
 
 /// One screenshot of `JKPULSE_SHOTS`.
@@ -1145,7 +1158,8 @@ fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)
 /// page's Data group and a protocol's list); a help popup open on the Settings, Status and
 /// Service pages (`help-…`), a protocol's and the emergency duration's (`help-protocol-…`,
 /// `help-duration-…`); an older BMS on every page that shows it (`old24-…`), one of an unknown
-/// protocol (`unknown-…`) and a balancer (`jk04-…`), at both sizes.
+/// protocol (`unknown-…`), a balancer (`jk04-…`), and a balancer switched off (`off-…`,
+/// `jk04-off-…`), at both sizes.
 #[cfg(debug_assertions)]
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
@@ -1425,6 +1439,9 @@ fn shot_list() -> Vec<Shot> {
                 old.into_iter().for_each(|page| add("old24-", page, Data::Older));
                 none.into_iter().for_each(|page| add("unknown-", page, Data::Unknown));
                 balancer.into_iter().for_each(|page| add("jk04-", page, Data::Balancer));
+                add("off-", Page::Overview, Data::Off);
+                add("off-", Page::Cells, Data::Off);
+                add("jk04-off-", Page::Overview, Data::BalancerOff);
             }
         }
         if !small {
@@ -1508,7 +1525,8 @@ impl App {
             // The demo device alone (a shot before may have left none, two or an older one).
             self.hub.devices = demo_hub().devices;
             let mut tel = match s.data {
-                Data::Vector | Data::Older | Data::Unknown | Data::Balancer => *TELEMETRY,
+                Data::Vector | Data::Older | Data::Unknown => *TELEMETRY,
+                Data::Balancer | Data::Off | Data::BalancerOff => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
                 Data::Stale => drain_telemetry(),
@@ -1558,6 +1576,8 @@ impl App {
                     self.hub.devices = balancer_hub().devices;
                     self.hub.devices[0].history = balancer_history(Instant::now());
                 }
+                Data::Off => self.hub.devices = balancer_off_hub().devices,
+                Data::BalancerOff => self.hub.devices = balancer_doing(0, false).devices,
                 _ => {}
             }
             let _ = self.hub.record(0, None);
@@ -2173,12 +2193,46 @@ mod tests {
             (3, "Balancing", None),
         ];
         for (code, word, way) in states {
-            let mut app = App::with(Lang::En, Page::Overview, balancer_doing(code), Some(0));
+            let mut app = App::with(Lang::En, Page::Overview, balancer_doing(code, true), Some(0));
             let all = drawn(&ctx, &mut app);
             assert!(all.lines().any(|t| t == word), "{code}: {all}");
             let ways = ["Discharging the highest cell", "Charging the lowest cell"];
             assert_eq!(all.lines().find(|t| ways.contains(t)), way, "{code}: {all}");
         }
+    }
+
+    /// A balancer switched off reads off, not idle, on both Overviews and on Cells; one that works
+    /// all the same reads as working. Without the settings Cells cannot tell, and says idle.
+    #[test]
+    fn a_balancer_switched_off_is_not_idle() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let has = |app: &mut App, want: &str, not: &str| {
+            let all = drawn(&ctx, app);
+            assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+            assert!(!all.lines().any(|t| t == not), "{not:?}: {all}");
+        };
+        type Case = (fn() -> Hub, Page, [&'static str; 2], [&'static str; 2]);
+        let cases: [Case; 6] = [
+            (balancer_off_hub, Page::Overview, ["Balancer off", "Балансир вимкнено"],
+                ["Balancer idle", "Баланс чекає"]),
+            (balancer_off_hub, Page::Cells, ["off", "вимкнено"], ["idle", "чекає"]),
+            (|| balancer_doing(0, false), Page::Overview, ["Balancer off", "Балансир вимкнено"],
+                ["Balancer idle", "Балансир чекає"]),
+            (demo_hub, Page::Overview, ["Balancer idle", "Баланс чекає"],
+                ["Balancer off", "Балансир вимкнено"]),
+            (demo_hub, Page::Cells, ["idle", "чекає"], ["off", "вимкнено"]),
+            (|| balancer_doing(1, false), Page::Overview, ["Balancing", "Балансує"],
+                ["Balancer off", "Балансир вимкнено"]),
+        ];
+        for (hub, page, want, not) in cases {
+            for (i, lang) in [Lang::En, Lang::Uk].into_iter().enumerate() {
+                has(&mut App::with(lang, page, hub(), Some(0)), want[i], not[i]);
+            }
+        }
+        let mut hub = balancer_off_hub();
+        hub.devices[0].settings = None;
+        has(&mut App::with(Lang::En, Page::Cells, hub, Some(0)), "idle", "off");
     }
 
     /// The Charts page has a plot only of what the device sends: the rest is NaN in the history
@@ -2209,7 +2263,7 @@ mod tests {
     fn every_protocol_sends_what_the_cells_page_reads() {
         for (name, hub) in older_hubs() {
             let t = hub.devices[0].telemetry.as_ref().unwrap();
-            let all = model::cells(t);
+            let all = model::cells(t, None);
             let mut keys: Vec<String> = [
                 "cell_mask",
                 "cell_min_index",

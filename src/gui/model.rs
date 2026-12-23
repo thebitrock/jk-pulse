@@ -101,6 +101,9 @@ pub struct Cells {
     /// `balance != Balance::Off`.
     pub balancing: bool,
     pub balance: Balance,
+    /// The balancer is switched off (`balancer_enable` 0) and does not work: "off", not "idle".
+    /// False while it balances all the same, and when the switch is not known.
+    pub balancer_off: bool,
     /// The balancing current (`balance_current`), signed as the BMS reports it.
     pub balance_a: f64,
 }
@@ -231,9 +234,10 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
     }
 }
 
-/// The cells the mask names. Every protocol sends what is read here (the test
-/// `every_protocol_sends_what_the_cells_page_reads`).
-pub fn cells(t: &Frame) -> Cells {
+/// The cells the mask names. Every protocol sends what is read of the telemetry here (the test
+/// `every_protocol_sends_what_the_cells_page_reads`). The settings, once read, say whether the
+/// balancer is switched on.
+pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
     let mask = num(t, "cell_mask") as u32;
     let (min_i, max_i) = (num(t, "cell_min_index") as usize, num(t, "cell_max_index") as usize);
     let faults = num(t, "lead_resistance_alarms") as u32;
@@ -267,6 +271,8 @@ pub fn cells(t: &Frame) -> Cells {
         scale_mv: widest.ceil().max(6.0),
         balancing: balance != Balance::Off,
         balance,
+        balancer_off: balance == Balance::Off
+            && s.and_then(|s| sent(s, "balancer_enable")) == Some(0.0),
         balance_a: num(t, "balance_current"),
     }
 }
@@ -341,7 +347,7 @@ mod tests {
     }
 
     fn cells(t: &[u8; 300]) -> Cells {
-        super::cells(&Frame::from(*t))
+        super::cells(&Frame::from(*t), None)
     }
 
     fn alarms(t: &[u8; 300]) -> Vec<Alarm> {
@@ -505,6 +511,19 @@ mod tests {
             assert_eq!(c.balancing, *code != 0, "state {code}");
             assert_eq!(overview(&t, S).balancing, *code != 0, "state {code}");
         }
+    }
+
+    /// Off only when the settings say so and nothing is balanced: what the BMS does wins.
+    #[test]
+    fn balancer_off_is_its_switch_at_rest() {
+        let off = |state: u8, s: Option<[u8; 300]>| {
+            let t = Frame::from(with(T, "balance_state", &[state]));
+            super::cells(&t, s.map(Frame::from).as_ref()).balancer_off
+        };
+        let switched = |on: u32| Some(with(S, "balancer_enable", &on.to_le_bytes()));
+        assert!(off(0, switched(0)));
+        assert!(!off(0, switched(1)) && !off(0, None));
+        assert!((1..=3).all(|state| !off(state, switched(0))));
     }
 
     #[test]

@@ -34,6 +34,9 @@ An older BMS and an older firmware send only a part of the field table; the rest
   average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`). Charts
   need no rule of their own: the hub's history has NaN for what is not sent, and a plot without a value is
   not drawn.
+- The balancer at rest reads «Balancer off» when `balancer_enable` is 0, else "idle"
+  (`model::Cells::balancer_off`): both Overviews and Cells take it from there. What the device does
+  wins over its switch, and without the settings, or the field in them, it is "idle".
 - The model's line (Overview, Device) names an older protocol: «JK02_24S», «JK04» (`model::older`); nothing for
   the usual one.
 - An unknown protocol has an info frame only: the Device page shows it with the reason, every other page says
@@ -101,8 +104,8 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stage-…` the edit's stages, `svc-…` the
   Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
-  `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, these three also `min-…`). Clicks are
-  ignored during a shot run.
+  `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a
+  balancer switched off, these also `min-…`). Clicks are ignored during a shot run.
 - After a change to a page, take its shots, convert (`magick X.ppm -resize 50% X.png`) and look at them
   before saying it is done: cut text, wrapped tabs and overlaps are only seen there.
 - Tests that drive the UI build an `egui::Context`, run frames with synthetic input and read the shapes

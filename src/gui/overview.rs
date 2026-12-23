@@ -25,7 +25,7 @@ pub fn show(
     s: &Frame,
     info: Option<&Frame>,
 ) -> bool {
-    let (o, c) = (model::overview(t, s), model::cells(t));
+    let (o, c) = (model::overview(t, s), model::cells(t, Some(s)));
     let mut to_cells = false;
     let left = |ui: &mut egui::Ui| match o.soc {
         Some(percent) => {
@@ -90,6 +90,7 @@ fn head(
 fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     let (word, color) = match c.balancing {
         true => (l.t("Balancing", "Балансує"), p.warn),
+        false if c.balancer_off => (l.t("Balancer off", "Балансир вимкнено"), p.muted),
         false => (l.t("Balancer idle", "Балансир чекає"), p.muted),
     };
     let way = match c.balance {
@@ -282,6 +283,8 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         let ma = c.balance_a.abs() * 1000.0;
         let text = format!("{} {ma:.0} {}", l.t("Balancing", "Баланс"), l.unit("mA"));
         (text, p.warn, p.warn_bg, None)
+    } else if c.balancer_off {
+        (l.t("Balancer off", "Балансир вимкнено").into(), p.muted, p.grey_bg, None)
     } else {
         (l.t("Balancer idle", "Баланс чекає").into(), p.muted, p.grey_bg, None)
     };

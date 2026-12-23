@@ -1969,8 +1969,7 @@ mod tests {
     /// A write is `verified` once its encoding was exercised on a device (bench, V19.30,
     /// 2026-12-20): 0x06, 0x23, 0x2B, 0x37 and 0xA2 accepted and read back; 0x30 accepted with
     /// the value it already had; 0x13 refused as out of range. Flip a flag only with such a run,
-    /// and list its code here. README.md and .github/workflows/build.yml say "Seven writes":
-    /// update them with this list.
+    /// and list its code here.
     #[test]
     fn verified_writes_are_the_benched_ones() {
         let mut codes: Vec<u8> = FIELDS

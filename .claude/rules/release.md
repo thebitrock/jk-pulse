@@ -14,14 +14,19 @@ paths:
 
 ## CI (`.github/workflows/build.yml`)
 
-- Every push runs `cargo test --locked` and builds on four runners: Ubuntu 22.04 x86_64 and arm64 (glibc
+- Only GitHub-hosted runners (the user's wish), never a self-hosted one: the repository is public.
+- A pull request and a push to `main` run `cargo test --locked` and `tools/notices.py` on four runners. A
+  change of texts and pictures only (`*.md`, `docs/img/`, `tools/readme/`) starts no run; `docs/fields*.md`
+  do, a test compares them. A push to another branch runs nothing until it has a pull request.
+- The release build runs only on a tag `v*` or by hand (`gh workflow run build.yml --ref <branch>`): do that
+  before a tag, macOS x86_64 is compiled nowhere else. Runners: Ubuntu 22.04 x86_64 and arm64 (glibc
   2.35 floor; libdbus built from the vendored source, nothing from apt), Windows x86_64, and one macOS job
   for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
   binary, README, LICENSE and `THIRD-PARTY-NOTICES.txt`.
 - A tag `v*` publishes a GitHub pre-release after every target succeeded, with SHA256SUMS. Releases come only
   from CI; a tag needs the user's yes. The release notes say what is verified (seven writes on V19.30, no
   command): keep them, the README and `fields.rs`'s pinning test in step.
-- After a push, check the run (`gh run list --repo thebitrock/jk-pulse`); the Ubuntu runners' fonts differ
+- After a push that starts a run, check it (`gh run list --repo thebitrock/jk-pulse`); the Ubuntu runners' fonts differ
   from this machine's, which once broke a layout test for three pushes before anyone looked.
 
 ## Licences (`tools/notices.py`)

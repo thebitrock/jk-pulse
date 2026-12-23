@@ -75,7 +75,7 @@ python3 tools/notices.py --target T --out F # THIRD-PARTY-NOTICES.txt for a targ
   it by `$(cat file)`; filter command output that would show it. The private captures in
   `~/Projects/rea/captures/` hold real passcodes: never read them into a subagent.
 - The repository is public. Pushing needs the user's yes (given for the branch being worked on and its
-  later commits); a tag (a release) needs its own yes. Check CI after every push
+  later commits); a tag (a release) needs its own yes. Check CI after every push that starts it
   (`gh run list --repo thebitrock/jk-pulse`): it was red unnoticed for three pushes once.
 - Newest crate versions (the user's wish): upgrade rather than pin. eframe / egui 0.38, egui_plot 0.39.
 - Every visible text is an `(en, uk)` pair; the Ukrainian must read naturally (`.claude/rules/window.md`).

@@ -130,6 +130,7 @@ builds every target and publishes a pre-release only when all of them succeeded.
 jkpulse                               the window
 jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
 jkpulse keys                          every field key and command
+jkpulse keys KEY                      one key's help, range, write guard, register and code
 jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04), then device
                                       info and settings, a line each: `key = value`,
                                       a code with its name: `port_switch = 0 (CAN)`; the
@@ -170,9 +171,6 @@ and end with the reason. `jkpulse --help` has the rest.
   exit status 1; `watch`, `get` of a reading, `set` and `cmd` end with the reason and 1 too. Please
   [tell us about it](https://github.com/thebitrock/jk-pulse/issues): the model, the versions and the
   reason, without the device's Bluetooth name and address.
-- `--csv FILE` must be a new file: an existing one is refused, never overwritten. The columns are
-  the same for every BMS: an empty cell is a value the BMS does not send, `NA` a temperature sensor
-  that is not connected.
 - Passcodes stay masked except in `info --show-passcodes`.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
   kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
@@ -186,6 +184,29 @@ and end with the reason. `jkpulse --help` has the rest.
   the next one may be that request's: `cmd` then says so).
 
 </details>
+
+### 📄 The CSV file
+
+The window records from the **Charts** page (CSV recording), the command line with
+`jkpulse watch NAME --csv FILE`. The file must be new: an existing one is refused, never
+overwritten.
+
+- **One row for each telemetry frame.** Nothing of the settings, the names, the serial number or the
+  passcodes goes in.
+- **Columns:** `time`, then every telemetry value under its key, in the order `jkpulse keys` lists
+  them (the Cells group, then Status). They are the same for every BMS.
+- **`time`** is the computer's clock in seconds since 1970 (UTC), to the millisecond.
+- **Values** are plain numbers with a dot as the decimal point, without units. The unit is the one
+  `jkpulse keys` shows: V, A, W, Ah, %, °C, mΩ, mV, s. On / off is 1 / 0; a code or a set of alarm
+  bits is its number.
+- **An empty cell** is a value this BMS does not send; **`NA`** is a temperature sensor that is not
+  connected.
+- **Size:** with firmware 19.30 a row is about 540 bytes and comes about every 0.4 s, so a recording
+  grows by about 125 MB a day. An older BMS writes less.
+- **In a spreadsheet:** import it with the comma as the separator and the dot as the decimal point
+  (LibreOffice: language English (USA) in the import window). The date and time (UTC) of a row:
+  `=A2/86400+DATE(1970,1,1)`, formatted as date and time. A sheet holds about a million rows, some
+  four days of recording.
 
 ### 🛡️ Safe by design
 
@@ -283,15 +304,15 @@ JK на телефоні, і показує все, що вона повідом
 x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actions з коду, позначеного тегом.
 
 - **Linux:** працює без root, коли запущено `bluetoothd`, у сеансі робочого столу (X11 або Wayland)
-  з OpenGL. Програма сама говорить ATT через власний
-  сокет, бо клієнт GATT у BlueZ через D-Bus не бачить сервісів цих модулів.
-- **macOS:** дозвольте Bluetooth терміналу, з якого запускаєте (Системні параметри → Конфіденційність і
+  з OpenGL. Програма сама працює напряму через ATT на власному
+  сокеті, бо клієнт GATT у BlueZ через D-Bus не бачить сервісів цих модулів.
+- **macOS:** дозвольте Bluetooth терміналу, з якого запускаєте (Системні параметри → Приватність і
   безпека → Bluetooth). Програма не підписана й не нотаризована: дозвольте її один раз командою
   `xattr -d com.apple.quarantine jkpulse`. Ідентифікатор, який показує `scan`, — це UUID
   CoreBluetooth, а не адреса. Модуль із двома характеристиками `FFE1` (деякі новіші) на macOS поки
   не працює.
-- **Windows:** програма не підписана, тож SmartScreen попереджає. Програма говорить GATT через
-  власний інтерфейс Windows, тож модуль із двома характеристиками `FFE1` має працювати, як і на
+- **Windows:** програма не підписана, тож SmartScreen попереджає. Програма працює напряму через GATT
+  (власний інтерфейс Windows), тож модуль із двома характеристиками `FFE1` має працювати, як і на
   Linux.
 - **Одне з'єднання:** BMS приймає лише одне з'єднання Bluetooth. Закрийте застосунок JK (чи інший
   клієнт), перш ніж шукати: поки він під'єднаний, BMS не видно. Поки під'єднаний JK Pulse,
@@ -324,10 +345,14 @@ cargo test
 jkpulse                               вікно
 jkpulse scan                          пристрої JK-BMS поруч: назва, RSSI, ідентифікатор
 jkpulse keys                          усі ключі полів і команди
+jkpulse keys KEY                      довідка про ключ, його межі, захист запису,
+                                      регістр і код
 jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (або JK02_24S, JK04), далі дані
-                                      пристрою й налаштування, по рядку `ключ = значення`
+                                      пристрою й налаштування, по рядку `ключ = значення`,
+                                      код із назвою: `port_switch = 0 (CAN)`; значення —
+                                      перше слово після `= `
 jkpulse watch NAME [--csv FILE]       рядок на кадр телеметрії; з'єднується знову до Ctrl-C
-jkpulse get NAME KEY...               названі поля
+jkpulse get NAME KEY...               названі поля, як їх показує `info`
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       записати одне налаштування й перечитати його
 jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
@@ -365,9 +390,6 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   показника, `set` і `cmd` теж завершуються цією причиною й кодом 1. Будь ласка,
   [напишіть нам про неї](https://github.com/thebitrock/jk-pulse/issues): модель, версії й причина, без
   назви пристрою в Bluetooth і його адреси.
-- `--csv FILE` має бути новим файлом: наявний відхиляється, ніколи не перезаписується. Стовпці
-  однакові для всіх BMS: порожня клітинка — значення, якого BMS не надсилає, `NA` — датчик
-  температури, який не під'єднано.
 - Паролі приховано скрізь, крім `info --show-passcodes`.
 - `info`, `get`, `set` і `cmd` пробують невдале з'єднання до 4 разів з інтервалом 2 с (слабкий
   сигнал часто обриває перші секунди зв'язку); `watch` пробує до Ctrl-C. `NAME`, якому не
@@ -382,6 +404,29 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   тоді `cmd` про це каже).
 
 </details>
+
+### 📄 Файл CSV
+
+У вікні запис вмикається на сторінці **«Графіки»** («Запис у CSV»), у командному рядку — командою
+`jkpulse watch NAME --csv FILE`. Файл має бути новим: наявний відхиляється, ніколи не
+перезаписується.
+
+- **Один рядок на кожен кадр телеметрії.** Налаштування, назви, серійний номер і паролі туди не
+  потрапляють.
+- **Стовпці:** `time`, далі кожне значення телеметрії під своїм ключем, у порядку, в якому їх
+  перелічує `jkpulse keys` (група Cells, потім Status). Вони однакові для всіх BMS.
+- **`time`** — годинник комп'ютера в секундах від 1970 року (UTC), з мілісекундами.
+- **Значення** — прості числа з крапкою як десятковим знаком, без одиниць. Одиниця та, яку показує
+  `jkpulse keys`: V, A, W, Ah, %, °C, mΩ, mV, s. Увімкнено / вимкнено — 1 / 0; код чи набір бітів
+  тривог — його число.
+- **Порожня клітинка** — значення, якого ця BMS не надсилає; **`NA`** — датчик температури, який не
+  під'єднано.
+- **Розмір:** із прошивкою 19.30 рядок займає близько 540 байтів і з'являється приблизно кожні
+  0,4 с, тож запис росте приблизно на 125 МБ за добу. Старіша BMS пише менше.
+- **У таблиці:** імпортуйте з комою як роздільником і крапкою як десятковим знаком (LibreOffice:
+  мова «Англійська (США)» у вікні імпорту). Дата й час (UTC) рядка:
+  `=A2/86400+DATE(1970;1;1)`, з форматом дати й часу. Аркуш уміщує близько мільйона рядків, це
+  приблизно чотири доби запису.
 
 ### 🛡️ Безпечна за задумом
 

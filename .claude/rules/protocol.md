@@ -8,6 +8,7 @@ paths:
   - "src/gatt.rs"
   - "src/bt.rs"
   - "src/win.rs"
+  - "src/proto/**"
   - "tests/vectors/**"
 ---
 
@@ -31,6 +32,40 @@ history.
   answer that may belong to an earlier request is marked `certain: false` and said so to the user.
 - The command-support map at 0x1490–0x14AF (bit `code % 8` of byte `code / 8`) is not a refusal list:
   0xC0 is absent from it yet works. An unlisted code gets a warning, never a refusal.
+
+## Which protocol a device speaks (`src/proto/`)
+
+The map above is JK02_32S. Older devices speak JK02_24S (BMSes, firmware 7 to 10) or JK04 (active
+balancers), with the same header, sum and requests and another map, and a code may mean another
+thing there. Not wired into `link.rs` yet: nothing calls `src/proto/` so far.
+
+- `proto::tell(info, settings)` takes the raw frames and answers `Known(Protocol)`, `Older` (the settings
+  frame is still to come) or `Unknown(reason)`, whose `text(uk)` is the reason in words.
+- The info frame first: the command map (bytes 150..181), the firmware's major number (offset 30) and byte
+  298. A map that is not empty with firmware 11 or newer is JK02_32S; an empty one with firmware below 11
+  is an older device. Byte 298 is 2 on 19.27 and 19.30 and 0 on all others (19.05 and 19.07 too): a 2
+  must not meet the older signs, and any other number is unknown. The model and the hardware version do
+  not tell: JK-B2A8S20P exists in both kinds.
+- The settings frame then parts the older two by bytes 6..9: `00 00 80 3F` (1.0 as a float) is JK04, 1 to
+  5000 (mV; 600 on every capture) is JK02_24S.
+- Signs that disagree, an unreadable version, a first settings value that is neither: unknown, never the
+  likelier one. A wrong guess could end in a write with the wrong code.
+- The signs agree on all 13 pairs of device and firmware whose info frame is in syssi/esphome-jk-bms (commit
+  `aeb83c2`); not run on an older device.
+
+The three translators (`jk02_24s.rs`, `jk04.rs`, `jk02_32s.rs`) have one shape, and each changes only its
+own file; the program calls them through `Protocol`:
+
+- `translate(raw: Frame) -> Option<Frame>`: the raw frame, its type at byte 4, as one with the JK02_32S map,
+  so that `Field::read` reads it. Build a `[u8; 300]` with bytes 0..5 of the raw one and end with
+  `super::sealed`, which makes the sum good. `None`: the frame cannot be read and is dropped whole.
+  JK02_32S passes byte for byte.
+- `reports(f: &Field, frame: &[u8; 300]) -> bool`: whether the device sends the field at all; `frame` is the
+  translated frame of the field's block (for some fields 0 means "not sent"). JK02_32S also gets the
+  firmware's major number, which `Protocol::Jk02_32s` carries. What is not sent is 0 in the translated
+  frame, so ask before showing it.
+- Until its own task writes it, a module reports nothing, and the two older ones read no frame.
+- Their tests take the raw frames with `super::tests::vector("jk02_24s-10.07-telemetry")`.
 
 ## The session (`session.rs`)
 
@@ -142,4 +177,6 @@ closer before suspecting code.
 `v19.30-{info,settings,telemetry}.bin` are real V19.30 frames with every identifier replaced by a dummy
 (Bluetooth name `JK-TEST`, passcode `1111`, serial `TESTSERIAL0`, setup passcode `222222`, user data
 `JK-BMS`); `notifications.raw` is 583 raw notifications (148 telemetry frames) for the reassembler. Never
-add a frame with a real identifier: redact it the same way first.
+add a frame with a real identifier: redact it the same way first. The frames of the other firmwares and
+protocols are syssi/esphome-jk-bms's (Apache-2.0); `tests/vectors/README.md` names each source and what was
+replaced. A test in `src/proto/mod.rs` reads every `*.bin` and fails on an identifier that is no dummy.

@@ -217,6 +217,9 @@ def main() -> int:
     w("  Licence: MIT OR Apache-2.0")
     w(f"  Source:  https://github.com/rust-lang/rust/tree/{rust['commit-hash']}/library")
     w("  Authors: The Rust Project Contributors")
+    wrap("  Note:    ", "Rust's licence for the library as a whole. Some parts of it are under "
+         "further ones (Unicode-3.0 among them): share/doc/rust/COPYRIGHT-library.html of this "
+         "toolchain lists them.")
     wrap("  Texts:   ", "; ".join(f"[{n}] the standard {i} text" for i, n in std))
     w("")
     w("=" * 78)

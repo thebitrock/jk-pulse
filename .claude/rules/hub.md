@@ -14,12 +14,19 @@ paths:
   the session (one in flight).
 - A device's slot is never removed: `disconnect` keeps it (`LinkState::Off`), `reconnect(i)` reuses it, so
   an index held by the window stays valid (an earlier index shift sent a write to the wrong device).
+- One link per device at a time (a BMS takes one connection): `start` hands the new thread the old one's
+  handle (`Device::worker`, kept after a stop), and it joins the old one before anything else, stopped
+  meanwhile or not, so quick Disconnect / Connect presses make a chain and not a pile. The window does not
+  wait; the state is `Connecting`. It holds as long as dropping a `Link` closes it before it returns.
 - Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`), the counters
   `frame_no` and `answer_no` that match a read-back to its write, the write's state, and a history of the
   `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
 - The advertised name: after a Bluetooth-name write the next Info frame renames the device, keeping a
-  `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back, and a
-  scan with no name keeps the stored one. Not yet seen on a device (rename on the bench needs the user's yes).
+  `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back: a search's
+  name is taken only when it is the Info frame's or that with `-NN` (`suffix`, the one rule for both), or
+  when there is no such name to compare or none stored. One case cannot be told apart: a battery renamed from
+  "JK-2" to "JK", whose old name reads as the new one with a pack address. A scan with no name keeps the stored
+  one. Not yet seen on a device (rename on the bench needs the user's yes).
 - A failed open is kept per device as `Device::connect_error` (`ConnectError { reason, lasting }`, the
   transport's own English text): set by the thread's `Msg::Failed`, kept through `Lost` and `Connecting`,
   cleared when a link opens (`Opened`), on `disconnect` and on `connect` / `reconnect`. A session that drops

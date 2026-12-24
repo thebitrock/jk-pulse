@@ -54,6 +54,7 @@ NAME: the device's advertised name or its id, as `scan` shows them; exactly one 
 VALUE: `,` or `.` as the decimal point, `-` or `−` for a minus. The unit may follow, in English
       or in Ukrainian (3,6 or 3.6V or 3,6В); another unit is refused, never converted. `keys`
       lists the units; a calibration's is in its name. A VALUE with a space goes in quotes.
+      The VALUE of a command is a whole number, without `,` and `.` (53200, not 53,200).
       For a passcode `-` reads one line from the standard input: a passcode typed as an argument
       stays in the shell's history and shows in the list of processes.
 --csv FILE      a new file, made with its first row: an existing one is refused, never overwritten.
@@ -1952,6 +1953,9 @@ mod tests {
                 "voltage_calibration: \"53V\" is not a number in mV"),
             ("cmd JK-TEST current_calibration 5A --service JK-TEST",
                 "current_calibration: \"5A\" is not a number in mA"),
+            ("cmd JK-TEST voltage_calibration 53,000mV --service JK-TEST",
+                "voltage_calibration: \"53,000mV\" can be read two ways: write the whole number \
+                 without `,` and `.`"),
             ("cmd JK-TEST restart now --service JK-TEST", "restart takes no value"),
         ] {
             let (said, ended, sent) = typed(line, &v19);

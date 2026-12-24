@@ -693,6 +693,11 @@ mod tests {
             ("voltage_calibration", "53200mV", Some("53200")),
             ("voltage_calibration", "53.2 V", None),
             ("voltage_calibration", "53 V", None),
+            // Meant as thousands, and it would go as 53 with nothing to show it.
+            ("voltage_calibration", "53,000 mV", None),
+            ("voltage_calibration", "53.000 мВ", None),
+            ("voltage_calibration", "53,000", None),
+            ("voltage_calibration", "53 000 мВ", None),
             ("current_calibration", "5000 мА", Some("5000")),
             ("current_calibration", "5 A", None),
             ("current_calibration", "5 А", None),

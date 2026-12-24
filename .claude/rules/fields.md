@@ -29,6 +29,8 @@ paths:
   `Command::parse`, both through `number`. It takes `−`, `,` and the unit as `unit` or `unit_uk` writes it;
   any other unit is refused with the expected one named, never converted. A command's `unit` is the one its
   label names (a test holds it). A read only field says so before its value is looked at.
+- A command's value is whole and, unlike a field's, not shown before it goes: `Command::parse` refuses a `,`
+  or `.` in it (`53,000 mV` would go as 53 mV).
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
 - `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,

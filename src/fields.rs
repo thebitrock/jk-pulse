@@ -683,12 +683,19 @@ pub struct Command {
 }
 
 impl Command {
-    /// A typed value: a number as a field's (`number`), whole, with the command's unit.
+    /// A typed value: a number as a field's (`number`), whole, with the command's unit. A `,` or
+    /// `.` in it is refused: `53,000` meant as thousands would go as 53, and unlike a field's new
+    /// value a command's is not shown before it goes.
     pub fn parse(&self, s: &str) -> Result<Value, String> {
         if self.enc.is_none() {
             return Err(format!("{} takes no value", self.key));
         }
-        number(self.key, s, self.unit, 1.0).map(Value::Num)
+        let n = number(self.key, s, self.unit, 1.0)?;
+        if s.contains([',', '.']) {
+            let how = "write the whole number without `,` and `.`";
+            return Err(format!("{}: {s:?} can be read two ways: {how}", self.key));
+        }
+        Ok(Value::Num(n))
     }
 }
 

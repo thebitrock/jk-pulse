@@ -167,7 +167,8 @@ and end with the reason. `jkpulse --help` has the rest.
 - `VALUE` takes `,` or `.` as the decimal point and `-` or `−` as the minus sign, and the unit may
   follow, in English or in Ukrainian (`3,6`, `3.6V` or `3,6В`). Another unit is refused, never
   converted. `jkpulse keys` lists the units of the fields; a calibration's unit is in its name. A
-  value with a space in it goes in quotes.
+  value with a space in it goes in quotes. The value of a command is a whole number, without `,`
+  and `.` (`53200`, not `53,200`).
 - What a BMS does not send (an older one sends less) is never printed as 0: `info` and `watch` leave
   it out, and `get` of it prints nothing and fails.
 - A cell that is not there is sent, as 0.000 V (from 17 on with a 16-cell device): `get` and the CSV
@@ -394,7 +395,8 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - `VALUE` приймає `,` або `.` як десятковий знак і `-` або `−` як мінус, а після числа може стояти
   одиниця, англійською чи українською (`3,6`, `3.6V` або `3,6В`). Іншу одиницю команда відхиляє й
   ніколи не перераховує. Одиниці полів показує `jkpulse keys`, одиниця калібрування стоїть у його
-  назві. Значення з пробілом беріть у лапки.
+  назві. Значення з пробілом беріть у лапки. Значення команди — ціле число, без `,` і `.` (`53200`,
+  а не `53,200`).
 - Те, чого BMS не надсилає (старіші надсилають менше), ніколи не друкується як 0: `info` і `watch`
   це пропускають, а `get` такого поля нічого не друкує й завершується помилкою.
 - Комірку, якої немає, BMS надсилає як 0.000 V (на пристрої з 16 комірками — від 17-ї): так її

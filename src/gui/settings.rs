@@ -20,12 +20,10 @@ use jkpulse::guard::{Closed, Missing, speaks_ours};
 use jkpulse::hub::{Device, Hub, LinkState, WriteState};
 use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::values::Words;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Settings younger than this are not read again when the page opens.
 const FRESH: Duration = Duration::from_secs(10);
-/// Telemetry older than this is not fresh: the emergency start's commands do not go by it.
-const FRESH_TELEMETRY: Duration = Duration::from_secs(5);
 
 /// Whether opening the page reads the settings again (spec 4: once when the user opens it):
 /// the device Ready, no request of the window waiting for its answer, its last settings
@@ -38,12 +36,11 @@ pub fn should_reread(
     *state == LinkState::Ready && !write_pending && settings_age.is_none_or(|a| a > FRESH)
 }
 
-/// The page was opened on device `i` (`now`): one 0x96 if `should_reread` says so.
-pub fn opened(hub: &mut Hub, i: usize, now: Instant) {
+/// The page was opened on device `i`: one 0x96 if `should_reread` says so.
+pub fn opened(hub: &mut Hub, i: usize) {
     let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) else { return };
     let pending = matches!(d.write, Some(WriteState::Sent { .. }));
-    let age = d.settings_at.map(|t| now.saturating_duration_since(t));
-    if should_reread(&d.state, pending, age) {
+    if should_reread(&d.state, pending, d.settings_age()) {
         let _ = hub.send(i, read_settings());
     }
 }
@@ -174,12 +171,11 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
     }
 }
 
-/// The emergency start's time left from `d`'s telemetry while it is fresh (the link up, the
-/// frame younger than 5 s) and the BMS sends it; `None` otherwise: 0x6B's direction then cannot
-/// be told (`guard::toggle_ok`).
+/// The emergency start's time left from `d`'s telemetry while it is fresh (the link up,
+/// `Device::fresh`) and the BMS sends it; `None` otherwise: 0x6B's direction then cannot be told
+/// (`guard::toggle_ok`).
 pub(super) fn time_left(d: &Device) -> Option<f64> {
-    let fresh = d.state == LinkState::Ready
-        && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH_TELEMETRY);
+    let fresh = d.state == LinkState::Ready && d.fresh();
     sent(d.telemetry.as_ref().filter(|_| fresh)?, "emergency_time_left")
 }
 
@@ -272,7 +268,7 @@ pub fn show(
 ) {
     let d = &hub.devices[i];
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
-        return waiting(ui, p, l);
+        return waiting(ui, p, l, d);
     };
     let name = d.found.name.as_str();
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
@@ -818,7 +814,8 @@ mod tests {
         assert!(should_reread(&ready, false, None), "no settings frame yet");
         assert!(!should_reread(&ready, false, new), "fresh");
         assert!(!should_reread(&ready, true, old), "a request waits for its answer");
-        let lost = LinkState::Lost { reason: String::new(), retry_at: Instant::now() };
+        let retry_at = std::time::Instant::now();
+        let lost = LinkState::Lost { reason: String::new(), retry_at };
         for s in [LinkState::Connecting, LinkState::Handshake, LinkState::Off, lost] {
             assert!(!should_reread(&s, false, old), "{s:?}");
         }
@@ -999,14 +996,14 @@ mod demo_tests {
             app.hub.devices[0].last_sent.take()
         };
         let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
-        let old = Instant::now().checked_sub(Duration::from_secs(11));
+        let old = Some(Came::ago(Duration::from_secs(11)));
         app.hub.devices[0].settings_at = old;
         assert_eq!(open(&mut app, Page::Overview), None, "another page");
         assert_eq!(open(&mut app, Page::Settings), Some(jkpulse::frame::read_settings()));
         app.hub.devices[0].write = None; // answered (the demo hub answers nothing)
         assert_eq!(open(&mut app, Page::Settings), None, "once per opening");
         open(&mut app, Page::Overview);
-        app.hub.devices[0].settings_at = Some(Instant::now());
+        app.hub.devices[0].settings_at = Some(Came::now());
         assert_eq!(open(&mut app, Page::Settings), None, "fresh settings");
         open(&mut app, Page::Overview);
         let d = &mut app.hub.devices[0];

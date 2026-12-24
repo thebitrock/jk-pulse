@@ -2,6 +2,7 @@
 //! of `JKPULSE_SHOTS`.
 
 use super::*;
+use jkpulse::hub::Came;
 
 /// The V19.30 test vectors (dummy name and passcodes).
 pub(super) const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
@@ -234,8 +235,12 @@ enum Data {
     Busy,
     /// `showcase_telemetry`.
     Showcase,
-    /// `drain_telemetry`, the link lost 42 s after it.
+    /// `drain_telemetry` 42 s old and settings 5 min old, the link lost.
     Stale,
+    /// The same telemetry, the link up and nothing newer come (`stale-up-…`).
+    Waiting,
+    /// A device that is off and sent nothing (`stale-none-…`).
+    Nothing,
     /// The telemetry vector with the emergency start running, 754 s left.
     Emergency,
     /// An older BMS (`old24-…`): every frame of the JK02_24S 10.07 vectors.
@@ -389,7 +394,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
-/// discharging one (`stale-…`); the Settings page with the mock-up's RCV edit (`edit-…`), a
+/// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
+/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the Settings page with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
 /// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the
@@ -407,7 +413,7 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// `jk04-off-…`), at both sizes.
 fn shot_list() -> Vec<Shot> {
     use egui::Theme::{Dark, Light};
-    use Data::{Busy, Stale, Vector};
+    use Data::{Busy, Nothing, Stale, Vector, Waiting};
     let shot = |prefix: &str, page: Page, theme, lang, data, at, small| {
         let t = if theme == Light { "light" } else { "dark" };
         let l = if lang == Lang::Uk { "uk" } else { "en" };
@@ -460,11 +466,22 @@ fn shot_list() -> Vec<Shot> {
             }
         }
     }
-    for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
-        for page in readouts {
-            v.push(shot("stale-", page, theme, lang, Stale, Align::Min, false));
+    let stale = |v: &mut Vec<Shot>, small| {
+        for theme in [Light, Dark] {
+            for lang in [Lang::Uk, Lang::En] {
+                let mut add = |prefix: &str, page, data, at| {
+                    let prefix = format!("{}{prefix}", if small { "min-" } else { "" });
+                    v.push(shot(&prefix, page, theme, lang, data, at, small));
+                };
+                for page in [Page::Overview, Page::Settings, Page::Device] {
+                    add("stale-", page, Stale, Align::Min);
+                }
+                add("stale-up-", Page::Status, Waiting, Align::Max);
+                add("stale-none-", Page::Overview, Nothing, Align::Min);
+            }
         }
-    }
+    };
+    stale(&mut v, false);
     let settings = |prefix: &str, theme, lang, e| {
         let s = shot(prefix, Page::Settings, theme, lang, Vector, Align::Min, false);
         Shot { edit: Some(e), ..s }
@@ -702,7 +719,6 @@ fn shot_list() -> Vec<Shot> {
         for page in readouts {
             v.push(shot("min-", page, Light, lang, Busy, Align::Min, true));
         }
-        v.push(shot("min-stale-", Page::Overview, Light, lang, Stale, Align::Min, true));
         v.push(shot("min-middle-", Page::Status, Light, lang, Busy, Align::Center, true));
         v.push(shot("min-bottom-", Page::Status, Light, lang, Busy, Align::Max, true));
         v.push(shot("min-", Page::Overview, Dark, lang, Busy, Align::Min, true));
@@ -731,6 +747,7 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { at: Align::Max, ..list });
     }
     older(&mut v, true);
+    stale(&mut v, true);
     v
 }
 
@@ -767,37 +784,33 @@ impl App {
             self.shot_max = s.max;
             // The demo device alone (a shot before may have left none, two or an older one).
             self.hub.devices = demo_hub().devices;
-            let mut tel = match s.data {
-                Data::Vector | Data::Older | Data::Unknown => *TELEMETRY,
+            let tel = match s.data {
+                Data::Vector | Data::Older | Data::Unknown | Data::Nothing => *TELEMETRY,
                 Data::Balancer | Data::Off | Data::BalancerOff => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
-                Data::Stale => drain_telemetry(),
+                Data::Stale | Data::Waiting => drain_telemetry(),
                 Data::Emergency => {
                     let mut t = *TELEMETRY;
                     poke(&mut t, "emergency_time_left", &754u16.to_le_bytes());
                     t
                 }
             };
-            if s.page == Page::Device {
-                // The vector's clock is hours old: the BMS 42 s ahead of this PC instead.
-                let epoch = jkpulse::fields::CLOCK_EPOCH as i64;
-                let rtc = (crate::unix_now() as i64 - epoch + 42) as u32;
-                poke(&mut tel, "rtc", &rtc.to_le_bytes());
-            }
+            // Its frames are fresh however long the picture takes (`Hub::demo`), so opening the
+            // Settings page reads nothing.
             let d = &mut self.hub.devices[0];
-            (d.telemetry, d.telemetry_at) = (Some(tel.into()), Some(Instant::now()));
-            // Settings just read and nothing waiting, as on a device that has just connected:
-            // opening the page reads nothing (the demo hub would only record it).
-            (d.settings_at, d.write) = (Some(Instant::now()), None);
+            d.telemetry = Some(tel.into());
             d.state = LinkState::Ready;
             d.found = demo_found();
             d.info = Some(if s.unlisted { unlisted_info() } else { *INFO }.into());
             if s.long_name {
                 (d.found.name, d.found.rssi) = ("JK-TEST-LONGNAME".into(), Some(-100));
             }
+            if matches!(s.data, Data::Stale | Data::Waiting) {
+                d.telemetry_at = Some(Came::ago(Duration::from_secs(42)));
+            }
             if s.data == Data::Stale {
-                d.telemetry_at = Instant::now().checked_sub(Duration::from_secs(42));
+                d.settings_at = Some(Came::ago(Duration::from_secs(300)));
                 let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
                 d.state = LinkState::Lost { reason, retry_at };
             }
@@ -821,6 +834,12 @@ impl App {
                 }
                 Data::Off => self.hub.devices = balancer_off_hub().devices,
                 Data::BalancerOff => self.hub.devices = balancer_doing(0, false).devices,
+                Data::Nothing => {
+                    let d = &mut self.hub.devices[0];
+                    (d.settings, d.telemetry, d.info) = (None, None, None);
+                    (d.settings_at, d.telemetry_at) = (None, None);
+                    (d.state, d.history) = (LinkState::Off, Default::default());
+                }
                 _ => {}
             }
             let _ = self.hub.record(0, None);
@@ -851,6 +870,17 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(900.0, 600.0)));
             } else if s.wide {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1600.0, 900.0)));
+            }
+        }
+        let clock = s.page == Page::Device && !matches!(s.data, Data::Older | Data::Unknown);
+        if let Some(d) = self.hub.devices.first_mut().filter(|_| clock) {
+            // The vector's clock is hours old: the BMS 42 s ahead of this PC instead, in every
+            // frame, for a picture may take seconds.
+            let came = crate::unix_now() - d.telemetry_age().unwrap_or_default().as_secs_f64();
+            let rtc = (came.round() - jkpulse::fields::CLOCK_EPOCH + 42.0) as u32;
+            if let Some(mut t) = d.telemetry.as_deref().copied() {
+                poke(&mut t, "rtc", &rtc.to_le_bytes());
+                d.telemetry = Some(t.into());
             }
         }
         match s.help {

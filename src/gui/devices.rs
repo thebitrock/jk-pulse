@@ -586,8 +586,8 @@ mod demo_tests {
     use super::*;
     use crate::gui::testing::*;
 
-    /// Connect stops a running search and makes the device current only when none is;
-    /// Disconnect turns it off, Connect again starts it. (The demo hub's opener only fails: no
+    /// Connect stops a running search and makes the device current only when none is, or the one
+    /// that is is off (`connect_shows_the_battery_beside_one_that_is_off`); Disconnect turns it off, Connect again starts it. (The demo hub's opener only fails: no
     /// Bluetooth.)
     #[test]
     fn devices_page_connects_and_disconnects() {
@@ -615,6 +615,21 @@ mod demo_tests {
         let mut app = App::with(Lang::En, Page::Devices, demo_hub(), None);
         app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
         assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "none was: this one");
+    }
+
+    /// The pill of a device being connected says what goes on, not that it is connected.
+    #[test]
+    fn a_device_being_connected_reads_so() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (lang, want) in [(Lang::En, "Connecting"), (Lang::Uk, "Підключаюся…")] {
+            let mut app = App::with(lang, Page::Devices, demo_hub(), Some(0));
+            for state in [LinkState::Connecting, LinkState::Handshake] {
+                app.hub.devices[0].state = state;
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == want), "{all}");
+            }
+        }
     }
 
     /// I1: while a device is connected the Devices page says a BMS takes one connection, so the

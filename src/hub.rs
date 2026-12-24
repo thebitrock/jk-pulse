@@ -32,6 +32,8 @@ const BACKOFF: [Duration; 3] =
     [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
 /// How far back `Device::history` goes.
 const HISTORY: Duration = Duration::from_secs(2 * 3600);
+/// Telemetry younger than this is fresh: shown as live, and what the emergency start goes by.
+pub const FRESH: Duration = Duration::from_secs(5);
 /// Why a session ended: `drive` does not say whether the link dropped or went silent for 20 s.
 /// (The window says it in its language.)
 pub const LOST: &str = "the link dropped or went silent";
@@ -96,6 +98,35 @@ impl Refused {
             }
             (Refused::Closed(why), uk) => why.text(uk),
         }
+    }
+}
+
+/// When a frame came, by two clocks: `Instant` stands still while a Linux computer sleeps, and the
+/// wall clock may be set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Came {
+    pub at: Instant,
+    pub wall: SystemTime,
+}
+
+impl Came {
+    pub fn now() -> Came {
+        Came { at: Instant::now(), wall: SystemTime::now() }
+    }
+
+    /// How old a frame that came then is at `now`: the larger of the two clocks' ages, so that a
+    /// night asleep counts. A clock that went back counts as 0.
+    pub fn age(self, now: Came) -> Duration {
+        let wall = now.wall.duration_since(self.wall).unwrap_or_default();
+        now.at.saturating_duration_since(self.at).max(wall)
+    }
+
+    /// `age` ago by both clocks (by the wall clock alone when this computer has not been up that
+    /// long), for the tests and the screenshots.
+    #[cfg(any(test, debug_assertions))]
+    pub fn ago(age: Duration) -> Came {
+        let now = Came::now();
+        Came { at: now.at.checked_sub(age).unwrap_or(now.at), wall: now.wall - age }
     }
 }
 
@@ -184,10 +215,11 @@ pub struct Device {
     pub protocol: Option<Result<Protocol, Unknown>>,
     /// A sample per telemetry frame, the last 2 hours, oldest first.
     pub history: VecDeque<Sample>,
-    /// When the last telemetry frame came (kept past the history's 2 hours).
-    pub telemetry_at: Option<Instant>,
-    /// When the last settings frame came.
-    pub settings_at: Option<Instant>,
+    /// When the last telemetry frame came (kept past the history's 2 hours): see
+    /// `telemetry_age`.
+    pub telemetry_at: Option<Came>,
+    /// When the last settings frame came: see `settings_age`.
+    pub settings_at: Option<Came>,
     pub write: Option<WriteState>,
     /// Why the last open failed: kept through the waits and tries that follow (`Lost`,
     /// `Connecting`), gone once a link opens, on Disconnect and on Connect. A lasting one means
@@ -244,6 +276,21 @@ impl Device {
             worker: None,
             csv: None,
         }
+    }
+
+    /// How old the last telemetry is; `None`: none came.
+    pub fn telemetry_age(&self) -> Option<Duration> {
+        Some(self.telemetry_at?.age(Came::now()))
+    }
+
+    /// How old the last settings are; `None`: none came.
+    pub fn settings_age(&self) -> Option<Duration> {
+        Some(self.settings_at?.age(Came::now()))
+    }
+
+    /// Whether the last telemetry is fresh (`FRESH`), whatever the link's state.
+    pub fn fresh(&self) -> bool {
+        self.telemetry_age().is_some_and(|a| a < FRESH)
     }
 
     /// The CSV file being written.
@@ -345,11 +392,11 @@ impl Device {
                 }
             }
             self.history.push_back(s);
-            self.telemetry_at = Some(at);
+            self.telemetry_at = Some(Came { at, wall });
             self.row(&f, wall);
         }
         if f[4] == 1 {
-            self.settings_at = Some(at);
+            self.settings_at = Some(Came { at, wall });
         }
         // A write of the Bluetooth name renames the module (and drops the link): the name kept
         // follows, so the chip and the Service confirmation show what it advertises now (W-5).
@@ -448,17 +495,23 @@ impl Hub {
 
     /// One Ready device that sent these raw frames, told and translated as `drive` does it, and
     /// no thread, for the window's screenshots: `send` takes a request (see `last_sent`),
-    /// nothing answers it.
+    /// nothing answers it. Its frames stay fresh until a test gives them an age: on a loaded
+    /// computer a test may take longer than `FRESH`.
     #[cfg(any(test, debug_assertions))]
     pub fn demo(found: Found, settings: Frame, telemetry: Frame, info: Frame) -> Hub {
-        let (mut d, now) = (Device::new(found, LinkState::Ready), Instant::now());
+        let (mut d, now) = (Device::new(found, LinkState::Ready), Came::now());
+        // A clock that went back counts as 0: no older for a day.
+        let day = Duration::from_secs(24 * 3600);
+        let came = Came { at: now.at + day, wall: now.wall + day };
         let mut reader = Reader::default();
         for raw in [info, settings, telemetry] {
             for f in reader.take(raw).expect("one device's frames") {
                 d.keep(f);
             }
         }
-        (d.frames_seen, d.telemetry_at, d.settings_at) = (3, Some(now), Some(now));
+        d.frames_seen = 3;
+        d.telemetry_at = d.telemetry.as_ref().map(|_| came);
+        d.settings_at = d.settings.as_ref().map(|_| came);
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
     }
@@ -848,6 +901,43 @@ mod tests {
         (hub, tx)
     }
 
+    /// A frame's age is the larger of the two clocks': a night asleep, in which only the wall
+    /// clock moved, counts; a wall clock set back does not make it younger than `Instant` says.
+    #[test]
+    fn a_frames_age_is_the_larger_of_two_clocks() {
+        let (s, h) = (Duration::from_secs, Duration::from_secs(3600));
+        let came = Came { at: Instant::now(), wall: UNIX_EPOCH + h * 480_000 };
+        let age = |at, wall| came.age(Came { at: came.at + at, wall });
+        assert_eq!(age(s(12), came.wall + s(12)), s(12));
+        assert_eq!(age(s(12), came.wall + h * 8), h * 8, "the computer slept");
+        assert_eq!(age(s(12), came.wall - h * 8), s(12), "the wall clock was set back");
+        assert_eq!(age(s(0), came.wall - h * 8), s(0), "never less than 0");
+    }
+
+    /// A frame's event carries both clocks into the device's ages: read in after 8 hours asleep,
+    /// it is 8 hours old and not fresh.
+    #[test]
+    fn a_frame_is_as_old_as_its_event_says() {
+        let (mut hub, tx) = fed();
+        let h8 = Duration::from_secs(8 * 3600);
+        let d = &hub.devices[0];
+        assert!(d.fresh() && d.settings_age() == Some(Duration::ZERO), "the demo's are fresh");
+        for f in [SETTINGS, TELEMETRY] {
+            let e = DeviceEvent::Session(Event::Frame(frame(f)));
+            tx.send(Msg::Event(e, Instant::now(), SystemTime::now() - h8)).unwrap();
+        }
+        hub.poll(Instant::now());
+        let d = &hub.devices[0];
+        let ages = [d.telemetry_age(), d.settings_age()].map(Option::unwrap);
+        assert!(ages.iter().all(|a| (h8..h8 * 2).contains(a)), "{ages:?}");
+        assert!(!d.fresh());
+        tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert!(hub.devices[0].fresh(), "a new frame");
+        hub.devices[0].telemetry_at = None;
+        assert!(!hub.devices[0].fresh(), "none came");
+    }
+
     #[test]
     fn connects_and_gets_ready() {
         let rig = rig();
@@ -1053,7 +1143,7 @@ mod tests {
             hub.poll(Instant::now());
             let d = &hub.devices[0];
             assert_eq!(d.frame_no[0] > d.answer_no, ack_first, "ack first: {ack_first}");
-            assert_eq!(d.settings_at, Some(at), "when the settings frame came");
+            assert_eq!(d.settings_at.map(|c| c.at), Some(at), "when the settings frame came");
             assert!(d.frame_no[1] > d.frame_no[0]);
         }
         // Lost while waiting: the frames of the next session come after it.
@@ -1379,7 +1469,7 @@ mod tests {
         // The last frame's time outlives its sample: a page can say how old its data is.
         hub.poll(min(500));
         let d = &hub.devices[0];
-        assert_eq!((d.history.len(), d.telemetry_at), (0, Some(min(301))));
+        assert_eq!((d.history.len(), d.telemetry_at.map(|c| c.at)), (0, Some(min(301))));
     }
 
     #[test]

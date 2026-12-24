@@ -146,14 +146,14 @@ pub fn show(
     let unknown = unknown(d);
     let s = d.settings.as_ref().filter(|_| !unknown);
     let Some(info) = d.info.as_ref().filter(|_| unknown || s.is_some()) else {
-        return waiting(ui, p, l);
+        return waiting(ui, p, l, d);
     };
     // The clock as last read, and when; `None`: this BMS does not send it.
     let f = field("rtc").expect("in the table");
-    let rtc = match (d.telemetry.as_ref(), d.telemetry_at) {
+    let rtc = match (d.telemetry.as_ref(), d.telemetry_age()) {
         (Some(t), _) if !t.reports(f) => None,
-        (Some(t), Some(at)) => match f.read(t) {
-            Value::Num(raw) => Some(Some((raw as u32, at.elapsed()))),
+        (Some(t), Some(age)) => match f.read(t) {
+            Value::Num(raw) => Some(Some((raw as u32, age))),
             Value::Text(_) => Some(None),
         },
         _ => Some(None),

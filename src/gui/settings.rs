@@ -13,19 +13,21 @@ use super::i18n::Lang;
 use super::model::{sent, value_of};
 use super::waiting;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
-use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke, vec2,
+};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
 use jkpulse::frame::{self, AckStatus, read_settings};
 use jkpulse::guard::{Closed, Missing, speaks_ours};
-use jkpulse::hub::{Device, Hub, LinkState, WriteState};
+use jkpulse::hub::{Came, Device, Hub, LinkState, WriteState};
 use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::values::Words;
 use std::time::Duration;
 
-/// Settings younger than this are not read again when the page opens.
+/// Settings younger than this are not read again when the page or an edit opens.
 const FRESH: Duration = Duration::from_secs(10);
 
-/// Whether opening the page reads the settings again (spec 4: once when the user opens it):
+/// Whether opening the page or an edit reads the settings again (spec 4: once when it is opened):
 /// the device Ready, no request of the window waiting for its answer, its last settings
 /// frame older than 10 s (or none).
 pub fn should_reread(
@@ -36,11 +38,19 @@ pub fn should_reread(
     *state == LinkState::Ready && !write_pending && settings_age.is_none_or(|a| a > FRESH)
 }
 
-/// The page was opened on device `i`: one 0x96 if `should_reread` says so.
+/// The page was opened on device `i`: one 0x96 if its settings are old.
 pub fn opened(hub: &mut Hub, i: usize) {
-    let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) else { return };
+    if let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) {
+        let age = d.settings_age();
+        reread(hub, i, age);
+    }
+}
+
+/// One 0x96 to device `i` if `should_reread` says so of a frame that is `age` old.
+fn reread(hub: &mut Hub, i: usize, age: Option<Duration>) {
+    let Some(d) = hub.devices.get(i) else { return };
     let pending = matches!(d.write, Some(WriteState::Sent { .. }));
-    if should_reread(&d.state, pending, d.settings_age()) {
+    if should_reread(&d.state, pending, age) {
         let _ = hub.send(i, read_settings());
     }
 }
@@ -49,6 +59,27 @@ pub fn opened(hub: &mut Hub, i: usize) {
 /// the Device group (its own page: the passcodes).
 pub fn groups() -> impl Iterator<Item = &'static str> {
     jkpulse::fields::settings_groups()
+}
+
+/// What came since for the open edit: whether its device has a link, the field's value now, and,
+/// while Write waits for nothing else, how old the settings are if they were old when it was
+/// opened (`apply`) and the read asked for then brought no newer ones. Before the edit is drawn
+/// and before it is sent.
+pub(super) fn renew(hub: &Hub, e: &mut Edit) {
+    let Some(d) = hub.devices.get(e.device) else { return };
+    e.down = d.state != LinkState::Ready;
+    let (Some(f), Some(s), Some(info)) = (e.field(), d.settings.as_ref(), d.info.as_ref()) else {
+        return;
+    };
+    let waits = e.down || matches!(d.write, Some(WriteState::Sent { .. }));
+    let since = e.since.filter(|&(no, _)| !waits && last(d, f).0 <= no);
+    e.renew(f.read(frame_of(f, s, info)), since.map(|(_, came)| came.age(Came::now())));
+}
+
+/// The last frame that has `f`, the settings or the info: its count (`Device::frame_no`) and when
+/// it came. A 0x96 brings both, and either may be lost.
+fn last(d: &Device, f: &Field) -> (u64, Option<Came>) {
+    if f.block == Block::Info { (d.frame_no[2], d.info_at) } else { (d.frame_no[0], d.settings_at) }
 }
 
 /// What a click asks for, done once the page is drawn (`apply`).
@@ -134,13 +165,20 @@ pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
     }
 }
 
-/// Does what a page's click asked for on device `i`.
+/// Does what a page's click asked for on device `i`. An edit of a field whose frame is old reads it
+/// again, as opening the page does (`opened`): Write waits for the answer (`busy`).
 pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Option<Act>) {
     match act {
-        Some(Act::Start(e)) if locked(edit, i).is_none() => {
-            if hub.devices.get(i).is_some_and(|d| refused(d, &e).is_none()) {
-                *edit = Some(e);
+        Some(Act::Start(mut e)) if locked(edit, i).is_none() => {
+            let d = hub.devices.get(i).filter(|d| refused(d, &e).is_none());
+            let Some(d) = d else { return };
+            if let Some(f) = e.field() {
+                let (no, came) = last(d, f);
+                let age = came.map(|c| c.age(Came::now()));
+                e.since = came.filter(|_| age.is_some_and(|a| a > FRESH)).map(|c| (no, c));
+                reread(hub, i, age);
             }
+            *edit = Some(e);
         }
         Some(Act::Close) => *edit = None,
         Some(Act::Write) => {
@@ -236,6 +274,7 @@ fn listed(f: &Field, settings: &[u8; 300]) -> bool {
 /// button's state may be a frame old) and the hub takes it. Never twice: a sent edit is past
 /// `Editing`, and only a new edit writes again.
 pub fn write(hub: &mut Hub, e: &mut Edit) {
+    renew(hub, e);
     let Some(d) = hub.devices.get(e.device) else { return };
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else { return };
     let c = e.check(s, info, &d.found.name, fresh(d));
@@ -268,6 +307,7 @@ pub fn show(
     edit: &mut Option<Edit>,
     group: &mut &'static str,
 ) {
+    edit.iter_mut().for_each(|e| renew(hub, e));
     let d = &hub.devices[i];
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
         return waiting(ui, p, l, d);
@@ -334,6 +374,7 @@ pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) ->
     let t = RichText::new(text).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
     let r = ui.add_enabled(off.is_none(), b.corner_radius(theme::R_SMALL));
+    theme::outline(ui, p, &r, theme::R_SMALL);
     match off {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
@@ -418,10 +459,9 @@ pub(super) fn editing(
                 let w = if let Kind::Text(_) = f.kind { 180.0 } else { 90.0 };
                 let w = f32::min(w, ui.available_width()).max(60.0);
                 let input = egui::TextEdit::singleline(&mut e.text).password(masked);
-                let r = ui.add_sized(vec2(w, 30.0), input);
-                // A tick is for what it was given to: a new value is judged again.
+                let r = ui.add_sized(vec2(w, 30.0), input.align(Align2::LEFT_CENTER));
                 if r.changed() {
-                    e.understand(false, &[]);
+                    e.typed();
                 }
             });
         });
@@ -453,7 +493,7 @@ pub(super) fn editing(
 /// as any typed value.
 pub(super) fn pick(e: &mut Edit, f: &Field, n: u32) {
     e.text = plain(f, &Value::Num(n as f64));
-    e.understand(false, &[]);
+    e.typed();
 }
 
 /// The radio buttons of a switch or a list (`Field::choices`), in `ui`'s layout; a value read
@@ -473,7 +513,10 @@ fn choose<'a>(
             t += &format!(" ({})", l.t("not offered by this BMS", "ця BMS цього не пропонує"));
         }
         let on = now == Some(Value::Num(n as f64));
-        if ui.radio(on, RichText::new(t).size(14.0).color(p.text)).clicked() && !on {
+        let clicked = ui.radio(on, RichText::new(t).size(14.0).color(p.text)).clicked();
+        // One that is on already is chosen too.
+        e.touched |= clicked;
+        if clicked && !on {
             pick(e, f, n);
         }
     }
@@ -519,6 +562,19 @@ fn input(
         let t = RichText::new(format!("{what}: {}", hint(l, f)));
         ui.label(t.size(13.5).color(p.danger));
     }
+    if let Some(age) = c.old {
+        let age = match age.as_secs() {
+            s if s < 60 => format!("{s} {}", l.unit("s")),
+            _ => l.dur(age),
+        };
+        let t = match l {
+            Lang::En => format!("These settings are from {age} ago: asked again, the BMS did not \
+                send them"),
+            Lang::Uk => format!("Ці налаштування отримано {age} тому: на повторний запит BMS їх \
+                не надіслала"),
+        };
+        boxed(ui, format!("⚠ {t}"), p.warn, p.warn_bg);
+    }
     for x in &c.warnings {
         boxed(ui, format!("⚠ {}", x.text(l == Lang::Uk)), p.warn, p.warn_bg);
     }
@@ -554,7 +610,8 @@ pub(super) fn confirm(
         ui.horizontal_wrapped(|ui| {
             let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
             ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
-            ui.add_sized(vec2(180.0, 30.0), egui::TextEdit::singleline(&mut e.typed_name));
+            let input = egui::TextEdit::singleline(&mut e.typed_name);
+            ui.add_sized(vec2(180.0, 30.0), input.align(Align2::LEFT_CENTER));
         });
     }
     ui.horizontal(|ui| {
@@ -570,7 +627,9 @@ pub(super) fn confirm(
             if primary(ui, p, go, c.can_write && busy.is_none(), busy) {
                 *act = Some(Act::Write);
             }
-            if button(ui, p, l.t("Cancel", "Скасувати")) {
+            // Esc too, unless it closed a help (`App::ui`): only an edit not sent comes here.
+            let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if button(ui, p, l.t("Cancel", "Скасувати")) || esc {
                 *act = Some(Act::Close);
             }
         });
@@ -581,7 +640,9 @@ pub(super) fn confirm(
 pub(super) fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
     let t = RichText::new(text).size(14.5).color(p.text);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0))).clicked()
+    let r = ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0)));
+    theme::outline(ui, p, &r, theme::R_BUTTON);
+    r.clicked()
 }
 
 /// What a typed value that is refused should look like.
@@ -632,9 +693,19 @@ fn outcome(
 ) {
     let Some(f) = e.field() else { return };
     let maybe = l.t(
-        "but the answer may belong to an earlier request: check the value read back",
-        "але ця відповідь може бути на попередній запит: перевірте прочитане значення",
+        "but the answer may belong to an earlier request",
+        "але ця відповідь може бути на попередній запит",
     );
+    // How a stage that waits for the read-back ends: without a link nothing is read.
+    let back = |up: (&'static str, &'static str)| match e.down {
+        true => l.t(
+            ". No link: the value was not read back.",
+            ". Зв'язку немає: значення не прочитано.",
+        ),
+        false => l.t(up.0, up.1),
+    };
+    let reads = (": reading the value back…", ": читаю значення…");
+    let check = (": check the value read back", ": перевірте прочитане значення");
     let (text, fg, bg) = match &e.stage {
         Stage::Editing => return,
         Stage::Sent { before, .. } => {
@@ -645,30 +716,25 @@ fn outcome(
             (format!("{sent} ({was} {before}): {wait}"), p.muted, p.card)
         }
         Stage::Accepted { .. } => {
-            let t = l.t(
-                "The BMS accepted: reading the value back…",
-                "BMS прийняла: читаю значення…",
-            );
-            (t.into(), p.green, p.green_bg)
+            let t = format!("{}{}", l.t("The BMS accepted", "BMS прийняла"), back(reads));
+            // Not seen in the battery: no green.
+            if e.down { (t, p.warn, p.warn_bg) } else { (t, p.green, p.green_bg) }
         }
         Stage::Unsure { status: AckStatus::Other(..), .. } => {
-            let t = l.t(
-                "The BMS gave an unknown answer: check the value read back",
-                "BMS дала невідому відповідь: перевірте прочитане значення",
-            );
-            (t.into(), p.warn, p.warn_bg)
+            let t = l.t("The BMS gave an unknown answer", "BMS дала невідому відповідь");
+            (format!("{t}{}", back(check)), p.warn, p.warn_bg)
         }
         Stage::Unsure { status, .. } => {
             let t = l.t("The BMS answered", "BMS відповіла");
-            (format!("{t} «{}», {maybe}", said(l, *status)), p.warn, p.warn_bg)
+            let t = format!("{t} «{}», {maybe}{}", said(l, *status), back(check));
+            (t, p.warn, p.warn_bg)
         }
-        Stage::Refused(s) => (not_written(l, *s), p.danger, p.card),
+        Stage::Refused(s) => {
+            (format!("{}{}", not_written(l, *s), back(("", ""))), p.danger, p.card)
+        }
         Stage::NoAnswer => {
-            let t = l.t(
-                "The BMS did not answer: reading the value back…",
-                "BMS не відповіла: читаю значення…",
-            );
-            (t.into(), p.warn, p.warn_bg)
+            let t = l.t("The BMS did not answer", "BMS не відповіла");
+            (format!("{t}{}", back(reads)), p.warn, p.warn_bg)
         }
         Stage::Unknown => {
             let t = l.t(
@@ -728,6 +794,7 @@ fn outcome(
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
                 let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
+                theme::outline(ui, p, &r, theme::R_BUTTON);
                 if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                     *act = Some(Act::ReadBack);
                 }
@@ -1132,5 +1199,475 @@ mod demo_tests {
         let mut e = demo_edit("balance_trigger_delta", "0.0115");
         e.understand(true, &[]);
         assert!(!sent(&mut e, &mut hub), "0.0115 V");
+    }
+
+    /// Settings frame of the vectors with `key` (a u32 field) set to `raw`.
+    fn with(key: &str, raw: u32) -> jkpulse::frame::Frame {
+        let mut s = *SETTINGS;
+        poke(&mut s, key, &raw.to_le_bytes());
+        s.into()
+    }
+
+    /// Device `i` sends settings `s` now, as an answer to the window's 0x96 (`Hub::poll`).
+    fn sends(app: &mut App, i: usize, s: jkpulse::frame::Frame) {
+        use jkpulse::frame::AckStatus::Accepted;
+        let d = &mut app.hub.devices[i];
+        d.frames_seen += 2;
+        (d.frame_no[0], d.frame_no[2]) = (d.frames_seen - 1, d.frames_seen);
+        (d.settings, d.settings_at, d.info_at) = (Some(s), Some(Came::now()), Some(Came::now()));
+        d.write = Some(WriteState::Answered { code: 0x96, status: Accepted, certain: true });
+        app.feed();
+    }
+
+    /// The Settings page of the demo device, its settings `age` s old, the balancer's group.
+    fn aged(age: u64) -> App {
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        app.group = "Active Balancer";
+        // Opened already: it reads nothing more by itself.
+        app.viewed = Some((Page::Settings, Some(0)));
+        let came = Some(Came::ago(Duration::from_secs(age)));
+        (app.hub.devices[0].settings_at, app.hub.devices[0].info_at) = (came, came);
+        app
+    }
+
+    /// Clicks the `n`th text `want` of the page.
+    fn click(ctx: &egui::Context, app: &mut App, want: &str, n: usize) {
+        drawn_at(ctx, app, WHOLE, vec![]);
+        let all = drawn_at(ctx, app, WHOLE, vec![]);
+        let at = all.iter().filter(|(t, _)| t == want).nth(n);
+        let at = at.unwrap_or_else(|| panic!("no {want:?}: {all:?}")).1.center();
+        click_at(ctx, app, at);
+    }
+
+    fn fonts() -> egui::Context {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        ctx
+    }
+
+    /// Edit pressed with settings 11 s old reads them once, on the Settings page and on the Device
+    /// page; with fresh ones, for a command, while a request waits, without a link and on a BMS
+    /// that is only read (nothing opens there): nothing. Write goes only after the answer.
+    #[test]
+    fn an_edit_reads_old_settings_once() {
+        let ctx = fonts();
+        let read = Some(read_settings());
+        for (age, page, asks) in [
+            (11, Page::Settings, read),
+            (9, Page::Settings, None),
+            (11, Page::Device, read),
+            (9, Page::Device, None),
+        ] {
+            let mut app = aged(age);
+            (app.page, app.viewed) = (page, Some((page, Some(0))));
+            click(&ctx, &mut app, "Edit", 0);
+            assert!(app.edit.is_some(), "{page:?}: opened");
+            let d = &mut app.hub.devices[0];
+            assert_eq!(d.last_sent.take(), asks, "{page:?}, {age} s old");
+            d.write = None; // answered or not: asked for once
+            (0..3).for_each(|_| drop(drawn(&ctx, &mut app)));
+            assert_eq!(app.hub.devices[0].last_sent, None, "{page:?}: once");
+        }
+        // A read that waits already (the page's own) is not sent twice, and Write waits for it.
+        let mut app = aged(11);
+        app.hub.devices[0].write = Some(WriteState::Sent { code: 0x96 });
+        let start = |e| Some(Act::Start(e));
+        apply(&mut app.hub, 0, &mut app.edit, start(demo_edit("balance_trigger_delta", "0.011")));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None);
+        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Editing, "not sent yet");
+        sends(&mut app, 0, (*SETTINGS).into());
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent.map(|r| r.code()), Some(0x06), "read: it goes");
+        let old = || Some(Came::ago(Duration::from_secs(3600)));
+        let mut app = aged(3600);
+        for e in [demo_cmd("clock", "", ""), demo_cmd("restart", "", "")] {
+            apply(&mut app.hub, 0, &mut app.edit, start(e));
+            assert!(app.edit.take().is_some());
+            assert_eq!(app.hub.devices[0].last_sent, None, "a command");
+        }
+        app.hub.devices[0].state = LinkState::Off;
+        let e = demo_edit("balance_trigger_delta", "0.011");
+        apply(&mut app.hub, 0, &mut app.edit, start(e));
+        assert_eq!((app.edit.is_some(), app.hub.devices[0].last_sent), (true, None), "no link");
+        for (name, mut hub) in older_hubs().into_iter().take(4) {
+            hub.devices[0].settings_at = old();
+            let (mut edit, e) = (None, demo_edit("balance_trigger_delta", "0.011"));
+            apply(&mut hub, 0, &mut edit, start(e));
+            assert_eq!((edit.is_some(), hub.devices[0].last_sent), (false, None), "{name}");
+        }
+    }
+
+    /// The frame an edit asked for has another value (set on a phone meanwhile): "Was" is the new
+    /// one, a tick given before counts no more, in the page and at the send gate; an input nobody
+    /// has touched takes it, a typed or chosen one stays.
+    #[test]
+    fn a_fresh_frame_changes_was_and_takes_the_tick_back() {
+        let ctx = fonts();
+        // Careful, no warning either way: the tick is all it needs.
+        let mut app = aged(11);
+        app.group = "Voltage";
+        let open = |app: &mut App, key: &str| {
+            let f = field(key).unwrap();
+            let now = f.read(app.hub.devices[0].settings.as_deref().unwrap());
+            let e = Edit::new(0, f, &now);
+            apply(&mut app.hub, 0, &mut app.edit, Some(Act::Start(e)));
+        };
+        open(&mut app, "cell_rcv");
+        drawn(&ctx, &mut app);
+        app.edit.as_mut().unwrap().understand(true, &[]);
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("Was 3.450 V  →  becomes 3.450 V"), "{all}");
+        app.hub.devices[0].last_sent = None;
+        sends(&mut app, 0, with("cell_rcv", 3500));
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("Was 3.500 V  →  becomes 3.500 V"), "untouched: {all}");
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None, "the tick was for 3.450 V");
+        app.edit.as_mut().unwrap().understand(true, &[]);
+        // The gate alone, nothing drawn since the frame came.
+        let ticked = app.edit.clone();
+        sends(&mut app, 0, with("cell_rcv", 3510));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None, "the tick was for 3.500 V");
+        app.edit = ticked;
+        // The same value read again: the tick holds.
+        sends(&mut app, 0, with("cell_rcv", 3500));
+        drawn(&ctx, &mut app);
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent.map(|r| r.code()), Some(0x09), "ticked again");
+        // Typed: it stays.
+        let mut app = aged(11);
+        open(&mut app, "balance_trigger_delta");
+        drawn(&ctx, &mut app);
+        let input = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+        let input = input.iter().find(|(t, _)| t == "0.010").expect("the input").1;
+        click_at(&ctx, &mut app, input.right_center());
+        drawn_at(&ctx, &mut app, WHOLE, vec![egui::Event::Text("0".into())]);
+        let typed = app.edit.as_ref().unwrap().text.clone();
+        assert!(typed != "0.010" && typed.len() == 6, "{typed}");
+        sends(&mut app, 0, with("balance_trigger_delta", 12));
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("Was 0.012 V") && !all.contains("becomes 0.012"), "{all}");
+        assert_eq!(app.edit.as_ref().unwrap().text, typed);
+        // Chosen: it stays, and one that was on already when it was clicked too.
+        for (click_on, stays) in [("Off", "0"), ("On", "1")] {
+            let mut app = aged(11);
+            app.group = "Basic";
+            open(&mut app, "charge_mos_enable");
+            // In the edit's own row, right of its label.
+            drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let y = all.iter().find(|(t, _)| t == "Charge MOS enable").expect("the row").1;
+            let at = all.iter().find(|(t, r)| t == click_on && y.y_range().contains(r.center().y));
+            click_at(&ctx, &mut app, at.expect("its choice").1.center());
+            assert_eq!(app.edit.as_ref().unwrap().text, stays);
+            for raw in [0, 1, 0] {
+                sends(&mut app, 0, with("charge_mos_enable", raw));
+                drawn(&ctx, &mut app);
+                assert_eq!(app.edit.as_ref().unwrap().text, stays, "{click_on}, now {raw}");
+            }
+        }
+        // A passcode's input is empty until typed, whatever is read.
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        app.edit = Some(Edit::new(0, field("bt_passcode").unwrap(), &Value::Text("1".into())));
+        drawn(&ctx, &mut app);
+        assert_eq!(app.edit.as_ref().unwrap().text, "");
+    }
+
+    /// The read an edit asked for got no answer: the warning says how old the settings are and
+    /// needs the tick, also of a Normal field; the age that grows does not take the tick back, a
+    /// newer frame takes the warning away.
+    #[test]
+    fn settings_that_stay_old_need_the_tick() {
+        let ctx = fonts();
+        let says = |all: &str| all.contains("These settings are from");
+        let mut app = aged(300);
+        let e = demo_edit("balance_trigger_delta", "0.011");
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Start(e)));
+        assert_eq!(app.hub.devices[0].last_sent.take(), Some(read_settings()));
+        assert!(!says(&drawn(&ctx, &mut app)), "still waited for");
+        app.hub.devices[0].write = Some(WriteState::NoAnswer { code: 0x96 });
+        for (lang, says) in [
+            (Lang::En, "⚠ These settings are from 5 min ago: asked again, the BMS did not send \
+                them"),
+            (Lang::Uk, "⚠ Ці налаштування отримано 5 хв тому: на повторний запит BMS їх не \
+                надіслала"),
+        ] {
+            app.lang = lang;
+            let all = drawn(&ctx, &mut app);
+            assert!(all.lines().any(|t| t == says), "{all}");
+        }
+        app.lang = Lang::En;
+        let write = |app: &mut App| {
+            apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+            app.hub.devices[0].last_sent.take().map(|r| r.code())
+        };
+        assert_eq!(write(&mut app), None, "no tick");
+        let before = app.edit.clone();
+        click(&ctx, &mut app, "I understand", 0);
+        assert!(says(&drawn(&ctx, &mut app)));
+        assert_eq!(write(&mut app), Some(0x06), "ticked");
+        // The frame comes after all: no warning, no tick needed.
+        app.edit = before;
+        sends(&mut app, 0, (*SETTINGS).into());
+        assert!(!says(&drawn(&ctx, &mut app)));
+        assert_eq!(write(&mut app), Some(0x06));
+        // Fresh at the start: it stays without a warning, however long it is open.
+        let mut app = aged(9);
+        let e = demo_edit("balance_trigger_delta", "0.011");
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Start(e)));
+        app.hub.devices[0].settings_at = Some(Came::ago(Duration::from_secs(900)));
+        assert!(!says(&drawn(&ctx, &mut app)));
+        assert_eq!(write(&mut app), Some(0x06));
+    }
+
+    /// The Device page's fields are in the info frame, the second one a 0x96 brings: until that one
+    /// is there, the edit is told as old, whatever the settings frame is; then it has its "Was".
+    #[test]
+    fn a_device_page_edit_waits_for_the_info_frame() {
+        use jkpulse::frame::AckStatus::Accepted;
+        let ctx = fonts();
+        let mut app = aged(300);
+        (app.page, app.viewed) = (Page::Device, Some((Page::Device, Some(0))));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Start(demo_edit("user_data", "JK-BMS"))));
+        assert_eq!(app.hub.devices[0].last_sent.take(), Some(read_settings()));
+        let says = |all: &str| all.contains("These settings are from 5 min ago");
+        assert!(!says(&drawn(&ctx, &mut app)), "still waited for");
+        let d = &mut app.hub.devices[0];
+        d.write = Some(WriteState::Answered { code: 0x96, status: Accepted, certain: true });
+        (d.frames_seen, d.frame_no[0], d.settings_at) = (4, 4, Some(Came::now()));
+        assert!(says(&drawn(&ctx, &mut app)), "the info frame got lost");
+        // Opened anew it is as old, for the settings frame is not its own: read again.
+        let user_data = || Some(Act::Start(demo_edit("user_data", "JK-BMS")));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Close));
+        apply(&mut app.hub, 0, &mut app.edit, user_data());
+        assert_eq!(app.hub.devices[0].last_sent.take(), Some(read_settings()), "opened anew");
+        app.hub.devices[0].write = Some(WriteState::NoAnswer { code: 0x96 });
+        assert!(says(&drawn(&ctx, &mut app)), "opened anew");
+        let mut info = *INFO;
+        poke(&mut info, "user_data", b"PACK-7");
+        let d = &mut app.hub.devices[0];
+        (d.frames_seen, d.frame_no[2], d.info) = (5, 5, Some(info.into()));
+        d.info_at = Some(Came::now());
+        let all = drawn(&ctx, &mut app);
+        assert!(!says(&all) && all.contains("Was PACK-7  →  becomes PACK-7"), "{all}");
+        app.hub.devices[0].last_sent = None;
+        apply(&mut app.hub, 0, &mut app.edit, user_data());
+        assert_eq!(app.hub.devices[0].last_sent, None, "both frames are fresh now");
+    }
+
+    /// The link drops after an answer and before the read-back: the edit says so and can be
+    /// closed, and another one starts after the reconnect. With the link up, or still waiting
+    /// for the answer, there is no Close.
+    #[test]
+    fn an_answered_write_is_closed_without_a_link() {
+        use jkpulse::frame::AckStatus::{Accepted, Other, OutOfRange};
+        use jkpulse::hub::WriteState::{Answered, NoAnswer};
+        let ctx = fonts();
+        let retry_at = Instant::now() + Duration::from_secs(3);
+        let lost = || LinkState::Lost { reason: String::new(), retry_at };
+        let code = 0x06;
+        let ok = |certain| Answered { code, status: Accepted, certain };
+        let has = |app: &mut App, want: &str| drawn(&ctx, app).lines().any(|t| t == want);
+        for (w, en, uk) in [
+            (ok(true), "The BMS accepted", "BMS прийняла"),
+            (
+                ok(false),
+                "The BMS answered «accepted», but the answer may belong to an earlier request",
+                "BMS відповіла «прийнято», але ця відповідь може бути на попередній запит",
+            ),
+            (
+                Answered { code, status: Other(3, 7), certain: false },
+                "The BMS gave an unknown answer",
+                "BMS дала невідому відповідь",
+            ),
+            (
+                Answered { code, status: OutOfRange, certain: true },
+                "Not written: the BMS answered «out of range»",
+                "Не записано: BMS відповіла «поза межами»",
+            ),
+            (NoAnswer { code }, "The BMS did not answer", "BMS не відповіла"),
+        ] {
+            let mut app = aged(9);
+            app.edit = Some(written(None, None));
+            app.hub.devices[0].write = Some(WriteState::Sent { code });
+            app.feed();
+            assert!(!has(&mut app, "Close"), "waits for its answer");
+            app.hub.devices[0].state = lost();
+            assert!(!has(&mut app, "Close"), "not told lost yet");
+            let d = &mut app.hub.devices[0];
+            (d.state, d.write, d.answer_no) = (LinkState::Ready, Some(w), 3);
+            app.feed();
+            let closes = matches!(w, Answered { status: OutOfRange, .. } | NoAnswer { .. });
+            assert_eq!(has(&mut app, "Close"), closes, "{w:?}, the link up");
+            app.hub.devices[0].state = lost();
+            app.lang = Lang::Uk;
+            let says = format!("{uk}. Зв'язку немає: значення не прочитано.");
+            assert!(has(&mut app, &says), "{says}: {}", drawn(&ctx, &mut app));
+            app.lang = Lang::En;
+            let says = format!("{en}. No link: the value was not read back.");
+            assert!(has(&mut app, &says), "{says}: {}", drawn(&ctx, &mut app));
+            // Every other row waits for this Close.
+            let other = || Some(Act::Start(demo_edit("balance_start_voltage", "3.4")));
+            apply(&mut app.hub, 0, &mut app.edit, other());
+            assert_eq!(app.edit.as_ref().unwrap().key, "balance_trigger_delta");
+            click(&ctx, &mut app, "Close", 0);
+            assert!(app.edit.is_none(), "{w:?}: closed");
+            app.hub.devices[0].state = LinkState::Ready;
+            sends(&mut app, 0, (*SETTINGS).into());
+            click(&ctx, &mut app, "Edit", 0);
+            assert!(app.edit.is_some_and(|e| e.stage == Stage::Editing), "another one starts");
+        }
+    }
+
+    /// With two batteries whose settings differ, an edit of the second is judged by its settings
+    /// and limits, goes to it and reads its value back; the first gets nothing.
+    #[test]
+    fn the_second_battery_is_the_one_edited() {
+        use jkpulse::frame::AckStatus::Accepted;
+        let ctx = fonts();
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub2(), Some(1));
+        (app.group, app.viewed) = ("Active Balancer", Some((Page::Settings, Some(1))));
+        let mut second = *SETTINGS;
+        poke(&mut second, "balance_trigger_delta", &20u32.to_le_bytes());
+        poke(&mut second, "charge_otp", &400i32.to_le_bytes());
+        poke(&mut second, "discharge_otp", &900i32.to_le_bytes());
+        let d = &mut app.hub.devices[1];
+        d.settings = Some(second.into());
+        d.settings_at = Some(Came::ago(Duration::from_secs(11)));
+        let sent = |app: &mut App| {
+            let d = &mut app.hub.devices;
+            [d[0].last_sent.take(), d[1].last_sent.take()].map(|r| r.map(|r| r.code()))
+        };
+        let on2 = |key: &str, text: &str| {
+            let f = field(key).unwrap();
+            let mut e = Edit::new(1, f, &f.read(frame_of(f, &second.into(), &(*INFO).into())));
+            e.text = text.into();
+            e
+        };
+        // Its own old settings are read again, its own frame is "Was".
+        apply(&mut app.hub, 1, &mut app.edit, Some(Act::Start(on2("balance_trigger_delta", ""))));
+        assert_eq!(sent(&mut app), [None, Some(0x96)]);
+        sends(&mut app, 1, second.into());
+        assert!(drawn(&ctx, &mut app).contains("Was 0.020 V"));
+        // Its limits: 45 °C is above its 40 and below the first one's 50; 85 °C is below its 90
+        // and above the first one's. Its name confirms a Service field.
+        let named = |key: &str, name: &str| {
+            let mut e = on2(key, "10");
+            e.typed_name = name.into();
+            e
+        };
+        for (mut e, goes) in [
+            (on2("charge_otp_recovery", "45"), false),
+            (on2("discharge_otp_recovery", "85"), true),
+            (named("emergency_duration", "JK-TEST"), false),
+            (named("emergency_duration", "JK-TEST-2"), true),
+        ] {
+            write(&mut app.hub, &mut e);
+            let [first, second] = sent(&mut app);
+            assert_eq!((first, second.is_some()), (None, goes), "{} {}", e.key, e.typed_name);
+            app.hub.devices[1].write = None;
+        }
+        // The write goes to it alone, and its frame alone is the read-back.
+        app.edit = Some(on2("balance_trigger_delta", "0.021"));
+        apply(&mut app.hub, 1, &mut app.edit, Some(Act::Write));
+        assert_eq!(sent(&mut app), [None, Some(0x06)]);
+        let stage = |app: &App| app.edit.as_ref().unwrap().stage.clone();
+        let before = Some(Value::Num(0.020));
+        assert_eq!(stage(&app), Stage::Sent { code: 0x06, before });
+        app.hub.devices[0].frame_no = [90; 3];
+        let d = &mut app.hub.devices[1];
+        d.write = Some(WriteState::Answered { code: 0x06, status: Accepted, certain: true });
+        d.answer_no = d.frames_seen;
+        app.feed();
+        assert_eq!(stage(&app), Stage::Accepted { code: 0x06 }, "the first one's frame");
+        poke(&mut second, "balance_trigger_delta", &21u32.to_le_bytes());
+        sends(&mut app, 1, second.into());
+        let read_back = Value::Num(0.021);
+        assert_eq!(stage(&app), Stage::Done { read_back, matches: true });
+    }
+
+    /// Edit, Cancel, Close and Read back show the mouse and the keyboard's focus.
+    #[test]
+    fn the_buttons_show_mouse_and_focus() {
+        use each_shows_mouse_and_focus as each;
+        let n = each("Edit", |ui, p| {
+            small(ui, p, "Edit", None);
+        });
+        assert_eq!(n, 1);
+        let n = each("Cancel", |ui, p| {
+            button(ui, p, "Cancel");
+        });
+        assert_eq!(n, 1);
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        e.stage = Stage::NoAnswer;
+        let n = each("Close, Read back", |ui, p| outcome(ui, p, Lang::En, &e, None, &mut None));
+        assert_eq!(n, 2);
+    }
+
+    /// Esc closes an open help alone, the next one cancels the edit, a field's and a command's,
+    /// also while its value is being typed. One that was sent stays.
+    #[test]
+    fn esc_cancels_an_edit_that_was_not_sent() {
+        let ctx = fonts();
+        let field = || demo_edit("balance_trigger_delta", "0.011");
+        let edits = [
+            (Page::Settings, field(), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            let esc = |app: &mut App| drop(drawn_at(&ctx, app, WHOLE, vec![key(Key::Escape)]));
+            click(&ctx, &mut app, typed, 0);
+            assert!(ctx.text_edit_focused(), "{page:?}: typing");
+            let help_id = help::id(&app.edit.as_ref().unwrap().key);
+            egui::Popup::open_id(&ctx, help_id);
+            drawn(&ctx, &mut app);
+            assert!(egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help is open");
+            esc(&mut app);
+            assert!(!egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help first");
+            assert!(app.edit.is_some(), "{page:?}: the help alone");
+            esc(&mut app);
+            assert!(app.edit.is_none(), "{page:?}: then the edit");
+        }
+        for stage in [Stage::NoAnswer, Stage::Unknown] {
+            let mut app = aged(0);
+            let mut e = field();
+            e.stage = stage;
+            app.edit = Some(e);
+            drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+            assert!(app.edit.is_some(), "it was sent");
+        }
+        let mut app = aged(0);
+        let mut e = field();
+        e.sent(0x06, None);
+        app.edit = Some(e);
+        app.hub.devices[0].write = Some(WriteState::Sent { code: 0x06 });
+        drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+        assert!(app.edit.is_some(), "it waits for its answer");
+    }
+
+    /// A typed value and a typed name stand in the middle of their boxes.
+    #[test]
+    fn typed_text_stands_in_the_middle_of_its_box() {
+        let ctx = fonts();
+        let edits = [
+            (Page::Settings, demo_edit("balance_trigger_delta", "0.011"), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+            (Page::Service, demo_cmd("restart", "", "typed"), "typed"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            drawn(&ctx, &mut app);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let text = all.iter().find(|(t, _)| t == typed).expect("the text").1;
+            let inside = |w: &egui::WidgetRect| w.rect.contains_rect(text);
+            let input = stops(&ctx).into_iter().find(inside).expect("its box").rect;
+            let off = text.center().y - input.center().y;
+            assert!(input.height() >= 30.0 && off.abs() < 1.5, "{typed}: {off} off, {input:?}");
+        }
     }
 }

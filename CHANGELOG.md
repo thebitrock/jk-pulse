@@ -28,7 +28,7 @@ the text of its GitHub release.
 
 ### Settings and commands
 
-- After an emergency start, or a new duration of it, the window shows "Time left" only from a reading that came after the BMS's answer, and says to wait until then. Before, it could still say "not running" from an older reading.
+- After an emergency start, or a new duration of it, the window shows "Time left" only from a reading that came after the BMS's answer. Before, it could still say "not running" from an older reading.
 - A value can be typed as the program shows it, in the window and on the command line: `−10`, `3,6 В`, a calibration with its unit (`53200 mV`). Another unit is refused, never converted.
 - A calibration is shown before it is sent in the large unit too, beside the reading it replaces: `5 mA = 0.005 A, now 5.020 A`.
 - An edit starts from fresh settings. When the setting changes elsewhere meanwhile, the edit shows the new value and asks for the tick again.

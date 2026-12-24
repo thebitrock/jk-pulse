@@ -136,6 +136,13 @@ struct App {
     shot_max: bool,
 }
 
+/// The battery with a pulse, for the taskbar. Wayland shows the menu entry's instead, found by
+/// the app id (`assets/jkpulse.desktop`).
+fn icon() -> egui::IconData {
+    let png = include_bytes!("../../assets/icon.png");
+    eframe::icon_data::from_png_bytes(png).expect("assets/icon.png is a PNG")
+}
+
 /// Opens the window and returns when it is closed.
 pub fn run() {
     let keeper = keeper();
@@ -144,6 +151,7 @@ pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("JK Pulse")
         .with_app_id("jkpulse")
+        .with_icon(icon())
         .with_inner_size(size(saved.size.unwrap_or(prefs::FIRST)))
         .with_min_inner_size(size(prefs::MIN))
         .with_maximized(saved.maximized);
@@ -1050,6 +1058,13 @@ mod tests {
         ctx.set_zoom_factor(1.25);
         (0..3).for_each(|_| drop(drawn_at(&ctx, &mut app, 800.0, vec![])));
         assert_eq!(app.drawn, Some(([1600, 1000], false)), "1280 × 800 points of 1.25");
+    }
+
+    #[test]
+    fn the_window_has_an_icon_of_its_own() {
+        let i = icon();
+        assert_eq!((i.width, i.height), (256, 256));
+        assert_eq!(i.rgba[3], 0, "a transparent corner");
     }
 
     /// The tests' and the pictures' windows have no file.

@@ -21,6 +21,9 @@ the text of its GitHub release.
 - `jkpulse set NAME bt_passcode -` reads the new passcode from the standard input: typed as an argument it stays in the shell's history and shows in the list of processes.
 - `set` and `cmd` say that they are looking for the device, which takes 20 seconds.
 - `jkpulse keys | head -1` and an argument that is not UTF-8 no longer end in a crash.
+- An answer the program does not know is told as unknown, no longer as a refusal: the value read back decides, and of a command it says that nobody knows whether it was done.
+- A setting the BMS refused is read back by itself, in the window and by `set`, and its value stands beside the refusal.
+- On a weak link on Windows a write that the BMS accepted is no longer told as not answered.
 
 ## 0.2.0
 

@@ -150,10 +150,7 @@ pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Optio
         }
         Some(Act::ReadBack) => {
             // A read, not a write: the frames it brings come after the answer, so the edit
-            // takes them as its read-back (after a sure refusal too, now that it was asked).
-            if let Some(e) = edit {
-                e.ask_read_back();
-            }
+            // takes them as its read-back.
             let _ = hub.send(i, read_settings());
         }
         Some(Act::Start(_)) | None => {}
@@ -618,6 +615,12 @@ pub(super) fn said(l: Lang, s: AckStatus) -> String {
     }
 }
 
+/// The answer `s` of a BMS that refused a write.
+fn not_written(l: Lang, s: AckStatus) -> String {
+    let t = l.t("Not written: the BMS answered", "Не записано: BMS відповіла");
+    format!("{t} «{}»", said(l, s))
+}
+
 /// After Write: the stage in words, Read back while the result is not known, Close.
 fn outcome(
     ui: &mut egui::Ui,
@@ -648,14 +651,18 @@ fn outcome(
             );
             (t.into(), p.green, p.green_bg)
         }
+        Stage::Unsure { status: AckStatus::Other(..), .. } => {
+            let t = l.t(
+                "The BMS gave an unknown answer: check the value read back",
+                "BMS дала невідому відповідь: перевірте прочитане значення",
+            );
+            (t.into(), p.warn, p.warn_bg)
+        }
         Stage::Unsure { status, .. } => {
             let t = l.t("The BMS answered", "BMS відповіла");
             (format!("{t} «{}», {maybe}", said(l, *status)), p.warn, p.warn_bg)
         }
-        Stage::Refused(s) => {
-            let t = l.t("Not written: the BMS answered", "Не записано: BMS відповіла");
-            (format!("{t} «{}»", said(l, *s)), p.danger, p.card)
-        }
+        Stage::Refused(s) => (not_written(l, *s), p.danger, p.card),
         Stage::NoAnswer => {
             let t = l.t(
                 "The BMS did not answer: reading the value back…",
@@ -674,7 +681,11 @@ fn outcome(
         }
         Stage::Done { read_back, matches } => {
             let answer = match e.answer {
-                Some(WriteState::Answered { status, certain: true, .. }) => said(l, status),
+                Some(WriteState::Answered { status, certain, .. })
+                    if certain || matches!(status, AckStatus::Other(..)) =>
+                {
+                    said(l, status)
+                }
                 Some(WriteState::Answered { status, .. }) => {
                     let earlier =
                         l.t("may be an earlier request's", "можливо, на попередній запит");
@@ -687,8 +698,16 @@ fn outcome(
                 true => l.t("as written", "як записано"),
                 false => l.t("NOT as written", "НЕ те, що записано"),
             };
-            let back = shown(l, f, read_back);
-            let t = format!("BMS: {answer}; {} {back}, {how}", l.t("read back:", "прочитано:"));
+            let back = format!("{} {}", l.t("read back:", "прочитано:"), shown(l, f, read_back));
+            let t = match e.answer {
+                // The value bears the refusal out.
+                Some(WriteState::Answered { status, certain: true, .. })
+                    if status != AckStatus::Accepted && !matches =>
+                {
+                    format!("{}; {back}", not_written(l, status))
+                }
+                _ => format!("BMS: {answer}; {back}, {how}"),
+            };
             match matches {
                 true => (t, p.green, p.green_bg),
                 false => (t, p.danger, p.card),
@@ -703,11 +722,8 @@ fn outcome(
             if e.result() && button(ui, p, l.t("Close", "Закрити")) {
                 *act = Some(Act::Close);
             }
-            // Also after an answer: the session's own read may go unanswered; and after a sure
-            // refusal, which a late ack may have made look sure (the user's press only).
-            let unread = |s: &Stage| matches!(s, Stage::Accepted { .. } | Stage::Unsure { .. });
-            let refused = matches!(e.stage, Stage::Refused(_));
-            if matches!(e.stage, Stage::NoAnswer | Stage::Unknown) || unread(&e.stage) || refused {
+            // After any answer or none: the session's own read may go unanswered.
+            if !matches!(e.stage, Stage::Sent { .. } | Stage::Done { .. }) {
                 let t = RichText::new(l.t("Read back", "Прочитати")).size(14.5).color(p.text);
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
@@ -896,30 +912,85 @@ mod demo_tests {
         }
     }
 
-    /// M4: after a sure refusal nothing is read back by itself, not even a frame that comes
-    /// anyway (the page's own re-read); the user's Read back sends one 0x96 and the frame after
-    /// it is the read-back.
+    /// A refused write takes the settings frame the session reads after the answer, with no press
+    /// and no request of the window's own; should that read go unanswered, Read back sends one.
     #[test]
-    fn read_back_after_a_sure_refusal_only_when_pressed() {
+    fn a_refused_write_is_read_back_by_itself() {
         use jkpulse::frame::AckStatus::OutOfRange;
         use jkpulse::hub::WriteState::Answered;
         let refused = Answered { code: 0x06, status: OutOfRange, certain: true };
         let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
-        app.edit = Some(written(Some(refused), None));
+        app.edit = Some(written(None, None));
         let d = &mut app.hub.devices[0];
         (d.write, d.answer_no, d.frame_no[0]) = (Some(refused), 7, 7);
         app.feed();
-        app.hub.devices[0].frame_no[0] = 8; // a settings frame after the answer
+        let stage = |app: &App| app.edit.as_ref().unwrap().stage.clone();
+        assert_eq!(stage(&app), Stage::Refused(OutOfRange), "a frame from before the answer");
+        let unanswered = app.edit.clone();
+        app.hub.devices[0].frame_no[0] = 8;
         app.feed();
-        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Refused(OutOfRange));
+        let back = jkpulse::fields::Value::Num(0.010);
+        assert_eq!(stage(&app), Stage::Done { read_back: back, matches: false });
+        assert_eq!(app.hub.devices[0].last_sent.take(), None, "the session's own read");
+        app.edit = unanswered;
         settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::ReadBack));
         let sent = app.hub.devices[0].last_sent.take();
         assert_eq!(sent, Some(jkpulse::frame::read_settings()), "one 0x96");
-        app.hub.devices[0].frame_no[0] = 9;
-        app.feed();
-        let back = jkpulse::fields::Value::Num(0.010);
-        let done = Stage::Done { read_back: back, matches: false };
-        assert_eq!(app.edit.as_ref().unwrap().stage, done);
+    }
+
+    /// What a write or a command became, in words: a refusal stays "Not written" beside the value
+    /// read back, and an answer the program does not know is told as that, never as a refusal.
+    #[test]
+    fn a_refusal_and_an_unknown_answer_in_words() {
+        use jkpulse::frame::AckStatus::{OutOfRange, Other};
+        use jkpulse::hub::WriteState::Answered;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        app.group = "Balance";
+        let write = |status, certain, back| {
+            written(Some(Answered { code: 0x06, status, certain }), back)
+        };
+        let (refused, unknown) = ((OutOfRange, true), (Other(3, 7), false));
+        let command = Answered { code: 0x6B, status: Other(3, 7), certain: false };
+        for (page, edit, en, uk) in [
+            (
+                Page::Settings,
+                write(refused.0, refused.1, Some(10)),
+                "Not written: the BMS answered «out of range»; read back: 0.010 V",
+                "Не записано: BMS відповіла «поза межами»; прочитано: 0.010 В",
+            ),
+            (
+                Page::Settings,
+                write(refused.0, refused.1, Some(11)),
+                "BMS: out of range; read back: 0.011 V, as written",
+                "BMS: поза межами; прочитано: 0.011 В, як записано",
+            ),
+            (
+                Page::Settings,
+                write(unknown.0, unknown.1, None),
+                "The BMS gave an unknown answer: check the value read back",
+                "BMS дала невідому відповідь: перевірте прочитане значення",
+            ),
+            (
+                Page::Settings,
+                write(unknown.0, unknown.1, Some(10)),
+                "BMS: unknown answer 03 07; read back: 0.010 V, NOT as written",
+                "BMS: невідома відповідь 03 07; прочитано: 0.010 В, НЕ те, що записано",
+            ),
+            (
+                Page::Service,
+                cmd_written(Some(command)),
+                "The BMS gave an unknown answer: whether the command was done is unknown",
+                "BMS дала невідому відповідь: чи виконано команду, невідомо",
+            ),
+        ] {
+            for (lang, says) in [(Lang::En, en), (Lang::Uk, uk)] {
+                (app.lang, app.page, app.edit) = (lang, page, Some(edit.clone()));
+                let shown = drawn(&ctx, &mut app);
+                assert!(shown.lines().any(|l| l == says), "{says}: {shown}");
+            }
+        }
     }
 
     /// Review Focus 1: an edit whose write was sent is never sent again, whatever its answer;

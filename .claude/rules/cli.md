@@ -52,7 +52,8 @@ paths:
 - Output: `key = value (name)` for a coded value; a script takes the first word after `= `. Passcodes are
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the
-  one written; for `cmd`, the BMS accepted and that answer is sure to be the command's.
+  one written; for `cmd`, the BMS accepted and that answer is sure to be the command's. `set` waits for the
+  read-back after a refusal and an unknown answer too, prints the value and still ends with 1.
 - What only a process shows (its streams, exit status, arguments) is tested in `tests/cli.rs`, which runs the
   program with Bluetooth switched off; never without an argument, that opens the window.
 - The commands that reach a battery take a `Radio` (the scan and the link: `Bluetooth`, or a test's `Air`)

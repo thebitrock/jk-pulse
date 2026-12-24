@@ -21,14 +21,14 @@ pub enum Stage {
     Sent { code: u8, before: Option<Value> },
     /// The BMS accepted; a field waits for the value read back.
     Accepted { code: u8 },
-    /// The BMS answered `status`, but the answer may be an earlier request's (the session's
-    /// `certain` false): a field's value read back decides.
+    /// The BMS answered `status`, but the answer may be an earlier request's or is a code the
+    /// program does not know (the session's `certain` false): a field's value read back decides.
     Unsure { code: u8, status: AckStatus },
     /// The value read back after the answer; `matches`: it is the value written. Final: a
     /// later frame (a change made elsewhere) does not change what this write read back.
     Done { read_back: Value, matches: bool },
-    /// The BMS refused, and the answer is surely this write's: nothing is read back unless the
-    /// user asks (`Edit::ask_read_back`).
+    /// The BMS refused, and the answer is surely this write's; a field's value is read back all
+    /// the same (an answer that came very late only looks sure).
     Refused(AckStatus),
     /// No answer in 3 s: the session reads the value back.
     NoAnswer,
@@ -62,8 +62,6 @@ pub struct Edit {
     t: Target,
     /// The warnings shown when the tick was given.
     ticked: Vec<Warning>,
-    /// The user pressed Read back: a sure refusal takes a frame after it too.
-    asked: bool,
 }
 
 /// A value in a `Debug`: a number as it is, a text masked (it may be a passcode).
@@ -159,8 +157,8 @@ impl Edit {
 
     fn of(device: usize, key: &'static str, text: String, t: Target) -> Edit {
         let (understood, typed_name, stage) = (false, String::new(), Stage::Editing);
-        let (answer, ticked, asked) = (None, vec![], false);
-        Edit { device, key, text, understood, typed_name, stage, answer, t, ticked, asked }
+        let (answer, ticked) = (None, vec![]);
+        Edit { device, key, text, understood, typed_name, stage, answer, t, ticked }
     }
 
     /// The field edited; `None` for a command.
@@ -299,19 +297,13 @@ impl Edit {
         self.answer = Some(*w);
     }
 
-    /// The user pressed Read back: from now on a sure refusal takes the value read back too.
-    pub fn ask_read_back(&mut self) {
-        self.asked = true;
-    }
-
     /// A frame that came after the answer (the window's to tell): of this field's block, it
-    /// holds the value read back. After a sure refusal only once the user asked for it.
+    /// holds the value read back, whatever the answer was.
     pub fn on_frame(&mut self, frame: &[u8; 300]) {
         let Target::Field(f) = self.t else { return };
         let waits = match self.stage {
-            Stage::Accepted { .. } | Stage::Unsure { .. } => true,
+            Stage::Accepted { .. } | Stage::Unsure { .. } | Stage::Refused(_) => true,
             Stage::NoAnswer | Stage::Unknown => true,
-            Stage::Refused(_) => self.asked,
             Stage::Editing | Stage::Sent { .. } | Stage::Done { .. } => false,
         };
         if !waits || frame[4] != f.block as u8 {
@@ -493,17 +485,17 @@ mod tests {
         let refused = WriteState::Answered { code, status: OutOfRange, certain: true };
         e.on_write(&refused);
         assert_eq!((&e.stage, e.answer), (&Stage::Refused(OutOfRange), Some(refused)));
-        // Nothing is read back after a sure refusal, unless the user asks (M4: a late ack can
-        // make a refusal look sure).
-        e.on_frame(&settings_with(DELTA, 11));
-        assert_eq!(e.stage, Stage::Refused(OutOfRange));
-        assert!(!can(&e));
-        e.ask_read_back();
+        assert!(!can(&e) && e.result());
+        // The value is read back all the same: the refusal may be an earlier request's that came
+        // late, and the write was done.
         e.on_frame(INFO);
         assert_eq!(e.stage, Stage::Refused(OutOfRange), "another block's frame");
-        e.on_frame(&settings_with(DELTA, 11));
-        assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
-        assert!(!can(&e) && e.result());
+        for (mv, read_back, matches) in [(10, 0.010, false), (11, 0.011, true)] {
+            let mut e = e.clone();
+            e.on_frame(&settings_with(DELTA, mv));
+            assert_eq!(e.stage, Stage::Done { read_back: Value::Num(read_back), matches });
+            assert!(!can(&e) && e.result());
+        }
     }
 
     /// The value read back is compared in whole steps (M3): "0.0110000001" is sent as 11 mV, so

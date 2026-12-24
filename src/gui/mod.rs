@@ -80,8 +80,9 @@ impl Page {
 
 /// While a device is connected (or connecting), the window repaints at least this often.
 const REPAINT: Duration = Duration::from_millis(250);
-/// The longest a close waits for the answer to the window's request (`App::closing`).
-const CLOSE_HOLD: Duration = Duration::from_secs(10);
+/// The longest a close waits for the answer to the window's request (`App::closing`): on Windows it
+/// may take 11 s (3 held back after a late answer, 5 of sending, 3 for the answer).
+const CLOSE_HOLD: Duration = Duration::from_secs(12);
 /// A save dialog answered sooner than this never appeared (rfd with no portal, no zenity).
 const NO_DIALOG: Duration = Duration::from_millis(500);
 
@@ -114,7 +115,7 @@ struct App {
     /// comes here.
     save: Option<(usize, Receiver<Option<PathBuf>>, Instant)>,
     /// A close held since then for the answer to a request sent (M9): the window closes once it
-    /// comes, 10 s at most, or at a second close.
+    /// comes, `CLOSE_HOLD` at most, or at a second close.
     closing: Option<Instant>,
     /// The faults of each device's last readings, by name (`raise`): one not among them is new.
     faults: Vec<Vec<String>>,
@@ -135,6 +136,13 @@ struct App {
     shot_max: bool,
 }
 
+/// The battery with a pulse, for the taskbar. Wayland shows the menu entry's instead, found by
+/// the app id (`assets/jkpulse.desktop`).
+fn icon() -> egui::IconData {
+    let png = include_bytes!("../../assets/icon.png");
+    eframe::icon_data::from_png_bytes(png).expect("assets/icon.png is a PNG")
+}
+
 /// Opens the window and returns when it is closed.
 pub fn run() {
     let keeper = keeper();
@@ -143,6 +151,7 @@ pub fn run() {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("JK Pulse")
         .with_app_id("jkpulse")
+        .with_icon(icon())
         .with_inner_size(size(saved.size.unwrap_or(prefs::FIRST)))
         .with_min_inner_size(size(prefs::MIN))
         .with_maximized(saved.maximized);
@@ -403,9 +412,9 @@ impl App {
     }
 
     /// M9: a close asked for while the window's write or command waits for its answer is held
-    /// (`CancelClose`) until the answer comes (or none: a few seconds), 10 s at most, then the
-    /// window closes; a second close during the hold closes at once. In `logic`: the own frame's
-    /// Close and a hidden window's close come there too.
+    /// (`CancelClose`) until the answer comes (or none: a few seconds), `CLOSE_HOLD` at most,
+    /// then the window closes; a second close during the hold closes at once. In `logic`: the own
+    /// frame's Close and a hidden window's close come there too.
     fn hold_close(&mut self, ctx: &egui::Context) {
         // A shot run closes itself, and shows the note by its own state.
         if self.shooting() {
@@ -1049,6 +1058,13 @@ mod tests {
         ctx.set_zoom_factor(1.25);
         (0..3).for_each(|_| drop(drawn_at(&ctx, &mut app, 800.0, vec![])));
         assert_eq!(app.drawn, Some(([1600, 1000], false)), "1280 × 800 points of 1.25");
+    }
+
+    #[test]
+    fn the_window_has_an_icon_of_its_own() {
+        let i = icon();
+        assert_eq!((i.width, i.height), (256, 256));
+        assert_eq!(i.rgba[3], 0, "a transparent corner");
     }
 
     /// The tests' and the pictures' windows have no file.
@@ -1862,8 +1878,8 @@ mod tests {
     }
 
     /// M9: closing the window while a write or command waits for its answer is held
-    /// (`CancelClose`, a note on the page) until the answer comes, or 10 s at most; a second
-    /// close closes at once; with nothing sent nothing is held.
+    /// (`CancelClose`, a note on the page) until the answer comes, or `CLOSE_HOLD` at most; a
+    /// second close closes at once; with nothing sent nothing is held.
     #[test]
     fn close_waits_for_a_sent_answer() {
         use egui::ViewportCommand as Cmd;
@@ -1894,7 +1910,7 @@ mod tests {
         assert!(app.closing.is_some());
         let shown = drawn(&ctx, &mut app);
         assert!(shown.contains("Closing once the BMS answers"), "{shown}");
-        // Held since a time to come: drawing may take the 10 s on a loaded computer.
+        // Held since a time to come: drawing may take `CLOSE_HOLD` on a loaded computer.
         app.closing = Some(Instant::now() + Duration::from_secs(3600));
         assert!(!logic(&mut app, &none).contains(&Cmd::Close), "still waiting");
         let status = Accepted;
@@ -1905,10 +1921,11 @@ mod tests {
         let mut app = sent();
         logic(&mut app, &close);
         assert!(!logic(&mut app, &close).contains(&Cmd::CancelClose), "closed at once");
-        // No answer in 10 s (a stuck link): closed anyway.
+        // No answer at all (a stuck link): closed anyway, but after the longest wait for one.
+        assert!(CLOSE_HOLD > Duration::from_secs(3 + 5 + 3), "Windows: held, sent, answered");
         let mut app = sent();
         logic(&mut app, &close);
-        app.closing = Instant::now().checked_sub(Duration::from_secs(11));
-        assert!(logic(&mut app, &none).contains(&Cmd::Close), "10 s at most");
+        app.closing = Instant::now().checked_sub(CLOSE_HOLD + Duration::from_secs(1));
+        assert!(logic(&mut app, &none).contains(&Cmd::Close), "not for ever");
     }
 }

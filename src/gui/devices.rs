@@ -248,7 +248,20 @@ pub fn show(
         ui.add_space(GAP);
     }
     card(ui, p, |ui| nearby(ui, p, l, hub, search, &mut act));
+    ui.add_space(GAP);
+    about(ui, p, l);
     act
+}
+
+/// The foot of the page: what a bug report names. The address is text, to be selected and copied:
+/// this build of eframe opens no links.
+fn about(ui: &mut egui::Ui, p: Pal, l: Lang) {
+    let unofficial = l.t(
+        "unofficial, not affiliated with JK BMS / Jikong",
+        "неофіційна програма, не пов'язана з JK BMS / Jikong",
+    );
+    note(ui, p, format!("JK Pulse {} · {unofficial}", env!("CARGO_PKG_VERSION")), 12.0);
+    note(ui, p, env!("CARGO_PKG_REPOSITORY"), 12.0);
 }
 
 /// A card's title, `right` at its right (added right to left).
@@ -786,6 +799,26 @@ mod demo_tests {
         let mut all = Vec::new();
         out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
         all
+    }
+
+    /// The foot of the page says the version of `Cargo.toml`, that the program is unofficial and
+    /// where its repository is, in both languages, with no battery and with two.
+    #[test]
+    fn devices_page_says_the_version_at_its_foot() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let heads = [(Lang::En, "unofficial, not"), (Lang::Uk, "неофіційна програма, не")];
+        for (lang, unofficial) in heads {
+            for batteries in [0, 2] {
+                let mut hub = demo_hub2();
+                hub.devices.truncate(batteries);
+                let mut app = App::with(lang, Page::Devices, hub, None);
+                let all = drawn(&ctx, &mut app);
+                let head = format!("JK Pulse {} · {unofficial}", env!("CARGO_PKG_VERSION"));
+                assert!(all.contains(&head), "{lang:?}: {all}");
+                assert!(all.contains("https://github.com/thebitrock/jk-pulse"), "{all}");
+            }
+        }
     }
 
     /// The Devices page says why the last connect failed under the device's row, in both

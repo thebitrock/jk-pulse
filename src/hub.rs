@@ -220,6 +220,9 @@ pub struct Device {
     pub telemetry_at: Option<Came>,
     /// When the last settings frame came: see `settings_age`.
     pub settings_at: Option<Came>,
+    /// When the last info frame came. A 0x96 brings one after the settings frame, and either may be
+    /// lost.
+    pub info_at: Option<Came>,
     pub write: Option<WriteState>,
     /// Why the last open failed: kept through the waits and tries that follow (`Lost`,
     /// `Connecting`), gone once a link opens, on Disconnect and on Connect. A lasting one means
@@ -267,6 +270,7 @@ impl Device {
             history: VecDeque::new(),
             telemetry_at: None,
             settings_at: None,
+            info_at: None,
             write: None,
             connect_error: None,
             opened: false,
@@ -405,6 +409,9 @@ impl Device {
         if f[4] == 1 {
             self.settings_at = Some(Came { at, wall });
         }
+        if f[4] == 3 {
+            self.info_at = Some(Came { at, wall });
+        }
         // A write of the Bluetooth name renames the module (and drops the link): the name kept
         // follows, so the chip and the Service confirmation show what it advertises now (W-5).
         // From the jkbms docs (the `-NN` suffix); a rename is not seen on a device yet.
@@ -519,6 +526,7 @@ impl Hub {
         d.frames_seen = 3;
         d.telemetry_at = d.telemetry.as_ref().map(|_| came);
         d.settings_at = d.settings.as_ref().map(|_| came);
+        d.info_at = d.info.as_ref().map(|_| came);
         let opener: Opener = Arc::new(|_: &Found| Err(io::Error::other("a demo opens nothing")));
         Hub { devices: vec![d], ..Hub::new(opener) }
     }
@@ -1234,10 +1242,13 @@ mod tests {
             let msgs = if ack_first { [ack(), settings()] } else { [settings(), ack()] };
             msgs.into_iter().for_each(|m| tx.send(m).unwrap());
             tx.send(event(frame(TELEMETRY), Instant::now())).unwrap();
+            let info_at = at + Duration::from_secs(1);
+            tx.send(event(frame(INFO), info_at)).unwrap();
             hub.poll(Instant::now());
             let d = &hub.devices[0];
             assert_eq!(d.frame_no[0] > d.answer_no, ack_first, "ack first: {ack_first}");
             assert_eq!(d.settings_at.map(|c| c.at), Some(at), "when the settings frame came");
+            assert_eq!(d.info_at.map(|c| c.at), Some(info_at), "when the info frame came");
             assert!(d.frame_no[1] > d.frame_no[0]);
         }
         // Lost while waiting: the frames of the next session come after it.

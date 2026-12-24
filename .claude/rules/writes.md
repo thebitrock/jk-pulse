@@ -26,8 +26,18 @@ that pin them.
   Service needs the advertised name typed exactly; a command needs `command_ok` and, for 0x6B,
   `toggle_ok`. A switch or an enumeration is chosen from `Field::choices`, never typed, and the choice
   still goes through the same check.
+- An edit of a field starts from fresh settings: when the field's own frame (settings or info,
+  `settings::last`) is older than 10 s, opening it sends one 0x96, as opening the page does, and Write waits
+  for the answer (`busy`). Not for a command or the clock, nor where no edit opens. If the BMS sends no newer
+  one (either of the two may be lost), the row says how old the settings are and any field needs the tick (`Edit::old`, a warning of the window's own); the growing age
+  does not take the tick back. An edit that stays open reads nothing more.
+- `settings::renew` brings the open edit up to its own device's state (`Edit::device`) before it is drawn and
+  before it is sent. Another "Was" takes the tick back; an input nobody has touched (`Edit::touched`) follows
+  it, a typed or chosen value stays. What sets the value for the user calls `Edit::typed`.
 - The lock: while the edit is past Editing, no other row can start one, and Close appears only at a result
-  (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back.
+  (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back; without a link
+  (`Edit::down`) it has Close too, and the row says that the value was not read back. Nothing is remembered
+  after Close.
 - A BMS that is not written to (`guard::speaks_ours`: older, unknown or not told yet): `settings::closed` asks
   the library with a write that is never sent, and Edit, Run, the emergency buttons and Sync are all off. The
   reason, `Closed::text`, stands above the page once (`closed_note`) and on each button's hover
@@ -40,7 +50,8 @@ that pin them.
   compares every written field with `guard::writable` on five devices.
 - A link drop while Sent → Unknown; the Write button is never re-armed for that edit (the user reads
   back). A device switch is refused while Sent (a few seconds) and cancels the edit otherwise. Closing the
-  window while Sent is held until the answer or NoAnswer; a second close closes at once.
+  window while Sent is held until the answer or NoAnswer, `CLOSE_HOLD` at most (longer than the 11 s an answer
+  may take on Windows); a second close closes at once.
 - The read-back is matched by the hub's counters (`frame_no`, `answer_no`, `settings_at`): only a frame
   after the answer counts. The session reads back by itself, once, after every answer and after none
   (`protocol.md`), so a sure Refused goes on to Done too: an answer that came very late only looks sure (the

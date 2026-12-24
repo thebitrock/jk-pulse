@@ -143,6 +143,7 @@ pub fn show(
     edit: &mut Option<Edit>,
     reveal: &mut Reveal,
 ) {
+    edit.iter_mut().for_each(|e| settings::renew(hub, e));
     let d = &hub.devices[i];
     // Of an unknown protocol the info frame is all there is (a settings frame is an older link's).
     let unknown = unknown(d);

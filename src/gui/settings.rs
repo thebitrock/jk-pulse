@@ -36,11 +36,19 @@ pub fn should_reread(
     *state == LinkState::Ready && !write_pending && settings_age.is_none_or(|a| a > FRESH)
 }
 
-/// The page, or an edit, was opened on device `i`: one 0x96 if `should_reread` says so.
+/// The page was opened on device `i`: one 0x96 if its settings are old.
 pub fn opened(hub: &mut Hub, i: usize) {
-    let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) else { return };
+    if let Some(d) = hub.devices.get(i).filter(|d| !unknown(d)) {
+        let age = d.settings_age();
+        reread(hub, i, age);
+    }
+}
+
+/// One 0x96 to device `i` if `should_reread` says so of a frame that is `age` old.
+fn reread(hub: &mut Hub, i: usize, age: Option<Duration>) {
+    let Some(d) = hub.devices.get(i) else { return };
     let pending = matches!(d.write, Some(WriteState::Sent { .. }));
-    if should_reread(&d.state, pending, d.settings_age()) {
+    if should_reread(&d.state, pending, age) {
         let _ = hub.send(i, read_settings());
     }
 }
@@ -62,13 +70,14 @@ pub(super) fn renew(hub: &Hub, e: &mut Edit) {
         return;
     };
     let waits = e.down || matches!(d.write, Some(WriteState::Sent { .. }));
-    let since = e.since.filter(|&(no, _)| !waits && frame_no(d, f) <= no);
+    let since = e.since.filter(|&(no, _)| !waits && last(d, f).0 <= no);
     e.renew(f.read(frame_of(f, s, info)), since.map(|(_, came)| came.age(Came::now())));
 }
 
-/// The count of the last frame `f` was read from (`Device::frame_no`): a 0x96 brings both.
-fn frame_no(d: &Device, f: &Field) -> u64 {
-    d.frame_no[if f.block == Block::Info { 2 } else { 0 }]
+/// The last frame that has `f`, the settings or the info: its count (`Device::frame_no`) and when
+/// it came. A 0x96 brings both, and either may be lost.
+fn last(d: &Device, f: &Field) -> (u64, Option<Came>) {
+    if f.block == Block::Info { (d.frame_no[2], d.info_at) } else { (d.frame_no[0], d.settings_at) }
 }
 
 /// What a click asks for, done once the page is drawn (`apply`).
@@ -154,17 +163,18 @@ pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
     }
 }
 
-/// Does what a page's click asked for on device `i`. An edit of a field that opens on old settings
-/// reads them again, as opening the page does (`opened`): Write waits for the answer (`busy`).
+/// Does what a page's click asked for on device `i`. An edit of a field whose frame is old reads it
+/// again, as opening the page does (`opened`): Write waits for the answer (`busy`).
 pub(super) fn apply(hub: &mut Hub, i: usize, edit: &mut Option<Edit>, act: Option<Act>) {
     match act {
         Some(Act::Start(mut e)) if locked(edit, i).is_none() => {
             let d = hub.devices.get(i).filter(|d| refused(d, &e).is_none());
             let Some(d) = d else { return };
             if let Some(f) = e.field() {
-                let old = d.settings_at.filter(|_| d.settings_age().is_some_and(|a| a > FRESH));
-                e.since = old.map(|came| (frame_no(d, f), came));
-                opened(hub, i);
+                let (no, came) = last(d, f);
+                let age = came.map(|c| c.age(Came::now()));
+                e.since = came.filter(|_| age.is_some_and(|a| a > FRESH)).map(|c| (no, c));
+                reread(hub, i, age);
             }
             *edit = Some(e);
         }
@@ -1195,7 +1205,7 @@ mod demo_tests {
         let d = &mut app.hub.devices[i];
         d.frames_seen += 2;
         (d.frame_no[0], d.frame_no[2]) = (d.frames_seen - 1, d.frames_seen);
-        (d.settings, d.settings_at) = (Some(s), Some(Came::now()));
+        (d.settings, d.settings_at, d.info_at) = (Some(s), Some(Came::now()), Some(Came::now()));
         d.write = Some(WriteState::Answered { code: 0x96, status: Accepted, certain: true });
         app.feed();
     }
@@ -1206,7 +1216,8 @@ mod demo_tests {
         app.group = "Active Balancer";
         // Opened already: it reads nothing more by itself.
         app.viewed = Some((Page::Settings, Some(0)));
-        app.hub.devices[0].settings_at = Some(Came::ago(Duration::from_secs(age)));
+        let came = Some(Came::ago(Duration::from_secs(age)));
+        (app.hub.devices[0].settings_at, app.hub.devices[0].info_at) = (came, came);
         app
     }
 
@@ -1418,12 +1429,23 @@ mod demo_tests {
         d.write = Some(WriteState::Answered { code: 0x96, status: Accepted, certain: true });
         (d.frames_seen, d.frame_no[0], d.settings_at) = (4, 4, Some(Came::now()));
         assert!(says(&drawn(&ctx, &mut app)), "the info frame got lost");
+        // Opened anew it is as old, for the settings frame is not its own: read again.
+        let user_data = || Some(Act::Start(demo_edit("user_data", "JK-BMS")));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Close));
+        apply(&mut app.hub, 0, &mut app.edit, user_data());
+        assert_eq!(app.hub.devices[0].last_sent.take(), Some(read_settings()), "opened anew");
+        app.hub.devices[0].write = Some(WriteState::NoAnswer { code: 0x96 });
+        assert!(says(&drawn(&ctx, &mut app)), "opened anew");
         let mut info = *INFO;
         poke(&mut info, "user_data", b"PACK-7");
         let d = &mut app.hub.devices[0];
         (d.frames_seen, d.frame_no[2], d.info) = (5, 5, Some(info.into()));
+        d.info_at = Some(Came::now());
         let all = drawn(&ctx, &mut app);
         assert!(!says(&all) && all.contains("Was PACK-7  →  becomes PACK-7"), "{all}");
+        app.hub.devices[0].last_sent = None;
+        apply(&mut app.hub, 0, &mut app.edit, user_data());
+        assert_eq!(app.hub.devices[0].last_sent, None, "both frames are fresh now");
     }
 
     /// The link drops after an answer and before the read-back: the edit says so and can be

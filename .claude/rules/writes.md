@@ -26,10 +26,10 @@ that pin them.
   Service needs the advertised name typed exactly; a command needs `command_ok` and, for 0x6B,
   `toggle_ok`. A switch or an enumeration is chosen from `Field::choices`, never typed, and the choice
   still goes through the same check.
-- An edit of a field starts from fresh settings: opened on settings older than 10 s (`settings::apply`), it
-  sends one 0x96, as opening the page does, and Write waits for the answer (`busy`). Not for a command or the
-  clock, nor where no edit opens. If the BMS sends no newer frame of the field's block, the row says how old
-  the settings are and any field needs the tick (`Edit::old`, a warning of the window's own); the growing age
+- An edit of a field starts from fresh settings: when the field's own frame (settings or info,
+  `settings::last`) is older than 10 s, opening it sends one 0x96, as opening the page does, and Write waits
+  for the answer (`busy`). Not for a command or the clock, nor where no edit opens. If the BMS sends no newer
+  one (either of the two may be lost), the row says how old the settings are and any field needs the tick (`Edit::old`, a warning of the window's own); the growing age
   does not take the tick back. An edit that stays open reads nothing more.
 - `settings::renew` brings the open edit up to its own device's state (`Edit::device`) before it is drawn and
   before it is sent. Another "Was" takes the tick back; an input nobody has touched (`Edit::touched`) follows

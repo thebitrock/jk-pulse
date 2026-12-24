@@ -27,9 +27,9 @@ paths:
   Linux computer sleeps) and by the wall clock (set back, it counts as 0). Ask `Device::telemetry_age`,
   `settings_age` and `fresh` (telemetry younger than `FRESH`, 5 s: the window's notice and the emergency
   start go by it), never `elapsed()` of a frame's time. The two-hour history alone counts the time awake.
-- Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`), the counters
-  `frame_no` and `answer_no` that match a read-back to its write, the write's state, and a history of the
-  `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
+- Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`, `info_at`), the
+  counters `frame_no` and `answer_no` that match a read-back to its write, the write's state, and a history
+  of the `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
 - The advertised name: after a Bluetooth-name write the next Info frame renames the device, keeping a
   `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back: a search's
   name is taken only when it is the Info frame's or that with `-NN` (`suffix`, the one rule for both), or

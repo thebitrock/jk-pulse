@@ -64,10 +64,10 @@ pub struct Edit {
     pub touched: bool,
     /// Its device has no link now: nothing is read back.
     pub down: bool,
-    /// The settings were old when it was opened: the count of the field's frame then, and when
-    /// the settings had come. Fresh ones: `None`.
+    /// The field's frame was old when this was opened: its count then, and when it had come. A
+    /// fresh one: `None`.
     pub since: Option<(u64, Came)>,
-    /// How old the settings are, when the read asked for at the opening brought none (`renew`).
+    /// How old that frame is, when the read asked for at the opening brought none (`renew`).
     old: Option<Duration>,
     /// The field's value now, the row's "Was"; none for a command.
     was: Option<Value>,

@@ -11,8 +11,10 @@ paths:
 - `mod.rs`: the app, the pages, `App::logic` (polls the hub and feeds the edit, before any page
   draws). `bar.rs`: the top bar (tabs, the device's name and signal; the title bar on Linux).
   `shots.rs` (debug builds only): the demo data (hubs from the vectors) and the shot mode.
-  `testing.rs`: what the tests share (drawing a frame, clicking, the older devices). A test goes into
-  the file of the page or part it tests; only one over several pages goes into `mod.rs`. Pages:
+  `prefs.rs`: the file of what is remembered. `testing.rs`: what the tests share (drawing a frame, clicking,
+  the older devices). A test goes into the file of the page or part it tests; only one over several pages
+  goes into `mod.rs`.
+  Pages:
   Пристрої / Devices (`devices.rs`), Огляд / Overview (`overview.rs`), Комірки / Cells (`cells.rs`),
   Стан / Status (`status.rs`), Налаштування / Settings (`settings.rs`), Пристрій / Device (`device.rs`),
   Сервіс / Service (`service.rs`), Графіки / Charts (`charts.rs`). The write path is `writes.md`.
@@ -115,12 +117,32 @@ the scroll bar. Windows and macOS keep the system frame. The user tried it: "eve
 
 - Every visible text is an `(en, uk)` pair through `Lang::t`; the field table carries both labels. The
   language: `LC_ALL` / `LC_MESSAGES` / `LANG`, else the OS locale (`sys-locale`; Windows and macOS);
-  `uk` or `ru` → Ukrainian, else English; «Укр» / «Eng» in the top bar switches it for the session.
+  `uk` or `ru` → Ukrainian, else English; «Укр» / «Eng» in the top bar switches it, also for the next
+  starts (`prefs.rs`).
 - The Ukrainian must read as a Ukrainian writes it, in the window's own terms (Підключити, Записати,
   «Я розумію», «не перевірено», балансувальний дріт). The user approved the settings group names
   (Коротке замикання; Тривоги, аварійний пуск; Заводські; Опір дротів) and the Overview's texts.
 
+## What is remembered (`prefs.rs`)
+
+- One text file, `jkpulse/remembered.txt` in the user's configuration folder, a line per fact: the language
+  once chosen by hand, the window's size and "maximized", and each battery a link has opened for
+  (`Device::known`): address type (Linux cannot connect without it), id, advertised name. Nothing else of a
+  BMS goes into it (the owner's yes of 2026-12-23 names just these). The README lists what is in it: keep
+  the two in step.
+- `App::remember`, in `logic`, says what is to be kept; `Keeper` writes it once it has not changed for 1 s
+  (a window being resized), `on_exit` at once. Through a temporary file and a rename, mode 0600.
+- What cannot be read is left out, a newer version's line too, and the next write drops it. A file that is
+  there and cannot be opened is not written over. A write that fails is silent in the window (stderr).
+- The size is without egui's zoom, else each start would shrink the window; maximized, the size before stays.
+  The window's place is not kept: Wayland does not tell it.
+- Only `run` opens the user's file, never in a shot run; `App::with` has no keeper. A test takes a
+  `prefs::tests::Temp` and `App::start`.
+
 ## Devices page
+
+The batteries used before are there after a start, off, with Connect and Forget; nothing connects by itself.
+Forget is on every device that is off and does not record; the one shown leaves the pages with no device.
 
 The search lasts up to 12 s; Connect or Reconnect stops it. An empty search explains, first, that the module
 takes one connection at a time (close the JK phone app), then distance and `bluetoothd` (`scan_message`).
@@ -144,6 +166,7 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stale-…` old data (`stale-up-…` with the
   link up, `stale-none-…` an off device that sent nothing), `alarm-…` the marks of two batteries,
+  `remembered-…` the batteries of an earlier run,
   `stage-…` the edit's stages, `svc-…` the Service states, `show-…` the README's fault-free showcase,
   `old24-…` a JK02_24S device,
   `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a

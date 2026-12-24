@@ -113,6 +113,8 @@ pub enum Act {
     Disconnect(usize),
     /// Connect an `Off` device again.
     Reconnect(usize),
+    /// Take an `Off` device off the page and out of what is remembered.
+    Forget(usize),
     /// Make it the device the pages show.
     Show(usize),
 }
@@ -214,8 +216,12 @@ pub(super) fn names(l: Lang, hub: &Hub) -> Vec<String> {
         Value::Num(_) => None,
     };
     let owns: Vec<Option<String>> = hub.devices.iter().map(|d| own(d.info.as_deref())).collect();
+    // A forgotten one is not shown: it is nobody's twin.
     let items: Vec<_> = (hub.devices.iter().zip(&owns))
-        .map(|(d, o)| (named(l, &d.found), d.found.id.as_str(), o.as_deref()))
+        .map(|(d, o)| {
+            let name = if d.forgotten { "" } else { named(l, &d.found) };
+            (name, d.found.id.as_str(), o.as_deref())
+        })
         .collect();
     apart(&items)
 }
@@ -237,7 +243,7 @@ pub fn show(
     wait: Option<&str>,
 ) -> Option<Act> {
     let mut act = None;
-    if !hub.devices.is_empty() {
+    if hub.devices.iter().any(|d| !d.forgotten) {
         card(ui, p, |ui| connected(ui, p, l, hub, cur, wait, &mut act));
         ui.add_space(GAP);
     }
@@ -340,8 +346,8 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
     (p.danger, format!("{head} {why}"), Some(e.reason.clone()))
 }
 
-/// The devices of the hub, each with its link, Show (or "Shown" for the current one) and
-/// Disconnect (or Connect for one that is off).
+/// The devices of the hub, those remembered from an earlier run too, each with its link, Show (or
+/// "Shown" for the current one) and Disconnect (or Connect and Forget for one that is off).
 fn connected(
     ui: &mut egui::Ui,
     p: Pal,
@@ -357,7 +363,11 @@ fn connected(
         ui.add_space(4.0);
     }
     let names = names(l, hub);
-    for (i, d) in hub.devices.iter().enumerate() {
+    let shown = hub.devices.iter().enumerate().filter(|(_, d)| !d.forgotten);
+    for (n, (i, d)) in shown.enumerate() {
+        if n > 0 {
+            separator(ui, p);
+        }
         // A lost link's pill says already that the readings are old.
         let lost = matches!(d.state, LinkState::Lost { .. });
         let faults = Faults::of(l, d).map(|x| {
@@ -372,6 +382,13 @@ fn connected(
             };
             if small(ui, p, t, None) {
                 *act = Some(go);
+            }
+            // While it records, Stop comes first (the Charts page).
+            if d.state == LinkState::Off
+                && d.recording().is_none()
+                && small(ui, p, l.t("Forget", "Забути"), wait.filter(|_| cur == Some(i)))
+            {
+                *act = Some(Act::Forget(i));
             }
             if cur == Some(i) {
                 pill(ui, l.t("Shown", "Показано"), p.accent, p.grey_bg);
@@ -390,9 +407,6 @@ fn connected(
                 line.on_hover_text(h);
             }
             ui.add_space(6.0);
-        }
-        if i + 1 < hub.devices.len() {
-            separator(ui, p);
         }
     }
 }
@@ -599,6 +613,7 @@ mod tests {
 #[cfg(all(test, debug_assertions))]
 mod demo_tests {
     use super::*;
+    use crate::gui::prefs::tests::Temp;
     use crate::gui::testing::*;
 
     /// Connect stops a running search and makes the device current only when none is, or the one
@@ -630,6 +645,95 @@ mod demo_tests {
         let mut app = App::with(Lang::En, Page::Devices, demo_hub(), None);
         app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
         assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "none was: this one");
+    }
+
+    /// The window started with two batteries of an earlier run in its file, by a hub that counts
+    /// the links it is asked for; the search's thread is never started here.
+    fn remembering(dir: &Temp) -> (App, Arc<std::sync::atomic::AtomicUsize>) {
+        std::fs::create_dir_all(dir.file().parent().unwrap()).unwrap();
+        let text = "language uk\nbattery random id-1 JK-ONE\nbattery public id-2 JK-TWO\n";
+        std::fs::write(dir.file(), text).unwrap();
+        let opens = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = opens.clone();
+        let hub = Hub::new(Arc::new(move |_: &Found| {
+            n.fetch_add(1, Relaxed);
+            Err(io::Error::other("a test opens nothing"))
+        }));
+        (App::start(prefs::Keeper::open(dir.file()), hub), opens)
+    }
+
+    /// After a restart the batteries used before are there, off, with Connect and Forget; no
+    /// search runs and no link is opened until Connect, which shows that battery.
+    #[test]
+    fn starts_with_the_batteries_used_before() {
+        let dir = Temp::new("start");
+        let (mut app, opens) = remembering(&dir);
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let _ = ctx.run_logic(&Default::default(), |ctx| app.logic(ctx, &mut frame));
+        let all = drawn(&ctx, &mut app);
+        let count = |t: &str| all.lines().filter(|x| *x == t).count();
+        for t in ["JK-ONE", "JK-TWO"] {
+            assert_eq!(count(t), 1, "{t}: {all}");
+        }
+        for t in ["Підключити", "Забути", "Відключено"] {
+            assert_eq!(count(t), 2, "{t}: {all}");
+        }
+        assert!(matches!(app.search, Search::Idle) && app.cur.is_none());
+        assert_eq!((app.lang, app.page, opens.load(Relaxed)), (Lang::Uk, Page::Devices, 0));
+        let at = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+        let button = at.iter().filter(|(t, _)| t == "Підключити").nth(1).unwrap().1.center();
+        click_at(&ctx, &mut app, button);
+        let states: Vec<_> = app.hub.devices.iter().map(|d| d.state == LinkState::Off).collect();
+        assert_eq!((app.cur, states), (Some(1), vec![true, false]), "that one alone");
+        assert!(!app.search.running() && !app.hub.devices[0].found.name.is_empty());
+        assert!(app.hub.devices[0].found.random && !app.hub.devices[1].found.random);
+    }
+
+    /// Forget takes a battery off the page and out of the file; the other keeps its number. One
+    /// that is connected or records has no Forget. A Connect from a search brings it back.
+    #[test]
+    fn forget_takes_a_battery_away() {
+        let dir = Temp::new("forget");
+        let (mut app, _) = remembering(&dir);
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        app.cur = Some(0);
+        let at = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+        let button = at.iter().find(|(t, _)| t == "Забути").unwrap().1.center();
+        click_at(&ctx, &mut app, button);
+        let all = drawn(&ctx, &mut app);
+        assert!(!all.contains("JK-ONE") && all.contains("JK-TWO"), "{all}");
+        assert_eq!((app.cur, app.hub.devices[1].found.id.as_str()), (None, "id-2"));
+        app.on_exit(None);
+        let left = |dir: &Temp| prefs::Keeper::open(dir.file()).unwrap().saved.batteries;
+        assert_eq!(left(&dir), [prefs::tests::found("JK-TWO", "id-2", false)]);
+        // Forgotten too, the page has no card of batteries.
+        app.on_devices(&ctx, Some(Act::Forget(1)));
+        assert!(!drawn(&ctx, &mut app).contains("Мої батареї"));
+        app.on_exit(None);
+        assert_eq!(left(&dir), []);
+        app.on_devices(&ctx, Some(Act::Connect(prefs::tests::found("JK-ONE", "id-1", true))));
+        assert!(app.cur == Some(0) && app.hub.devices.len() == 2);
+        let all = drawn(&ctx, &mut app);
+        assert!(all.contains("JK-ONE") && !all.contains("Забути"), "{all}");
+        // It is kept once it has a link again.
+        app.on_exit(None);
+        assert_eq!(left(&dir), []);
+        app.hub.devices[0].known = true;
+        app.on_exit(None);
+        assert_eq!(left(&dir).len(), 1);
+    }
+
+    /// A forgotten battery is nobody's twin: the other of its name needs no tail.
+    #[test]
+    fn a_forgotten_twin_leaves_no_tail() {
+        let mut hub = demo_hub2();
+        hub.devices[1].found.name = hub.devices[0].found.name.clone();
+        assert_ne!(names(Lang::En, &hub)[0], hub.devices[0].found.name);
+        hub.forget(1);
+        assert_eq!(names(Lang::En, &hub)[0], hub.devices[0].found.name);
     }
 
     /// The pill of a device being connected says what goes on, not that it is connected.

@@ -12,6 +12,7 @@ mod help;
 mod i18n;
 mod model;
 mod overview;
+mod prefs;
 mod service;
 mod settings;
 #[cfg(debug_assertions)]
@@ -27,7 +28,9 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
 };
 use i18n::Lang;
+use jkpulse::bt::Found;
 use jkpulse::hub::{Device, FRESH, Hub, LinkState};
+use prefs::{Keeper, Prefs};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -101,6 +104,12 @@ struct App {
     reveal: device::Reveal,
     /// The search for BMSes nearby (the Devices page).
     search: devices::Search,
+    /// The file of what is remembered for the next start; `None`: nothing is (tests, pictures).
+    keeper: Option<Keeper>,
+    /// The language at the start: another one was chosen by hand.
+    first_lang: Lang,
+    /// The window's size when it was last drawn (`prefs::Prefs::size`), and whether maximized.
+    drawn: Option<([u32; 2], bool)>,
     /// The save dialog open for a CSV recording of this device, since when: the path chosen
     /// comes here.
     save: Option<(usize, Receiver<Option<PathBuf>>, Instant)>,
@@ -128,11 +137,15 @@ struct App {
 
 /// Opens the window and returns when it is closed.
 pub fn run() {
+    let keeper = keeper();
+    let saved = keeper.as_ref().map(|k| k.saved.clone()).unwrap_or_default();
+    let size = |s: [u32; 2]| s.map(|x| x as f32);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("JK Pulse")
         .with_app_id("jkpulse")
-        .with_inner_size([1280.0, 860.0])
-        .with_min_inner_size([900.0, 600.0]);
+        .with_inner_size(size(saved.size.unwrap_or(prefs::FIRST)))
+        .with_min_inner_size(size(prefs::MIN))
+        .with_maximized(saved.maximized);
     if frame::OWN {
         // The top bar is the title bar (`frame`).
         viewport = viewport.with_decorations(false);
@@ -141,10 +154,10 @@ pub fn run() {
     let r = eframe::run_native(
         "JK Pulse",
         opts,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             theme::setup_fonts(&cc.egui_ctx);
             theme::setup_style(&cc.egui_ctx);
-            Ok(Box::new(App::new()))
+            Ok(Box::new(App::new(keeper)))
         }),
     );
     if let Err(e) = r {
@@ -153,8 +166,17 @@ pub fn run() {
     }
 }
 
+/// The user's file of what is remembered (`prefs`); a run that takes pictures leaves it alone.
+fn keeper() -> Option<Keeper> {
+    #[cfg(debug_assertions)]
+    if std::env::var_os("JKPULSE_SHOTS").is_some() {
+        return None;
+    }
+    Keeper::open(prefs::path()?)
+}
+
 impl App {
-    fn new() -> App {
+    fn new(keeper: Option<Keeper>) -> App {
         #[cfg(debug_assertions)]
         if let Some(dir) = std::env::var_os("JKPULSE_SHOTS") {
             let (lang, page, hub) = (Lang::Uk, Page::Overview, demo_hub());
@@ -162,8 +184,16 @@ impl App {
             app.shots = Some(dir.into());
             return app;
         }
-        // Opens a link only when a device is connected; nothing scans or connects by itself.
-        App::with(Lang::from_env(), Page::Devices, Hub::new(Arc::new(jkpulse::bt::open)), None)
+        App::start(keeper, Hub::new(Arc::new(jkpulse::bt::open)))
+    }
+
+    /// The window as `keeper` remembers it, its batteries in `hub`, all of them off: a link is
+    /// opened only when one is connected; nothing scans or connects by itself.
+    fn start(keeper: Option<Keeper>, mut hub: Hub) -> App {
+        let saved = keeper.as_ref().map(|k| k.saved.clone()).unwrap_or_default();
+        saved.batteries.into_iter().for_each(|b| hub.remember(b));
+        let lang = saved.lang.unwrap_or_else(Lang::from_env);
+        App { keeper, ..App::with(lang, Page::Devices, hub, None) }
     }
 
     fn with(lang: Lang, page: Page, hub: Hub, cur: Option<usize>) -> App {
@@ -178,6 +208,9 @@ impl App {
             viewed: None,
             reveal: device::Reveal::default(),
             search: devices::Search::Idle,
+            keeper: None,
+            first_lang: lang,
+            drawn: None,
             save: None,
             closing: None,
             faults: Vec::new(),
@@ -209,6 +242,25 @@ impl App {
             return true;
         }
         ctx.input(|i| i.viewport().maximized.unwrap_or(false))
+    }
+
+    /// Gives the keeper what is to be remembered now; how long until it writes that, if it must.
+    fn remember(&mut self) -> Option<Duration> {
+        let keeper = self.keeper.as_mut()?;
+        let mut want: Prefs = keeper.saved.clone();
+        if want.lang.is_some() || self.lang != self.first_lang {
+            want.lang = Some(self.lang);
+        }
+        if let Some((size, maximized)) = self.drawn {
+            want.maximized = maximized;
+            // Maximized, it keeps the size it goes back to.
+            if !maximized {
+                want.size = Some(size);
+            }
+        }
+        let known = self.hub.devices.iter().filter(|d| d.known);
+        want.batteries = known.map(|d| Found { rssi: None, ..d.found.clone() }).collect();
+        keeper.keep(want, Instant::now())
     }
 
     /// The edit's device's answer and the frames that came after it, into the edit. An edit of
@@ -281,6 +333,21 @@ impl App {
                 self.search.stop();
                 self.hub.reconnect(i);
                 self.connected(i);
+            }
+            Some(Act::Forget(i)) => {
+                if self.cur == Some(i) {
+                    if switch_wait(&self.edit, self.lang).is_some() {
+                        return;
+                    }
+                    self.cur = None;
+                    self.feed();
+                    self.see();
+                }
+                // A recording would start for a battery nobody sees.
+                if self.save.as_ref().is_some_and(|s| s.0 == i) {
+                    self.save = None;
+                }
+                self.hub.forget(i);
             }
             Some(Act::Show(i)) => {
                 if self.switch(i) {
@@ -609,6 +676,17 @@ impl eframe::App for App {
         if waits || self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
             ctx.request_repaint_after(REPAINT);
         }
+        if let Some(left) = self.remember() {
+            ctx.request_repaint_after(left);
+        }
+    }
+
+    /// What has not settled yet is written now.
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.remember();
+        if let Some(k) = &mut self.keeper {
+            k.write();
+        }
     }
 
     fn ui(&mut self, root: &mut egui::Ui, window: &mut eframe::Frame) {
@@ -632,6 +710,11 @@ impl eframe::App for App {
             }
         }
         let maximized = self.maximized(&ctx);
+        if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            // The start's size is without the zoom (Ctrl +).
+            let size = ctx.viewport_rect().size() * ctx.zoom_factor();
+            self.drawn = Some(([size.x.round() as u32, size.y.round() as u32], maximized));
+        }
         Frame::new().fill(p.bg).show(root, |ui| {
             ui.set_min_size(ui.available_size());
             self.top_bar(ui, p, maximized);
@@ -924,6 +1007,48 @@ mod tests {
         let mut app = two(LinkState::Off);
         app.on_devices(&ctx, Some(Act::Reconnect(0)));
         assert_eq!(app.cur, Some(0), "itself");
+    }
+
+    /// What goes into the file: the language only once it was chosen by hand, the size the window
+    /// has while it is not maximized, a battery once a link to it has opened, without the search's
+    /// RSSI. Written at the exit, or once settled.
+    #[test]
+    fn what_is_remembered() {
+        let dir = prefs::tests::Temp::new("what");
+        let saved = || Keeper::open(dir.file()).unwrap().saved;
+        let mut app = App::start(Some(Keeper::open(dir.file()).unwrap()), demo_hub());
+        let first = app.lang;
+        assert_eq!(app.remember(), None, "nothing to keep yet");
+        app.drawn = Some(([1100, 700], false));
+        app.on_exit(None);
+        let sized = Prefs { size: Some([1100, 700]), ..Prefs::default() };
+        assert_eq!(saved(), sized, "the system's language and a battery with no link are not");
+        app.lang = if first == Lang::En { Lang::Uk } else { Lang::En };
+        app.drawn = Some(([1920, 1080], true));
+        app.hub.devices[0].known = true;
+        assert!(app.remember().is_some(), "not settled");
+        assert_eq!(saved(), sized);
+        app.on_exit(None);
+        let got = saved();
+        assert_eq!((got.lang, got.size, got.maximized), (Some(app.lang), sized.size, true));
+        assert_eq!(got.batteries, [Found { rssi: None, ..demo_found() }]);
+        // Chosen back by hand, it is a choice too.
+        app.lang = first;
+        app.on_exit(None);
+        assert_eq!(saved().lang, Some(first));
+        // Drawn, the window tells its size; with the pages zoomed it is the same.
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        drawn_at(&ctx, &mut app, 800.0, vec![]);
+        assert_eq!(app.drawn, Some(([1280, 800], false)));
+    }
+
+    /// The tests' and the pictures' windows have no file.
+    #[test]
+    fn a_window_of_a_test_remembers_nothing() {
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        app.lang = Lang::Uk;
+        assert!(app.keeper.is_none() && app.remember().is_none());
     }
 
     /// The notice stands above the page: it does not move when the page is scrolled to its end.

@@ -173,8 +173,8 @@ with "at the search" on hover. Under a device's row, the last failed connect in 
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
 (`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it
 should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
-module or adapter as it is, blaming neither (a raw OS error can be lasting too), and that the details are
-on hover), the transport's text on hover. Never the library's name. Shots `connect-…`.
+module or adapter as it is, blaming neither (a raw OS error can be lasting too)), under it
+the transport's text in a muted line, unless the sentence says the same. Never the library's name. Shots `connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 

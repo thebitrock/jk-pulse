@@ -343,11 +343,11 @@ fn dropped(l: Lang, reason: &str) -> String {
     .into()
 }
 
-/// What a device's row says under it about its last failed connect, its colour, and what the hover
-/// adds. A passing failure (the hub tries again): muted, the transport's own words (English, as
-/// the OS's texts are). A lasting one (the hub gave up; Connect tries once more by hand): red, a
+/// What a device's row says under it about its last failed connect, its colour, and the details
+/// for a line of their own. A passing failure (the hub tries again): muted, the transport's own
+/// words (English, as the OS's texts are). A lasting one (the hub gave up; Connect tries once more by hand): red, a
 /// sentence of ours in the window's language that says what is the matter, the transport's words
-/// on hover.
+/// as the details, unless the sentence says the same.
 fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String>) {
     let head = l.t("Could not connect:", "Не вдалося підключитися:");
     if !e.lasting {
@@ -355,8 +355,9 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
     }
     // The one case known by heart (`bt::no_ffe1_pair`, btleplug on macOS, matched as `LOST` is);
     // any other lasting failure is the module's or the adapter's (a raw OS error of that kind
-    // counts too): said without blaming either, the system's words on hover.
-    let why = match e.reason == SEPARATE_FFE1 {
+    // counts too): said without blaming either, with the system's words.
+    let known = e.reason == SEPARATE_FFE1;
+    let why = match known {
         true => l.t(
             "This Bluetooth module has separate write and notify characteristics, which JK Pulse \
              does not support on macOS yet. It should work on Linux and Windows (not yet seen on \
@@ -365,12 +366,13 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
              ще не підтримано. На Linux і Windows має працювати (на такому модулі ще не бачили).",
         ),
         false => l.t(
-            "JK Pulse cannot use this Bluetooth module or adapter as it is. Details on hover.",
+            "JK Pulse cannot use this Bluetooth module or adapter as it is.",
             "JK Pulse не може працювати з цим Bluetooth-модулем чи адаптером у теперішньому \
-             вигляді. Подробиці — у підказці.",
+             вигляді.",
         ),
     };
-    (p.danger, format!("{head} {why}"), Some(e.reason.clone()))
+    let details = || format!("{} {}", l.t("Details:", "Подробиці:"), e.reason);
+    (p.danger, format!("{head} {why}"), (!known).then(details))
 }
 
 /// The devices of the hub, those remembered from an earlier run too, each with its link, Show (or
@@ -439,16 +441,18 @@ fn connected(
             (None, LinkState::Lost { reason, .. }) => Some((p.muted, dropped(l, reason), None)),
             _ => None,
         };
-        if let Some((colour, text, hover)) = line {
-            let line = ui.label(RichText::new(text).size(13.0).color(colour));
-            if let Some(h) = hover {
-                line.on_hover_text(h);
+        // The rows below keep their ids, and so the focus, with two lines, one or none.
+        let mut left = 2;
+        if let Some((colour, text, details)) = line {
+            ui.label(RichText::new(text).size(13.0).color(colour));
+            left -= 1;
+            if let Some(t) = details {
+                note(ui, p, t, 13.0);
+                left -= 1;
             }
             ui.add_space(6.0);
-        } else {
-            // The rows below keep their ids, and so the focus.
-            ui.skip_ahead_auto_ids(1);
         }
+        ui.skip_ahead_auto_ids(left);
     }
     // Below the rows: nothing moves under the pointer.
     if let Some(why) = wait.filter(|_| waits) {
@@ -592,7 +596,7 @@ mod tests {
     /// What the page says under a row about the last failed connect: «Не вдалося підключитися»
     /// and the reason. A passing one gives the transport's own words, muted. A lasting one is
     /// said in the window's language, red, for the user to act on (never the library's name), the
-    /// transport's words only on hover.
+    /// transport's words in a line of their own unless the sentence says the same.
     #[test]
     fn a_failed_connect_is_said_in_words_and_coloured_by_its_kind() {
         let ctx = egui::Context::default();
@@ -603,14 +607,14 @@ mod tests {
         let os = "Operation not permitted";
         let heads = [(Lang::En, "Could not connect:"), (Lang::Uk, "Не вдалося підключитися:")];
         for (l, head) in heads {
-            let (c, text, hover) = said(l, os, false);
-            assert_eq!((c, text, hover), (p.muted, format!("{head} {os}"), None));
+            assert_eq!(said(l, os, false), (p.muted, format!("{head} {os}"), None));
             let lasting = [SEPARATE_FFE1, "discovery: FFE1 has no CCCD", "FFE1 has no notify"];
             for why in lasting {
-                let (c, text, hover) = said(l, why, true);
+                let (c, text, details) = said(l, why, true);
                 assert!(c == p.danger && text.starts_with(head), "{text}");
                 assert!(!text.contains("btleplug") && !text.contains(why), "{text}");
-                assert_eq!(hover, Some(why.to_string()), "the transport's words on hover");
+                let want = format!("{} {why}", l.t("Details:", "Подробиці:"));
+                assert_eq!(details, (why != SEPARATE_FFE1).then_some(want));
             }
         }
         // The one case known by heart (btleplug, macOS only now) says what to do: another
@@ -622,16 +626,13 @@ mod tests {
         assert!(uk.contains("на macOS") && !uk.contains("Windows і macOS"), "{uk}");
         assert!(uk.contains("На Linux і Windows має працювати (на такому"), "{uk}");
         // Any other lasting one: the module or the adapter (a raw OS error can be lasting too),
-        // blaming neither and naming no characteristic; the system's words are on hover.
+        // blaming neither and naming no characteristic; the system's words are the details.
         for why in ["FFE1 has no notify property", "Operation not supported"] {
             let (_, en, _) = said(Lang::En, why, true);
             assert!(en.contains("this Bluetooth module or adapter as it is"), "{en}");
             assert!(!en.contains("FFE1") && !en.contains("Linux"), "{en}");
             let (_, uk, _) = said(Lang::Uk, why, true);
             assert!(uk.contains("модулем чи адаптером") && !uk.contains("FFE1"), "{uk}");
-            // Where the details are: the sentence says so.
-            assert!(en.ends_with("Details on hover."), "{en}");
-            assert!(uk.ends_with("Подробиці — у підказці."), "{uk}");
         }
         assert_ne!(said(Lang::En, os, true).1, said(Lang::En, SEPARATE_FFE1, true).1);
         assert_ne!(p.danger, p.muted);
@@ -860,7 +861,7 @@ mod demo_tests {
     /// The Devices page says why the last connect failed under the device's row, in both
     /// languages: muted and in the transport's words for a failure the hub retries, red and in
     /// ours for one it gave up on (the device off, Connect to try again; the transport's words
-    /// on hover only); nothing for a device with no failure.
+    /// in a line of their own when they add something); nothing for a device with no failure.
     #[test]
     fn devices_page_says_why_a_connect_failed() {
         use jkpulse::hub::ConnectError;
@@ -883,7 +884,7 @@ mod demo_tests {
             d.state = LinkState::Connecting;
             assert_eq!(said(&mut app), [(format!("{head} {why}"), p.muted)], "{lang:?}");
             // Lasting: the hub gave up, the device is off, a sentence of ours in red, never the
-            // library's name, the transport's words not drawn (they are on hover).
+            // library's name, the transport's words not drawn (the sentence says the same).
             let d = &mut app.hub.devices[1];
             d.connect_error = Some(ConnectError { reason: separate.into(), lasting: true });
             d.state = LinkState::Off;
@@ -893,6 +894,11 @@ mod demo_tests {
             let sentence = lang.t("(not yet seen on such a module).", uk);
             assert!(got[0].0.ends_with(sentence), "{}", got[0].0);
             assert!(!got[0].0.contains("btleplug") && !got[0].0.contains(separate));
+            let other = "discovery: FFE1 has no CCCD";
+            let failed = ConnectError { reason: other.into(), lasting: true };
+            app.hub.devices[1].connect_error = Some(failed);
+            let details = format!("{} {other}", lang.t("Details:", "Подробиці:"));
+            assert!(drawn_colours(&ctx, &mut app).contains(&(details, p.muted)), "{lang:?}");
             // Under the failed device's row only: the other device (Ready) has none.
             app.hub.devices[1].connect_error = None;
             assert_eq!(said(&mut app), []);

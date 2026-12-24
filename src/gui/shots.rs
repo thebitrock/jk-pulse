@@ -241,6 +241,10 @@ enum Data {
     Waiting,
     /// A device that is off and sent nothing (`stale-none-…`).
     Nothing,
+    /// A battery of an earlier run that cannot be reached (`unreached-…`): it sent nothing.
+    Unreached,
+    /// The link lost 8 hours ago: the history has run empty (`night-…`).
+    Night,
     /// Two batteries of an earlier run (`remembered-…`), as the hub has them after a start.
     Remembered,
     /// The telemetry vector with the emergency start running, 754 s left.
@@ -416,7 +420,9 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
-/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the marks of two
+/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; a battery of an
+/// earlier run that cannot be reached (`unreached-…`) and the charts after a night without a
+/// link (`night-…`), at both sizes; the marks of two
 /// batteries' faults (`alarm-…`), at both sizes; the batteries of an earlier run
 /// (`remembered-…`), at both sizes; the reasons in a line (`lost-…`, `connect-other-…`, `rec-…`,
 /// `result-…`, `held-…`, `saving-…`), at both sizes; the Settings page
@@ -507,6 +513,10 @@ fn shot_list() -> Vec<Shot> {
                 }
                 add("stale-up-", Page::Status, Waiting, Align::Max);
                 add("stale-none-", Page::Overview, Nothing, Align::Min);
+                for page in [Page::Overview, Page::Devices] {
+                    add("unreached-", page, Data::Unreached, Align::Min);
+                }
+                add("night-", Page::Charts, Data::Night, Align::Min);
             }
         }
     };
@@ -890,7 +900,7 @@ impl App {
             self.hub.devices = demo_hub().devices;
             let tel = match s.data {
                 Data::Vector | Data::Older | Data::Unknown | Data::Nothing => *TELEMETRY,
-                Data::Remembered => *TELEMETRY,
+                Data::Remembered | Data::Unreached | Data::Night => *TELEMETRY,
                 Data::Balancer | Data::Off | Data::BalancerOff => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
@@ -945,6 +955,27 @@ impl App {
                     (d.settings, d.telemetry, d.info) = (None, None, None);
                     (d.settings_at, d.telemetry_at) = (None, None);
                     (d.state, d.history) = (LinkState::Off, Default::default());
+                }
+                Data::Unreached => {
+                    self.hub.devices.clear();
+                    self.hub.remember(jkpulse::bt::Found { rssi: None, ..demo_found() });
+                    // As `att.rs` words it.
+                    let reason = "the BMS is out of range, or another app holds it: Host is down \
+                                  (os error 112)";
+                    let retry_at = Instant::now() + Duration::from_secs(9);
+                    let d = &mut self.hub.devices[0];
+                    d.state = LinkState::Lost { reason: reason.into(), retry_at };
+                    let reason = reason.into();
+                    d.connect_error = Some(jkpulse::hub::ConnectError { reason, lasting: false });
+                }
+                Data::Night => {
+                    let d = &mut self.hub.devices[0];
+                    let night = Some(Came::ago(Duration::from_secs(8 * 3600)));
+                    (d.telemetry_at, d.settings_at, d.info_at) = (night, night, night);
+                    let reason = jkpulse::hub::LOST.into();
+                    let retry_at = Instant::now() + Duration::from_secs(9);
+                    d.state = LinkState::Lost { reason, retry_at };
+                    d.history.clear();
                 }
                 Data::Remembered => {
                     self.hub.devices.clear();

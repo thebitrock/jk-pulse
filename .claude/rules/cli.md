@@ -30,9 +30,11 @@ paths:
 - `watch --csv FILE`: a FILE that exists or cannot be made is refused before the search; it is made with its
   first row, so a `watch` that ends without one leaves none.
 - Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing. The guards are the
-  window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code
-  and a protocol the port does not offer), `--service NAME` for Service fields and every command;
-  `emergency_on` / `emergency_off` read the time left first and refuse the wrong direction.
+  window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code,
+  a calibration out of its range and a protocol the port does not offer), `--service NAME` for Service
+  fields and every command; `emergency_on` / `emergency_off` read the time left first and refuse the wrong
+  direction. A calibration waits for telemetry too: the reading it replaces stands in its line `to send: …`
+  and the zero point's warning goes by the current.
 - The lock before the guards (`Dev::may_send`, `guard::writable`): `set` and `cmd` to a BMS that is not known
   to speak JK02_32S, or `set` of a field it does not report, end with "not sent: …" and the reason, whatever
   flags are given, and ask for none. `--help`, the README (both languages) and `docs/` say the same as

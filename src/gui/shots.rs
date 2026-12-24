@@ -319,6 +319,13 @@ pub(super) fn demo_cmd(key: &str, text: &str, typed: &str) -> Edit {
     e
 }
 
+/// 5 typed for 5 A in the current calibration, the name typed too, nothing ticked.
+pub(super) fn zero_cmd() -> Edit {
+    let mut e = demo_cmd("current_calibration", "5", &demo_found().name);
+    e.understand(false, &[]);
+    e
+}
+
 /// The emergency start sent (its name typed), then answered `w`, through `Edit`'s own steps.
 pub(super) fn cmd_written(w: Option<jkpulse::hub::WriteState>) -> Edit {
     let mut e = demo_cmd("emergency_on", "", &demo_found().name);
@@ -401,7 +408,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
 /// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the
 /// Service page with the name typed wrong or right (`svc-wrong-…`, `svc-right-…`), the tick not
-/// given (`svc-unticked-…`), a value it cannot take (`svc-value-…`) and each answer of a
+/// given (`svc-unticked-…`), a value it cannot take (`svc-value-…`), one that sets the current's
+/// zero point under load (`svc-zero-…`, `min-svc-zero-…`) and each answer of a
 /// command (`svc-<stage>-…`); every Settings group (`group-…`), a switch's and lists' edits
 /// (`switch-…`, `list-…`) and the Status page's middle (`words-…`), the values in words; the
 /// window drawn as maximized (`max-…`); the README's pictures, with the showcase telemetry
@@ -569,6 +577,11 @@ fn shot_list() -> Vec<Shot> {
         let calib = demo_cmd("voltage_calibration", "53300", &name);
         let s = on("calib-", Page::Service, Light, lang, calib, false);
         v.push(Shot { at: Align::Center, ..s });
+        // 5 typed for amperes while 12.5 A flows: the zero point's warning, not ticked.
+        for theme in [Light, Dark] {
+            let s = on("svc-zero-", Page::Service, theme, lang, zero_cmd(), false);
+            v.push(Shot { data: Data::Showcase, at: Align::Center, ..s });
+        }
     }
     // The Devices page: nothing connected, a search running, what it found, two devices (the
     // first recording), nothing found, a failed search; the Charts page recording.
@@ -730,6 +743,10 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { at: Align::Center, ..sync }); // the Clock card, mid-page in one column
         let restart = demo_cmd("restart", "", &name);
         v.push(on("min-svc-right-", Page::Service, Light, lang, restart, true));
+        for theme in [Light, Dark] {
+            let s = on("min-svc-zero-", Page::Service, theme, lang, zero_cmd(), true);
+            v.push(Shot { data: Data::Showcase, at: Align::Max, ..s });
+        }
         let none = shot("min-unlisted-", Page::Service, Light, lang, Vector, Align::Min, true);
         v.push(Shot { unlisted: true, ..none });
         let two = shot("min-two-", Page::Devices, Light, lang, Vector, Align::Min, true);

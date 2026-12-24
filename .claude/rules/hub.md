@@ -14,6 +14,11 @@ paths:
   the session (one in flight).
 - A device's slot is never removed: `disconnect` keeps it (`LinkState::Off`), `reconnect(i)` reuses it, so
   an index held by the window stays valid (an earlier index shift sent a write to the wrong device).
+- `remember(f)` adds a battery of an earlier run, `Off` and with no thread. `Device::known`: a link has opened
+  for it, in this run or an earlier one; the window keeps those for the next start. It is not `opened`, which
+  is this run's: a module remembered from another computer may be one this system cannot use. `forget(i)`
+  disconnects, ends the recording and sets `forgotten`: the window does not show the slot, which stays, until
+  `connect` or `reconnect`.
 - One link per device at a time (a BMS takes one connection): `start` hands the new thread the old one's
   handle (`Device::worker`, kept after a stop), and it joins the old one before anything else, stopped
   meanwhile or not, so quick Disconnect / Connect presses make a chain and not a pile. The window does not

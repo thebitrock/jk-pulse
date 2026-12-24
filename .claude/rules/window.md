@@ -49,6 +49,18 @@ paths:
   asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
   and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.
 
+## For a screen reader
+
+- What can be pressed or typed into has a name of its own on its page: `called(ui, name, |ui| …)` names the
+  first widget it draws. A button that repeats says its row, "Connect: JK-TEST", the visible word first; the
+  same battery found by a search has "Connect from the search: …". A test of a page calls
+  `testing::each_control_has_its_name`.
+- A chart is a `Role::Image` named by each line's last, least and greatest value (`charts::in_words`): only a
+  name, no line on the page.
+- A reason stands in a line, not only on a hover, which the keyboard cannot open: why a link is lost (under
+  its row, in place of it the failed connect's line, which has the same reason), why Show and Forget wait
+  (below the rows, so that nothing moves under the pointer), why Start of a recording is off, its file's path.
+
 ## What the BMS does not send
 
 An older BMS and an older firmware send only a part of the field table; the rest is 0 in the frame.

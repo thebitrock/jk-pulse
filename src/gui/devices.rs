@@ -264,6 +264,15 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang) {
     note(ui, p, env!("CARGO_PKG_REPOSITORY"), 12.0);
 }
 
+/// `add`, whose first widget a screen reader names `name`: a button that repeats on the page says
+/// its row ("Connect: JK-TEST"), a field its label.
+pub(super) fn called<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.next_auto_id();
+    let r = add(ui);
+    ui.ctx().accesskit_node_builder(id, |n| n.set_label(name));
+    r
+}
+
 /// A card's title, `right` at its right (added right to left).
 fn title(ui: &mut egui::Ui, p: Pal, text: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
@@ -306,27 +315,32 @@ fn device_row(
     });
 }
 
-/// A link's state as a pill; a lost one with the wait before the next connect, and why on hover.
+/// A link's state as a pill; a lost one with the wait before the next connect (why: `dropped`).
 fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
     let (fg, words) = link_words(p, l, s);
     match s {
         LinkState::Ready => pill(ui, words, fg, p.green_bg),
         LinkState::Connecting | LinkState::Handshake => pill(ui, words, fg, p.warn_bg),
         LinkState::Off => pill(ui, words, fg, p.grey_bg),
-        LinkState::Lost { reason, retry_at } => {
+        LinkState::Lost { retry_at, .. } => {
             let left = retry_at.saturating_duration_since(Instant::now()).as_secs();
             let lost = l.t("Link lost, next try in", "Зв'язок втрачено, нова спроба за");
             let t = format!("{lost} {left} {}", l.unit("s"));
-            let why = match reason.as_str() {
-                jkpulse::hub::LOST => l.t(
-                    "the link dropped, or the BMS was silent for 20 s",
-                    "зв'язок обірвався або BMS мовчала 20 с",
-                ),
-                os => os,
-            };
-            ui.scope(|ui| pill(ui, &t, p.warn, p.warn_bg)).response.on_hover_text(why);
+            pill(ui, &t, p.warn, p.warn_bg);
         }
     }
+}
+
+/// Why a link is lost, in words.
+fn dropped(l: Lang, reason: &str) -> String {
+    match reason {
+        jkpulse::hub::LOST => l.t(
+            "The link dropped, or the BMS was silent for 20 s.",
+            "Зв'язок обірвався, або BMS мовчала 20 с.",
+        ),
+        os => os,
+    }
+    .into()
 }
 
 /// What a device's row says under it about its last failed connect, its colour, and what the hover
@@ -376,6 +390,8 @@ fn connected(
         ui.add_space(4.0);
     }
     let names = names(l, hub);
+    // A button that waits (`wait`) is on the card.
+    let mut waits = false;
     let shown = hub.devices.iter().enumerate().filter(|(_, d)| !d.forgotten);
     for (n, (i, d)) in shown.enumerate() {
         if n > 0 {
@@ -389,23 +405,27 @@ fn connected(
         });
         // Its RSSI is the search's: never updated while connected.
         device_row(ui, p, l, (&d.found, &names[i], faults, true), |ui| {
+            let mut press = |ui: &mut egui::Ui, t: &str, off: Option<&str>| {
+                waits |= off.is_some();
+                called(ui, &format!("{t}: {}", names[i]), |ui| small(ui, p, t, off))
+            };
             let (t, go) = match d.state {
                 LinkState::Off => (l.t("Connect", "Підключити"), Act::Reconnect(i)),
                 _ => (l.t("Disconnect", "Відключити"), Act::Disconnect(i)),
             };
-            if small(ui, p, t, None) {
+            if press(ui, t, None) {
                 *act = Some(go);
             }
             // While it records, Stop comes first (the Charts page).
             if d.state == LinkState::Off
                 && d.recording().is_none()
-                && small(ui, p, l.t("Forget", "Забути"), wait.filter(|_| cur == Some(i)))
+                && press(ui, l.t("Forget", "Забути"), wait.filter(|_| cur == Some(i)))
             {
                 *act = Some(Act::Forget(i));
             }
             if cur == Some(i) {
                 pill(ui, l.t("Shown", "Показано"), p.accent, p.grey_bg);
-            } else if small(ui, p, l.t("Show", "Показати"), wait) {
+            } else if press(ui, l.t("Show", "Показати"), wait) {
                 *act = Some(Act::Show(i));
             }
             state(ui, p, l, &d.state);
@@ -413,14 +433,26 @@ fn connected(
                 pill(ui, l.t("● Recording", "● Запис"), p.danger, p.grey_bg);
             }
         });
-        if let Some(e) = &d.connect_error {
-            let (colour, text, hover) = failure(p, l, e);
+        // A failed connect's line gives the lost link's reason too.
+        let line = match (&d.connect_error, &d.state) {
+            (Some(e), _) => Some(failure(p, l, e)),
+            (None, LinkState::Lost { reason, .. }) => Some((p.muted, dropped(l, reason), None)),
+            _ => None,
+        };
+        if let Some((colour, text, hover)) = line {
             let line = ui.label(RichText::new(text).size(13.0).color(colour));
             if let Some(h) = hover {
                 line.on_hover_text(h);
             }
             ui.add_space(6.0);
+        } else {
+            // The rows below keep their ids, and so the focus.
+            ui.skip_ahead_auto_ids(1);
         }
+    }
+    // Below the rows: nothing moves under the pointer.
+    if let Some(why) = wait.filter(|_| waits) {
+        note(ui, p, format!("{why}."), 13.0);
     }
 }
 
@@ -471,7 +503,11 @@ fn nearby(
             match on.filter(|d| d.state != LinkState::Off) {
                 Some(d) => state(ui, p, l, &d.state),
                 None => {
-                    if small(ui, p, l.t("Connect", "Підключити"), None) {
+                    // The same battery may stand above, with a Connect of its own.
+                    let from = l.t("Connect from the search", "Підключити з пошуку");
+                    let name = format!("{from}: {}", names[n]);
+                    let t = l.t("Connect", "Підключити");
+                    if called(ui, &name, |ui| small(ui, p, t, None)) {
                         *act = Some(Act::Connect(f.clone()));
                     }
                 }
@@ -860,6 +896,82 @@ mod demo_tests {
             // Under the failed device's row only: the other device (Ready) has none.
             app.hub.devices[1].connect_error = None;
             assert_eq!(said(&mut app), []);
+        }
+    }
+
+    /// A screen reader is told which battery a button is for: each has a name of its own, with a
+    /// search that found the batteries above, twins, a battery that is off, a write that waits.
+    #[test]
+    fn a_button_says_its_battery() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for lang in [Lang::En, Lang::Uk] {
+            for (twins, off, cur) in [(false, false, Some(0)), (true, true, Some(1))] {
+                let mut hub = demo_hub2();
+                if twins {
+                    hub.devices[1].found.name = hub.devices[0].found.name.clone();
+                }
+                if off {
+                    hub.disconnect(1);
+                }
+                let mut app = App::with(lang, Page::Devices, hub, cur);
+                for scan in [Scan::Idle, Scan::Running, Scan::Found] {
+                    app.search = scan.search();
+                    each_control_has_its_name(&ctx, &mut app, "Devices");
+                }
+            }
+        }
+        let mut hub = demo_hub2();
+        hub.disconnect(1);
+        let (one, two) = (hub.devices[0].found.name.clone(), hub.devices[1].found.name.clone());
+        let mut app = App::with(Lang::En, Page::Devices, hub, Some(0));
+        app.search = Scan::Found.search();
+        let all = controls(&tree(&ctx, &mut app));
+        for want in [
+            format!("Disconnect: {one}"),
+            format!("Connect: {two}"),
+            format!("Show: {two}"),
+            format!("Forget: {two}"),
+            format!("Connect from the search: {two}"),
+        ] {
+            assert!(all.contains(&want), "{want}: {all:?}");
+        }
+    }
+
+    /// Why a link is lost stands in a line under the battery's row, once: after a failed connect
+    /// its own line says it. So does why Show and Forget are off, while they are.
+    #[test]
+    fn reasons_stand_in_a_line() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let words = [
+            (Lang::En, "The link dropped, or the BMS was silent for 20 s.", "is waiting for the"),
+            (Lang::Uk, "Зв'язок обірвався, або BMS мовчала 20 с.", "чекає на відповідь"),
+        ];
+        for (lang, dropped, waits) in words {
+            let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
+            assert!(!drawn(&ctx, &mut app).contains(dropped));
+            let lost = |reason: &str| LinkState::Lost {
+                reason: reason.into(),
+                retry_at: Instant::now() + std::time::Duration::from_secs(9),
+            };
+            app.hub.devices[1].state = lost(jkpulse::hub::LOST);
+            let all = drawn(&ctx, &mut app);
+            assert_eq!(all.matches(dropped).count(), 1, "{all}");
+            let (reason, why) = ("not seen in 10 s", lost("not seen in 10 s"));
+            app.hub.devices[1].state = why;
+            let failed = ConnectError { reason: reason.into(), lasting: false };
+            app.hub.devices[1].connect_error = Some(failed);
+            let all = drawn(&ctx, &mut app);
+            assert_eq!(all.matches(reason).count(), 1, "{all}");
+            assert!(!all.contains(waits), "{all}");
+            let mut edit = demo_edit("balance_trigger_delta", "0.011");
+            edit.sent(0x06, Some(Value::Num(0.010)));
+            app.edit = Some(edit);
+            assert_eq!(drawn(&ctx, &mut app).matches(waits).count(), 1);
+            // One battery, shown and connected: no button waits.
+            app.hub.devices.truncate(1);
+            assert!(!drawn(&ctx, &mut app).contains(waits));
         }
     }
 }

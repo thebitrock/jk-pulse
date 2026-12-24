@@ -3,6 +3,7 @@
 //! current, SOC, cell spread, temperatures; and the CSV recording (rfd's save dialog, then
 //! `Hub::record`), its state, its file and Stop.
 
+use super::devices::called;
 use super::i18n::Lang;
 use super::settings::button;
 use super::theme::{GAP, Pal, bold, card, note, pill, primary};
@@ -153,17 +154,19 @@ fn recording(
         ui.label(t.color(p.text));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| match d.recording() {
             Some(path) => {
-                if button(ui, p, l.t("Stop", "Зупинити")) {
+                let stop = l.t("Stop: CSV recording", "Зупинити: запис у CSV");
+                if called(ui, stop, |ui| button(ui, p, l.t("Stop", "Зупинити"))) {
                     act = Some(Act::Stop);
                 }
                 let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy();
                 let t = RichText::new(name).size(14.5).family(bold()).color(p.text);
-                ui.label(t).on_hover_text(path.display().to_string());
+                ui.label(t);
                 pill(ui, l.t("● Recording", "● Запис"), p.danger, p.grey_bg);
             }
             None => {
-                let open = l.t("Choose the file in the dialog", "Виберіть файл у діалозі");
-                if primary(ui, p, l.t("Start…", "Почати…"), !saving, Some(open)) {
+                let (t, name) = (l.t("Start…", "Почати…"), "Start: CSV recording");
+                let name = l.t(name, "Почати: запис у CSV");
+                if called(ui, name, |ui| primary(ui, p, t, !saving, None)) {
                     act = Some(Act::Record);
                 }
             }
@@ -175,6 +178,13 @@ fn recording(
         "Рядок на кожен кадр телеметрії: час і всі показники; без налаштувань, назв і паролів.",
     );
     note(ui, p, what, 13.0);
+    if let Some(path) = d.recording() {
+        note(ui, p, format!("{} {}", l.t("The file:", "Файл:"), path.display()), 13.0);
+    } else if saving {
+        // Why the page's one button is off.
+        let open = l.t("Choose the file in the dialog.", "Виберіть файл у діалозі.");
+        note(ui, p, open, 13.0);
+    }
     let danger = |ui: &mut egui::Ui, t: String| {
         ui.label(RichText::new(t).size(13.5).color(p.danger));
     };
@@ -340,7 +350,7 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
             .custom_y_axes(vec![y_axis])
             .label_formatter(hover)
             .link_cursor(group, [true, false]);
-        plot.show(ui, |pu| {
+        let shown = plot.show(ui, |pu| {
             // Room right of now for its label.
             pu.set_plot_bounds_x(-span..=span * 0.025);
             pu.set_plot_bounds_y(lo..=hi);
@@ -353,10 +363,33 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
                 pu.hline(HLine::new("", 0.0).color(p.muted).width(1.0).allow_hover(false));
             }
         });
+        let name = || egui::WidgetInfo::labeled(egui::Role::Image, true, in_words(l, pl, h));
+        shown.response.widget_info(name);
         if !last {
             ui.add_space(8.0);
         }
     }
+}
+
+/// Plot `pl` of history `h` for a screen reader: each line's last, least and greatest value.
+fn in_words(l: Lang, pl: &Panel, h: &VecDeque<Sample>) -> String {
+    let line = |(key, name, _): &(&str, (&str, &str), Look)| {
+        let k = HISTORY_KEYS.iter().position(|x| x == key).expect("a history key");
+        let mut all = h.iter().map(|s| f64::from(s.v[k])).filter(|v| !v.is_nan());
+        let first = all.next()?;
+        let (last, lo, hi) =
+            all.fold((first, first, first), |(_, lo, hi), v| (v, v.min(lo), v.max(hi)));
+        let [last, lo, hi] = [last, lo, hi].map(|v| {
+            let v = format!("{:.*} {}", pl.decimals, v * pl.scale, l.unit(pl.unit));
+            v.replace('-', "\u{2212}")
+        });
+        let (now, least) = (l.t("last", "останнє"), l.t("least", "найменше"));
+        let most = l.t("greatest", "найбільше");
+        let t = format!("{} {now} {last}, {least} {lo}, {most} {hi}", l.t(name.0, name.1));
+        Some(t.trim_start().to_string())
+    };
+    let lines: Vec<_> = pl.lines.iter().filter_map(line).collect();
+    format!("{}: {}", l.t(pl.title.0, pl.title.1), lines.join("; "))
 }
 
 /// One run of a line.
@@ -666,5 +699,79 @@ mod demo_tests {
             assert_eq!(got.len(), n, "{name}: {got:?}");
             assert!(got.contains(&&titles[0]) && got.contains(&&titles[3]), "{name}: {got:?}");
         }
+    }
+
+    /// Each chart is told to a screen reader by its last, least and greatest value, from every
+    /// reading of the history, and by nothing it does not have.
+    #[test]
+    fn a_chart_says_its_last_least_and_greatest_value() {
+        use egui::accesskit::Role;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut hub = demo_hub();
+        let now = Instant::now();
+        let v = |volts, amps, delta, t2| [volts, amps, 0.0, 96.0, delta, 21.0, 20.0, t2];
+        let rows = [
+            v(53.2, -3.5, 0.004, f32::NAN),
+            v(53.0, 12.25, 0.009, f32::NAN),
+            v(53.1, -1.0, 0.005, f32::NAN),
+        ];
+        let at = |(k, v)| Sample { t: now - Duration::from_millis(300 - 100 * k as u64), v };
+        hub.devices[0].history = rows.into_iter().enumerate().map(at).collect();
+        let mut app = App::with(Lang::En, Page::Charts, hub, Some(0));
+        let mut told = |lang| {
+            app.lang = lang;
+            let nodes = tree(&ctx, &mut app).into_iter().filter(|n| n.role() == Role::Image);
+            let mut all: Vec<_> = nodes.map(|n| n.label().unwrap_or_default().into()).collect();
+            // The tree has no order of its own.
+            let at = |t: &String| {
+                PANELS.iter().position(|p| t.starts_with(lang.t(p.title.0, p.title.1)))
+            };
+            all.sort_by_key(at);
+            all
+        };
+        let en: Vec<String> = told(Lang::En);
+        assert_eq!(en.len(), 5, "{en:?}");
+        assert_eq!(en[0], "Pack voltage, V: last 53.100 V, least 53.000 V, greatest 53.200 V");
+        assert!(en[1].ends_with(": last −1.00 A, least −3.50 A, greatest 12.25 A"), "{}", en[1]);
+        assert_eq!(en[3], "Cell spread, mV: last 5 mV, least 4 mV, greatest 9 mV");
+        let temperatures = "Temperature, °C: T1 last 20.0 °C, least 20.0 °C, greatest 20.0 °C; \
+                            MOSFET last 21.0 °C, least 21.0 °C, greatest 21.0 °C";
+        assert_eq!(en[4], temperatures, "no T2");
+        let uk = told(Lang::Uk);
+        let volts = "Напруга батареї, В: останнє 53.100 В, найменше 53.000 В, найбільше 53.200 В";
+        assert_eq!(uk[0], volts);
+    }
+
+    /// The page's buttons say what they start and stop; the recording's whole path and why Start
+    /// is off stand in a line, not on a hover.
+    #[test]
+    fn the_recording_is_told_in_lines() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let name = format!("jkpulse-told-{}.csv", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        for (lang, start, stop, choose) in [
+            (Lang::En, "Start: CSV recording", "Stop: CSV recording", "Choose the file in"),
+            (Lang::Uk, "Почати: запис у CSV", "Зупинити: запис у CSV", "Виберіть файл у"),
+        ] {
+            let _ = std::fs::remove_file(&file);
+            let mut app = App::with(lang, Page::Charts, demo_hub(), Some(0));
+            app.hub.devices[0].history = demo_history(Instant::now());
+            each_control_has_its_name(&ctx, &mut app, "Charts");
+            assert!(controls(&tree(&ctx, &mut app)).iter().any(|n| n == start));
+            assert!(!drawn(&ctx, &mut app).contains(choose));
+            app.save = Some((0, channel().1, Instant::now()));
+            assert!(drawn(&ctx, &mut app).contains(choose));
+            app.save = None;
+            app.hub.record(0, Some(&file)).expect("a new file");
+            each_control_has_its_name(&ctx, &mut app, "Charts");
+            assert!(controls(&tree(&ctx, &mut app)).iter().any(|n| n == stop));
+            // A long path wraps: its line breaks are not a part of it.
+            let all = drawn(&ctx, &mut app);
+            assert!(all.contains(&file.display().to_string()), "{all}");
+            let _ = app.hub.record(0, None);
+        }
+        let _ = std::fs::remove_file(&file);
     }
 }

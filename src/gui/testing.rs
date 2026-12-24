@@ -73,3 +73,45 @@ pub(super) fn alarm(app: &mut App, i: usize, key: &str, bits: u32) {
     poke(&mut t, key, &bits.to_le_bytes()[..size]);
     d.telemetry = Some(t.into());
 }
+
+/// The accessibility tree of a frame of `app`, drawn whole: what a screen reader is told.
+pub(super) fn tree(ctx: &egui::Context, app: &mut App) -> Vec<egui::accesskit::Node> {
+    ctx.enable_accesskit();
+    let mut frame = eframe::Frame::_new_kittest();
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, WHOLE));
+    let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+    let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+    out.textures_delta.clear(); // no painter takes them
+    let update = out.platform_output.accesskit_update.expect("a tree");
+    update.nodes.into_iter().map(|(_, n)| n).collect()
+}
+
+/// The names of what can be pressed or typed into: what takes the keyboard's focus, and a button
+/// or a field that is off. "?" and the node for one without a name.
+pub(super) fn controls(tree: &[egui::accesskit::Node]) -> Vec<String> {
+    use egui::accesskit::{Action, Node, Role};
+    let own = |n: &&Node| match n.role() {
+        // The title bar and the resize bands, which only the mouse drags, until #34 takes the
+        // focus from them.
+        Role::GenericContainer | Role::Unknown => false,
+        Role::Button | Role::TextInput => true,
+        _ => n.supports_action(Action::Focus),
+    };
+    // A text's name is its value.
+    let name = |n: &Node| match n.role() {
+        Role::Label => n.value().map(str::to_string),
+        _ => n.label().map(str::to_string),
+    };
+    let named = |n: &Node| name(n).filter(|t| !t.is_empty()).unwrap_or_else(|| format!("? {n:?}"));
+    tree.iter().filter(own).map(named).collect()
+}
+
+/// Every control of `app`'s page has a name, and no other control has the same.
+pub(super) fn each_control_has_its_name(ctx: &egui::Context, app: &mut App, what: &str) {
+    let mut all = controls(&tree(ctx, app));
+    all.sort();
+    assert!(all.len() > 5, "{what}: {all:?}");
+    assert!(!all.iter().any(|n| n.starts_with("? ")), "{what}: a control without a name: {all:?}");
+    let twice: Vec<_> = all.windows(2).filter(|w| w[0] == w[1]).map(|w| &w[0]).collect();
+    assert!(twice.is_empty(), "{what}: twice on the page: {twice:?}");
+}

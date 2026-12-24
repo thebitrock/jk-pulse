@@ -6,6 +6,7 @@ paths:
   - "docs/img/**"
   - "Cargo.toml"
   - "Cargo.lock"
+  - ".cargo/**"
   - "LICENSE"
   - "CHANGELOG.md"
   - ".gitignore"
@@ -25,6 +26,9 @@ paths:
   for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
   binary, README, LICENSE, `docs/` (the pages and pictures the README links to) and
   `THIRD-PARTY-NOTICES.txt`.
+- `.cargo/config.toml` links the C runtime into the Windows .exe (`+crt-static`): it must start without
+  Microsoft's Visual C++ redistributable. A `RUSTFLAGS` variable would replace that line, so set none.
+  To check: `objdump -p jkpulse.exe | grep 'DLL Name'` names no `VCRUNTIME140.dll`.
 - A tag must be `v` and the version of `Cargo.toml`, and `CHANGELOG.md` must have a `## <version>` part
   with text: a step before the build fails otherwise. That part stands in front of the fixed release
   notes (`gh release create --verify-tag`). A change that users see goes under `## Unreleased`; the

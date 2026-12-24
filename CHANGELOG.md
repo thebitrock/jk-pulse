@@ -5,6 +5,8 @@ the text of its GitHub release.
 
 ## Unreleased
 
+- Windows: the program no longer needs Microsoft's Visual C++ runtime to be installed.
+
 ## 0.2.0
 
 - Older BMSes (firmware 10 and older, JK02_24S) and JK's active balancers (JK04) are read, in the window and on the command line. They are only read: nothing is written to them.

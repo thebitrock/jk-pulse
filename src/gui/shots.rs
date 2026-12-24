@@ -342,7 +342,7 @@ pub(super) fn cmd_written(w: Option<jkpulse::hub::WriteState>) -> Edit {
 
 /// The answers a command can get, as the shots show them.
 pub(super) fn cmd_stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>)> {
-    use jkpulse::frame::AckStatus::{Accepted, Unsupported};
+    use jkpulse::frame::AckStatus::{Accepted, Other, Unsupported};
     use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
     let code = 0x6B;
     vec![
@@ -350,6 +350,7 @@ pub(super) fn cmd_stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState
         ("accepted", Some(Answered { code, status: Accepted, certain: true })),
         ("refused", Some(Answered { code, status: Unsupported, certain: true })),
         ("unsure", Some(Answered { code, status: Accepted, certain: false })),
+        ("strange", Some(Answered { code, status: Other(3, 7), certain: false })),
         ("noanswer", Some(NoAnswer { code })),
         ("unknown", Some(Lost { code })),
     ]
@@ -386,18 +387,23 @@ pub(super) fn written(w: Option<jkpulse::hub::WriteState>, back: Option<u32>) ->
 
 /// The stages a write goes through, as the shots show them: name, the answer, the read-back.
 pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, Option<u32>)> {
-    use jkpulse::frame::AckStatus::{Accepted, OutOfRange};
+    use jkpulse::frame::AckStatus::{Accepted, Other, OutOfRange};
     use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
     let code = 0x06;
     let ok = Some(Answered { code, status: Accepted, certain: true });
+    let refused = Some(Answered { code, status: OutOfRange, certain: true });
+    let strange = Some(Answered { code, status: Other(3, 7), certain: false });
     vec![
         ("sent", None, None),
         ("accepted", ok, None),
         ("done", ok, Some(11)),
         ("differs", ok, Some(10)),
-        ("refused", Some(Answered { code, status: OutOfRange, certain: true }), None),
+        ("refused", refused, None),
+        ("refused-done", refused, Some(10)),
         ("unsure", Some(Answered { code, status: OutOfRange, certain: false }), None),
         ("unsure-done", Some(Answered { code, status: OutOfRange, certain: false }), Some(11)),
+        ("strange", strange, None),
+        ("strange-done", strange, Some(11)),
         ("noanswer", Some(NoAnswer { code }), None),
         ("unknown", Some(Lost { code }), None),
     ]

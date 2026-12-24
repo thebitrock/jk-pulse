@@ -15,8 +15,8 @@ that pin them.
 ## One edit, one gate
 
 - The window has one `Edit` (`gui/edit.rs`): a field write or a Service command. Stages: Editing → Sent →
-  Accepted / Unsure (an answer that may be another request's) / Refused / NoAnswer / Unknown → Done (the
-  value read back; final, later frames do not change it).
+  Accepted / Unsure (an answer that may be another request's, or a code the program does not know) /
+  Refused / NoAnswer / Unknown → Done (the value read back; final, later frames do not change it).
 - Every write and command, on every page (Settings, Device, Service), reaches `Hub::send` through
   `settings::write`, which calls `Edit::check` with the device's current frames at send time, the telemetry
   only while it is fresh (`settings::fresh`; a command is judged by it). That check is the real gate: the
@@ -42,9 +42,15 @@ that pin them.
   back). A device switch is refused while Sent (a few seconds) and cancels the edit otherwise. Closing the
   window while Sent is held until the answer or NoAnswer; a second close closes at once.
 - The read-back is matched by the hub's counters (`frame_no`, `answer_no`, `settings_at`): only a frame
-  after the answer counts. Read back is offered in Accepted, Unsure, NoAnswer, Unknown and a sure Refused;
-  it is always the user's press (each 0x96 makes the BMS beep). Opening Settings re-reads once when the
-  settings frame is older than 10 s and nothing is pending.
+  after the answer counts. The session reads back by itself, once, after every answer and after none
+  (`protocol.md`), so a sure Refused goes on to Done too: an answer that came very late only looks sure (the
+  owner's decision, issue #31). The Read back button is for when that read goes unanswered or the link
+  dropped: it is offered in every stage between Sent and Done, and only the user's press sends it (each 0x96
+  makes the BMS beep). Opening Settings re-reads once when the settings frame is older than 10 s and nothing
+  is pending.
+- A refusal the value bears out stays "Not written: …" beside the value read back; one it does not says both.
+  A command reads nothing back into the edit: after an unknown answer nobody knows whether it was done, and
+  the page says so.
 
 ## Passcodes (`gui/device.rs`)
 

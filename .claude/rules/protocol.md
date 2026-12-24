@@ -32,7 +32,9 @@ history.
   sum is wrong. On the bench the line came alone (290 times of 293) or glued to another piece.
 - An ack is `AA 55 90 EB C8 01 <status>`: 1 accepted, 0 out of range, 2 not supported (`C8 02 00` is also
   "not supported"). An ack carries no code: which request it answers is the session's inference, and an
-  answer that may belong to an earlier request is marked `certain: false` and said so to the user.
+  answer that may belong to an earlier request is marked `certain: false` and said so to the user. So is
+  any other code after a write or a command (`AckStatus::Other`): nobody knows whether it was done. After a
+  read it changes nothing.
 - The command-support map at 0x1490–0x14AF (bit `code % 8` of byte `code / 8`) is not a refusal list:
   0xC0 is absent from it yet works. An unlisted code gets a warning, never a refusal.
 
@@ -187,8 +189,12 @@ device. "To" is the byte in the translated frame; the keys behind these places a
 - Exactly one request in flight. The handshake: wait 300 ms after connecting, send 0x97 (answers with frame
   3 and an ack), and 0x96 only after 0x97's ack (frames 1 and 3, then an ack); a 0x96 sent before that ack
   was dropped on the bench. Telemetry then streams about every 0.37 s.
-- 3 s without an answer is NoAnswer; 20 s of silence is a lost link. Only 0x97 and 0x96 are ever resent;
-  a write is never resent (its fate after a drop is "unknown, read back").
+- 3 s without an answer is NoAnswer, counted from the moment the send has returned (`Session::sent`; on
+  Windows a send may take 5 s); 20 s of silence is a lost link, and so is a send that failed. Only 0x97 and
+  0x96 are ever resent; a write is never resent (its fate after a drop is "unknown, read back").
+- Every write and command is read back once with a 0x96, before anything queued behind it, whatever the
+  answer was, a refusal too: an answer later than the session waits for is taken for sure as the next
+  request's (in a simulation with answers up to 5 s late, 85 of 62767; none within 3 s).
 - Telemetry that does not start by itself is asked for: no type-2 frame 5 s after Ready sends 0x96, again
   10 s after the last 0x96 that went (a read-back counts; each makes the BMS beep), until the first type-2
   frame and never after it. It goes only with nothing queued or in flight and is itself never

@@ -95,10 +95,11 @@ const FIND_SECS: u64 = 20;
 /// The longest wait for the handshake and the frames a command needs (the session itself gives
 /// up 20 s after the start without Ready).
 const READY_WAIT: Duration = Duration::from_secs(30);
-/// The longest wait for the answer to a request (the session says "no answer" after 3 s).
-const ANSWER_WAIT: Duration = Duration::from_secs(10);
-/// The longest wait for the frame read back after a write (0x96 may go twice, 3 s each).
-const READBACK_WAIT: Duration = Duration::from_secs(10);
+/// The longest wait for the answer to a request. The session tells it: "no answer" comes 3 s after
+/// the send, which may take 5 s itself (Windows), as may a read sent before it.
+const ANSWER_WAIT: Duration = Duration::from_secs(20);
+/// The longest wait for the frame read back after a write (0x96 may go twice, as slowly).
+const READBACK_WAIT: Duration = Duration::from_secs(20);
 /// The pause between two connect attempts.
 const RETRY: Duration = Duration::from_secs(2);
 /// How many times a command tries to bring a link up: on a weak signal the first seconds of a
@@ -618,28 +619,32 @@ impl Dev {
             Some(AckStatus::Other(a, b)) => format!("unknown answer {a:02X} {b:02X}"),
             None => "no answer".into(),
         };
+        let unknown = matches!(answer, Some(AckStatus::Other(..)));
         // An ack carries no code: after a request that got no answer or went twice, the ack
         // taken as this one's may be that request's.
-        let maybe = if certain { "" } else { " (this answer may belong to an earlier request)" };
+        let maybe = match (unknown, write) {
+            (true, Some(_)) => ": check the value read back",
+            (true, None) => "",
+            _ if certain => "",
+            _ => " (this answer may belong to an earlier request)",
+        };
         out(format!("BMS: {said}{maybe}"));
         let accepted = answer == Some(AckStatus::Accepted);
         let Some((f, v)) = write else {
             return match (accepted, certain) {
                 (true, true) => Ok(()),
                 (false, true) => Err(format!("the BMS answered: {said}")),
-                (_, false) => Err(format!(
-                    "whether the BMS ran it is unknown: the answer may belong to an earlier \
-                     request; check the BMS"
-                )),
+                (_, false) => {
+                    let why = match unknown {
+                        true => "it gave an unknown answer",
+                        false => "the answer may belong to an earlier request",
+                    };
+                    Err(format!("whether the BMS ran it is unknown: {why}; check the BMS"))
+                }
             };
         };
-        // An answer that may be another request's decides nothing: the read-back does.
-        if answer.is_some() && !accepted && certain {
-            let get = format!("jkpulse get NAME {}", f.key);
-            return Err(format!("not written: the BMS answered: {said} (read it back: {get})"));
-        }
         // Only a frame that came after the answer counts: the session asks for one (0x96) after
-        // an accepted write and after no answer.
+        // every write, a refused one too (an answer that came very late only looks sure).
         let until = Instant::now() + READBACK_WAIT;
         let back = loop {
             match self.before(until) {
@@ -662,6 +667,10 @@ impl Dev {
             (true, true) => Ok(()),
             (true, false) => Err(format!("{said}, but {back} not the one written")),
             (false, true) => Err(format!("{said}, though {back} the one written")),
+            // A sure refusal, and the value bears it out.
+            (false, false) if answer.is_some() && certain => {
+                Err(format!("not written: the BMS answered: {said}"))
+            }
             (false, false) => Err(format!("{said}, and {back} not the one written")),
         }
     }
@@ -1552,8 +1561,7 @@ mod tests {
         assert!(write_010(vec![ack(0x06, ok), settings(5)]).is_err());
         // A frame from before the ack is no read-back: the one after it counts.
         assert!(write_010(vec![settings(10), ack(0x06, ok), settings(5)]).is_err());
-        // Refused, or no answer (even if the value is there after all).
-        assert!(write_010(vec![ack(0x06, AckStatus::OutOfRange)]).is_err());
+        // No answer (even if the value is there after all).
         let no_answer = DeviceEvent::Session(Event::NoAnswer { code: 0x06 });
         assert!(write_010(vec![no_answer, settings(10)]).is_err());
         // The link dies with the write in flight: unknown, never "accepted".
@@ -1569,9 +1577,47 @@ mod tests {
         assert!(e.starts_with("out of range, and the value read back"), "{e}");
         // Compared in whole steps (M3): typed within float noise of 10 mV, sent as 10.
         assert_eq!(write(vec![ack(0x06, ok), settings(10)], "0.0100000001"), Ok(()));
-        // A sure refusal reads nothing back by itself: the message says how to.
-        let e = write_010(vec![ack(0x06, AckStatus::OutOfRange)]).unwrap_err();
-        assert!(e.ends_with("(read it back: jkpulse get NAME balance_trigger_delta)"), "{e}");
+        // A refusal is read back too, and is never a success: it may be an earlier request's
+        // that came late.
+        let refused = || ack(0x06, AckStatus::OutOfRange);
+        let e = write_010(vec![refused(), settings(5)]).unwrap_err();
+        assert_eq!(e, "not written: the BMS answered: out of range");
+        let e = write_010(vec![refused(), settings(10)]).unwrap_err();
+        assert_eq!(e, "out of range, though the value read back is the one written");
+        let e = write_010(vec![refused()]).unwrap_err();
+        assert_eq!(e, "out of range, but the link was lost before the read-back");
+    }
+
+    /// What `set` prints and how it ends when the BMS refuses, or gives an answer the program
+    /// does not know: the session reads the settings back once, `set` shows the value and ends
+    /// with 1. A command has nothing to read back: nobody knows whether it was done.
+    #[test]
+    fn a_refused_or_unknown_answer_is_told_as_what_it_is() {
+        let told = |line: &str, answer| {
+            let (mut air, _, codes) = air(&[vectors("v19.30")]);
+            air.answer = answer;
+            let mut said = vec![];
+            let args = line.split(' ').map(String::from);
+            let ended = run(args, &mut "".as_bytes(), &air, &mut |l| said.push(l));
+            drop(air);
+            (said, ended.unwrap_err(), codes.iter().collect::<Vec<_>>())
+        };
+        let set = "set JK-TEST balance_trigger_delta 0.011";
+        let (said, ended, codes) = told(set, [1, 0]);
+        let back = "read back: 0.010 V (NOT as written)";
+        assert_eq!(said[said.len() - 2..], ["BMS: out of range", back]);
+        assert_eq!(ended, "not written: the BMS answered: out of range");
+        assert_eq!(codes, [0x97, 0x96, 0x06, 0x96]);
+        let (said, ended, codes) = told(set, [3, 7]);
+        let unknown = "BMS: unknown answer 03 07: check the value read back";
+        assert_eq!(said[said.len() - 2..], [unknown, back]);
+        assert_eq!(ended, "unknown answer 03 07, and the value read back is not the one written");
+        assert_eq!(codes, [0x97, 0x96, 0x06, 0x96]);
+        let restart = "cmd JK-TEST restart --confirm restart --service JK-TEST";
+        let (said, ended, _) = told(restart, [3, 7]);
+        assert_eq!(said[said.len() - 1], "BMS: unknown answer 03 07");
+        let unknown = "whether the BMS ran it is unknown: it gave an unknown answer; check the BMS";
+        assert_eq!(ended, unknown);
     }
 
     /// `restart` sent to a device whose events are `events`.
@@ -1599,7 +1645,7 @@ mod tests {
     /// The settings, the telemetry and the info of a BMS.
     type Frames = [[u8; 300]; 3];
 
-    /// A BMS on a link: it answers 0x97 and 0x96 with its frames, and any write with "accepted".
+    /// A BMS on a link: it answers 0x97 and 0x96 with its frames, and any write with `answer`.
     /// Once asked for its settings it streams telemetry, as a real one does. The codes it is sent
     /// are kept.
     struct Bms {
@@ -1608,6 +1654,9 @@ mod tests {
         streams: bool,
         /// The telemetry frames left to send; after the last one the link is lost.
         telemetry: usize,
+        /// The last two bytes of its answer to a write: 1, 1 is accepted, and only then the
+        /// value is taken.
+        answer: [u8; 2],
         sent: Sender<u8>,
     }
 
@@ -1630,9 +1679,12 @@ mod tests {
     impl Link for Bms {
         fn send(&mut self, req: &Request) -> std::io::Result<()> {
             let _ = self.sent.send(req.code());
-            self.take(req);
+            if self.answer == [1, 1] {
+                self.take(req);
+            }
             let [settings, _, info] = self.frames.map(|f| f.to_vec());
-            let mut ack = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, 1, 1];
+            let [a, b] = if matches!(req.code(), 0x96 | 0x97) { [1, 1] } else { self.answer };
+            let mut ack = vec![0xAA, 0x55, 0x90, 0xEB, 0xC8, a, b];
             ack.resize(19, 0);
             ack.push(sum8(&ack));
             self.streams |= req.code() == 0x96;
@@ -1663,6 +1715,8 @@ mod tests {
         batteries: Vec<(Found, Frames)>,
         /// `Bms::telemetry` of each link.
         telemetry: usize,
+        /// `Bms::answer` of each.
+        answer: [u8; 2],
         asked: Sender<(String, Request)>,
         sent: Sender<u8>,
     }
@@ -1689,7 +1743,8 @@ mod tests {
         ) -> std::io::Result<()> {
             let (_, frames) = self.batteries.iter().find(|b| b.0 == *f).unwrap();
             let (frames, telemetry, sent) = (*frames, self.telemetry, self.sent.clone());
-            let bms = Bms { frames, pending: VecDeque::new(), streams: false, telemetry, sent };
+            let (pending, answer) = (VecDeque::new(), self.answer);
+            let bms = Bms { frames, pending, streams: false, telemetry, answer, sent };
             let (pass_on, passed) = channel();
             std::thread::spawn(move || drive(Box::new(bms), passed, events));
             let (id, asked) = (f.id.clone(), self.asked.clone());
@@ -1709,7 +1764,7 @@ mod tests {
         let ((asked, requests), (sent, codes)) = (channel(), channel());
         let found = |i| dev("JK-TEST", &format!("id-{i}"));
         let batteries = (1..).map(found).zip(batteries.iter().copied()).collect();
-        (Air { batteries, telemetry: usize::MAX, asked, sent }, requests, codes)
+        (Air { batteries, telemetry: usize::MAX, answer: [1, 1], asked, sent }, requests, codes)
     }
 
     /// A device of these frames, ready as a command waits for it, and the codes it was sent.

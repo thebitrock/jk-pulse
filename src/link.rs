@@ -128,8 +128,17 @@ fn put(
 /// event), or until nobody listens to `events`. A closed `requests` channel only means no more
 /// requests. Requests wait there until Ready: the protocol is told by then, and the lock
 /// (`guard::writable`) refuses with an event what may not go to this device.
-pub fn drive(mut link: Box<dyn Link>, requests: Receiver<Request>, events: Sender<DeviceEvent>) {
-    let mut session = Session::new(Instant::now());
+pub fn drive(link: Box<dyn Link>, requests: Receiver<Request>, events: Sender<DeviceEvent>) {
+    drive_from(Session::new(Instant::now()), link, requests, events)
+}
+
+/// `drive` of a session that may have begun earlier (a test's: it need not sit out the silence).
+fn drive_from(
+    mut session: Session,
+    mut link: Box<dyn Link>,
+    requests: Receiver<Request>,
+    events: Sender<DeviceEvent>,
+) {
     let mut reasm = Reassembler::default();
     let mut reader = Reader::default();
     let lost = |s: &Session| {
@@ -162,6 +171,7 @@ pub fn drive(mut link: Box<dyn Link>, requests: Receiver<Request>, events: Sende
                     if put(&mut *link, &req, reader.protocol).is_err() {
                         return lost(&session);
                     }
+                    session.sent(Instant::now());
                 }
                 Action::Emit(Event::Silent) => return lost(&session),
                 // No info frame came, so the protocol is not told: the handshake has to be done
@@ -226,18 +236,46 @@ mod tests {
         }
     }
 
+    /// A `Fake` whose send of a write ends with `then`: it takes its time, or fails.
+    struct Slow {
+        fake: Fake,
+        then: fn() -> io::Result<()>,
+    }
+
+    impl Link for Slow {
+        fn send(&mut self, req: &Request) -> io::Result<()> {
+            self.fake.send(req)?;
+            if matches!(req.code(), 0x96 | 0x97) { Ok(()) } else { (self.then)() }
+        }
+
+        fn recv(&mut self, wait: Duration) -> io::Result<Option<Vec<u8>>> {
+            self.fake.recv(wait)
+        }
+    }
+
     /// Runs `drive` over a fake with `script`; returns what was sent and the events.
     fn run(script: Vec<Vec<Vec<u8>>>, user: &[Request]) -> (Vec<Vec<u8>>, Vec<DeviceEvent>) {
+        run_slow(Session::new(Instant::now()), script, user, || Ok(()))
+    }
+
+    /// `run` of `session`, a write's send ending with `then`.
+    fn run_slow(
+        session: Session,
+        script: Vec<Vec<Vec<u8>>>,
+        user: &[Request],
+        then: fn() -> io::Result<()>,
+    ) -> (Vec<Vec<u8>>, Vec<DeviceEvent>) {
         let sent = Arc::new(Mutex::new(Vec::new()));
         let pending = VecDeque::new();
         let fake = Fake { script: script.into(), pending, lose: true, sent: sent.clone() };
+        let fake = Slow { fake, then };
         let (req_tx, req_rx) = channel();
         for r in user {
             req_tx.send(*r).unwrap();
         }
         drop(req_tx); // a closed request channel does not stop the driver
         let (ev_tx, ev_rx) = channel();
-        drive(Box::new(fake), req_rx, ev_tx);
+        drive_from(session, Box::new(fake), req_rx, ev_tx);
         let sent = sent.lock().unwrap().clone();
         (sent, ev_rx.try_iter().collect())
     }
@@ -315,6 +353,50 @@ mod tests {
         assert_eq!(sent, want);
         // The write got no ack before the link died: its result is unknown, never "accepted".
         assert_eq!(short(&events), ["F03", "A97", "F01", "F03", "A96", "R", "L06"]);
+    }
+
+    /// The codes of the requests `sent`.
+    fn codes(sent: &[Vec<u8>]) -> Vec<u8> {
+        sent.iter().map(|r| r[4]).collect()
+    }
+
+    /// A send may take seconds (Windows, a weak link): the time for the answer starts when it has
+    /// returned, so the answer behind what streamed meanwhile is still the write's.
+    #[test]
+    fn a_slow_send_takes_nothing_from_the_answers_time() {
+        let write = build(0x06, 4, &10u32.to_le_bytes()).unwrap();
+        let read = || vec![frame(0x01), frame(0x03), ack()];
+        let script = vec![vec![frame(0x03), ack()], read(), vec![frame(0x02), ack()], read()];
+        let (sent, events) = run_slow(Session::new(Instant::now()), script, &[write], || {
+            std::thread::sleep(Duration::from_millis(3100));
+            Ok(())
+        });
+        assert_eq!(codes(&sent), [0x97, 0x96, 0x06, 0x96]);
+        let events = short(&events);
+        assert_eq!(events[6..], ["F02", "A06", "F01", "F03", "A96", "L-"], "{events:?}");
+    }
+
+    /// A send that failed ends the link at once, and the write is told as in flight: whether it
+    /// reached the BMS is unknown. (If the link went on, the script would answer the read-back.)
+    #[test]
+    fn a_failed_send_gives_the_link_up() {
+        let write = build(0x06, 4, &10u32.to_le_bytes()).unwrap();
+        let read = || vec![frame(0x01), frame(0x03), ack()];
+        let script = vec![vec![frame(0x03), ack()], read(), vec![], read()];
+        let failed = || Err(io::Error::new(io::ErrorKind::TimedOut, "no"));
+        let (sent, events) = run_slow(Session::new(Instant::now()), script, &[write], failed);
+        assert_eq!(codes(&sent), [0x97, 0x96, 0x06]);
+        assert_eq!(short(&events), ["F03", "A97", "F01", "F03", "A96", "R", "L06"]);
+    }
+
+    /// A link that says nothing for 20 s is given up. (The session began 19 s ago; if the link
+    /// went on, it would be asked again and lost only after the third request.)
+    #[test]
+    fn a_silent_link_is_given_up() {
+        let began = Instant::now() - Duration::from_secs(19);
+        let (sent, events) = run_slow(Session::new(began), vec![vec![]; 3], &[], || Ok(()));
+        assert_eq!(codes(&sent), [0x97]);
+        assert_eq!(short(&events), ["L97"]);
     }
 
     #[test]

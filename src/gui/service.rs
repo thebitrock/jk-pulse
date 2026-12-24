@@ -16,7 +16,7 @@ use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
 use jkpulse::fields::{COMMANDS, Command, Enc, field, listed};
-use jkpulse::frame;
+use jkpulse::frame::{self, AckStatus};
 use jkpulse::guard::{Toggle, toggle_ok};
 use jkpulse::hub::Hub;
 use std::time::Duration;
@@ -355,6 +355,13 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
         Stage::Accepted { .. } => {
             let t = l.t("The BMS accepted the command", "BMS прийняла команду");
             (t.into(), p.green, p.green_bg)
+        }
+        Stage::Unsure { status: AckStatus::Other(..), .. } => {
+            let t = l.t(
+                "The BMS gave an unknown answer: whether the command was done is unknown",
+                "BMS дала невідому відповідь: чи виконано команду, невідомо",
+            );
+            (t.into(), p.warn, p.warn_bg)
         }
         Stage::Unsure { status, .. } => {
             let t = l.t("The BMS answered", "BMS відповіла");

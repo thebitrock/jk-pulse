@@ -13,7 +13,9 @@ use super::i18n::Lang;
 use super::model::{sent, value_of};
 use super::waiting;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
-use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke, vec2,
+};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
 use jkpulse::frame::{self, AckStatus, read_settings};
 use jkpulse::guard::{Closed, Missing, speaks_ours};
@@ -372,6 +374,7 @@ pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) ->
     let t = RichText::new(text).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
     let r = ui.add_enabled(off.is_none(), b.corner_radius(theme::R_SMALL));
+    theme::outline(ui, p, &r, theme::R_SMALL);
     match off {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
@@ -456,7 +459,7 @@ pub(super) fn editing(
                 let w = if let Kind::Text(_) = f.kind { 180.0 } else { 90.0 };
                 let w = f32::min(w, ui.available_width()).max(60.0);
                 let input = egui::TextEdit::singleline(&mut e.text).password(masked);
-                let r = ui.add_sized(vec2(w, 30.0), input);
+                let r = ui.add_sized(vec2(w, 30.0), input.align(Align2::LEFT_CENTER));
                 if r.changed() {
                     e.typed();
                 }
@@ -607,7 +610,8 @@ pub(super) fn confirm(
         ui.horizontal_wrapped(|ui| {
             let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
             ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
-            ui.add_sized(vec2(180.0, 30.0), egui::TextEdit::singleline(&mut e.typed_name));
+            let input = egui::TextEdit::singleline(&mut e.typed_name);
+            ui.add_sized(vec2(180.0, 30.0), input.align(Align2::LEFT_CENTER));
         });
     }
     ui.horizontal(|ui| {
@@ -623,7 +627,9 @@ pub(super) fn confirm(
             if primary(ui, p, go, c.can_write && busy.is_none(), busy) {
                 *act = Some(Act::Write);
             }
-            if button(ui, p, l.t("Cancel", "Скасувати")) {
+            // Esc too, unless it closed a help (`App::ui`): only an edit not sent comes here.
+            let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if button(ui, p, l.t("Cancel", "Скасувати")) || esc {
                 *act = Some(Act::Close);
             }
         });
@@ -634,7 +640,9 @@ pub(super) fn confirm(
 pub(super) fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
     let t = RichText::new(text).size(14.5).color(p.text);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0))).clicked()
+    let r = ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0)));
+    theme::outline(ui, p, &r, theme::R_BUTTON);
+    r.clicked()
 }
 
 /// What a typed value that is refused should look like.
@@ -786,6 +794,7 @@ fn outcome(
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
                 let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
+                theme::outline(ui, p, &r, theme::R_BUTTON);
                 if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                     *act = Some(Act::ReadBack);
                 }
@@ -1577,5 +1586,88 @@ mod demo_tests {
         sends(&mut app, 1, second.into());
         let read_back = Value::Num(0.021);
         assert_eq!(stage(&app), Stage::Done { read_back, matches: true });
+    }
+
+    /// Edit, Cancel, Close and Read back show the mouse and the keyboard's focus.
+    #[test]
+    fn the_buttons_show_mouse_and_focus() {
+        use each_shows_mouse_and_focus as each;
+        let n = each("Edit", |ui, p| {
+            small(ui, p, "Edit", None);
+        });
+        assert_eq!(n, 1);
+        let n = each("Cancel", |ui, p| {
+            button(ui, p, "Cancel");
+        });
+        assert_eq!(n, 1);
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        e.stage = Stage::NoAnswer;
+        let n = each("Close, Read back", |ui, p| outcome(ui, p, Lang::En, &e, None, &mut None));
+        assert_eq!(n, 2);
+    }
+
+    /// Esc closes an open help alone, the next one cancels the edit, a field's and a command's,
+    /// also while its value is being typed. One that was sent stays.
+    #[test]
+    fn esc_cancels_an_edit_that_was_not_sent() {
+        let ctx = fonts();
+        let field = || demo_edit("balance_trigger_delta", "0.011");
+        let edits = [
+            (Page::Settings, field(), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            let esc = |app: &mut App| drop(drawn_at(&ctx, app, WHOLE, vec![key(Key::Escape)]));
+            click(&ctx, &mut app, typed, 0);
+            assert!(ctx.text_edit_focused(), "{page:?}: typing");
+            let help_id = help::id(&app.edit.as_ref().unwrap().key);
+            egui::Popup::open_id(&ctx, help_id);
+            drawn(&ctx, &mut app);
+            assert!(egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help is open");
+            esc(&mut app);
+            assert!(!egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help first");
+            assert!(app.edit.is_some(), "{page:?}: the help alone");
+            esc(&mut app);
+            assert!(app.edit.is_none(), "{page:?}: then the edit");
+        }
+        for stage in [Stage::NoAnswer, Stage::Unknown] {
+            let mut app = aged(0);
+            let mut e = field();
+            e.stage = stage;
+            app.edit = Some(e);
+            drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+            assert!(app.edit.is_some(), "it was sent");
+        }
+        let mut app = aged(0);
+        let mut e = field();
+        e.sent(0x06, None);
+        app.edit = Some(e);
+        app.hub.devices[0].write = Some(WriteState::Sent { code: 0x06 });
+        drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+        assert!(app.edit.is_some(), "it waits for its answer");
+    }
+
+    /// A typed value and a typed name stand in the middle of their boxes.
+    #[test]
+    fn typed_text_stands_in_the_middle_of_its_box() {
+        let ctx = fonts();
+        let edits = [
+            (Page::Settings, demo_edit("balance_trigger_delta", "0.011"), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+            (Page::Service, demo_cmd("restart", "", "typed"), "typed"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            drawn(&ctx, &mut app);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let text = all.iter().find(|(t, _)| t == typed).expect("the text").1;
+            let inside = |w: &egui::WidgetRect| w.rect.contains_rect(text);
+            let input = stops(&ctx).into_iter().find(inside).expect("its box").rect;
+            let off = text.center().y - input.center().y;
+            assert!(input.height() >= 30.0 && off.abs() < 1.5, "{typed}: {off} off, {input:?}");
+        }
     }
 }

@@ -37,6 +37,9 @@ the text of its GitHub release.
 - When a setting was changed elsewhere meanwhile, the open edit shows the new value under "Was" and asks for the tick again.
 - A write that was answered can be closed when the link drops before its value is read back: the edit says that the value was not read back, and the other settings are no longer locked.
 - A window that is closed while a write waits stays open up to 12 seconds, no longer 10, so that a slow answer on Windows still comes.
+- The window works from the keyboard: the button that Enter will press has a blue ring, and the page follows it. The window's own buttons come last; on Linux Tab, Tab, Enter no longer closes the window.
+- Page Down, Page Up, Home and End scroll the page. Esc closes an open help, then cancels an edit that was not sent.
+- A button shows that the mouse is over it, and a typed value stands in the middle of its box.
 
 ## 0.2.0
 

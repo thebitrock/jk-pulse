@@ -83,6 +83,10 @@ const REPAINT: Duration = Duration::from_millis(250);
 /// The longest a close waits for the answer to the window's request (`App::closing`): on Windows it
 /// may take 11 s (3 held back after a late answer, 5 of sending, 3 for the answer).
 const CLOSE_HOLD: Duration = Duration::from_secs(12);
+/// What a screen scrolled by Page Down or Page Up keeps of the one before: about one row.
+const PAGE_KEEPS: f32 = 40.0;
+/// The room kept round what got the keyboard's focus when the page scrolls to it.
+const FOLLOW: f32 = 20.0;
 /// A save dialog answered sooner than this never appeared (rfd with no portal, no zenity).
 const NO_DIALOG: Duration = Duration::from_millis(500);
 
@@ -128,9 +132,10 @@ struct App {
     /// `JKPULSE_SHOTS`' folder.
     #[cfg(debug_assertions)]
     shots: Option<std::path::PathBuf>,
-    /// Scroll the page to its top (`Min`), middle or end (`Max`) once (`JKPULSE_SHOTS`).
-    #[cfg(debug_assertions)]
+    /// Scroll the page to its top (`Min`), middle or end (`Max`) once: Home, End, a shot.
     scroll: Option<Align>,
+    /// What had the keyboard's focus in the last frame: the page follows it when it moves.
+    followed: Option<egui::Id>,
     /// Draw the window as maximized (`JKPULSE_SHOTS`; nothing is sent to the window).
     #[cfg(debug_assertions)]
     shot_max: bool,
@@ -228,8 +233,8 @@ impl App {
             record_error: None,
             #[cfg(debug_assertions)]
             shots: None,
-            #[cfg(debug_assertions)]
             scroll: None,
+            followed: None,
             #[cfg(debug_assertions)]
             shot_max: false,
         }
@@ -477,6 +482,41 @@ impl App {
         }
     }
 
+    /// The keys that scroll the page, while no text is typed: how many screens Page Down and Page
+    /// Up ask for; Home and End go to `scroll`.
+    fn scroll_keys(&mut self, ctx: &egui::Context) -> f32 {
+        use egui::{Key, Modifiers};
+        if ctx.text_edit_focused() {
+            return 0.0;
+        }
+        ctx.input_mut(|i| {
+            let mut count = |key| i.count_and_consume_key(Modifiers::NONE, key);
+            for (key, to) in [(Key::Home, Align::Min), (Key::End, Align::Max)] {
+                if count(key) > 0 {
+                    self.scroll = Some(to);
+                }
+            }
+            count(Key::PageDown) as f32 - count(Key::PageUp) as f32
+        })
+    }
+
+    /// Where the keyboard's focus went, when it moved to a thing of the page: those `ui`'s layer
+    /// got after the first `before`. Not with the mouse: the page would move under it.
+    fn follow(&mut self, ui: &egui::Ui, before: usize) -> Option<Rect> {
+        let ctx = ui.ctx();
+        let id = ctx.memory(|m| m.focused());
+        if std::mem::replace(&mut self.followed, id) == id
+            || ctx.input(|i| i.pointer.any_down() || i.pointer.any_released())
+        {
+            return None;
+        }
+        ctx.viewport(|v| {
+            let all = &v.this_pass.widgets;
+            let (layer, n) = all.order(id?)?;
+            (layer == ui.layer_id() && n >= before).then(|| all.get(id?).map(|w| w.rect))?
+        })
+    }
+
     /// The page shown; `window` is the save dialog's parent (the Charts page).
     fn page(&mut self, ui: &mut egui::Ui, p: Pal, window: &eframe::Frame) {
         let l = self.lang;
@@ -707,6 +747,12 @@ impl eframe::App for App {
         #[cfg(debug_assertions)]
         self.shots(&ctx);
         let p = theme::pal(&ctx);
+        // Esc closes an open help alone; the next one is the edit's (`settings::confirm`).
+        let esc = (egui::Modifiers::NONE, egui::Key::Escape);
+        if egui::Popup::is_any_open(&ctx) && ctx.input_mut(|i| i.consume_key(esc.0, esc.1)) {
+            egui::Popup::close_all(&ctx);
+        }
+        let screens = self.scroll_keys(&ctx);
         // Opening the Settings page (or another device's) reads its settings once (spec 4).
         let viewed = Some((self.page, self.cur));
         if self.viewed != viewed {
@@ -729,9 +775,9 @@ impl eframe::App for App {
             let maximized = maximized && !cfg!(target_os = "macos");
             self.drawn = Some(([size.x.round() as u32, size.y.round() as u32], maximized));
         }
-        Frame::new().fill(p.bg).show(root, |ui| {
+        let buttons = Frame::new().fill(p.bg).show(root, |ui| {
             ui.set_min_size(ui.available_size());
-            self.top_bar(ui, p, maximized);
+            let buttons = self.top_bar(ui, p, maximized);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
             // Above the page, not in it: it stays while the page is scrolled.
@@ -756,6 +802,8 @@ impl eframe::App for App {
             ui.spacing_mut().scroll.bar_outer_margin = inset;
             // Each page keeps its own scroll position.
             let area = egui::ScrollArea::vertical().id_salt(self.page);
+            let layer = ui.layer_id();
+            let before = ctx.viewport(|v| v.this_pass.widgets.get_layer(layer).count());
             area.max_height(r.height() - inset).show(ui, |ui| {
                 // The page's bounds from the visible area: 48 px from the sides, 1180 at most.
                 let clip = ui.clip_rect();
@@ -767,16 +815,26 @@ impl eframe::App for App {
                 let bottom = r.bottom() + 22.0;
                 let used = Rect::from_min_max(pos2(clip.left(), top), pos2(clip.right(), bottom));
                 ui.allocate_rect(used, Sense::hover());
-                #[cfg(debug_assertions)]
+                let now = egui::style::ScrollAnimation::none();
+                if let Some(r) = self.follow(ui, before) {
+                    // With a little of what is round it.
+                    ui.scroll_to_rect_animation(r.expand(FOLLOW), None, now);
+                }
+                if screens != 0.0 {
+                    // The last lines of one screen are the first of the next.
+                    let by = -screens * (clip.height() - PAGE_KEEPS);
+                    ui.scroll_with_delta_animation(vec2(0.0, by), now);
+                }
                 if let Some(a) = self.scroll.take() {
                     // From the top margin: `Min` is the unscrolled page.
                     let all = used.with_min_y(top - margin);
-                    let now = egui::style::ScrollAnimation::none();
                     ui.scroll_to_rect_animation(all, Some(a), now);
                 }
             });
+            buttons
         });
         if frame::OWN {
+            frame::buttons(root, p, self.lang, maximized, buttons.inner);
             // Last: the resize bands over the page and its scroll bar.
             frame::edges(root, p, maximized);
         }
@@ -1095,6 +1153,119 @@ mod tests {
         let (top, end) = (at(false), at(true));
         assert_eq!(top.0, end.0, "the notice's place");
         assert_ne!(top.1, end.1, "the page is scrolled");
+    }
+
+    /// Tab goes over every page in the smallest window, without an open edit: each stop has a name
+    /// and is seen whole, the page scrolled to it; the window buttons come last, for Tab, Tab,
+    /// Enter once closed the window. Shift+Tab goes the same way back.
+    #[test]
+    fn tab_walks_over_every_page_in_sight() {
+        // A page a thread: some have eighty stops, each a few frames.
+        std::thread::scope(|s| {
+            for page in Page::ALL {
+                s.spawn(move || walk(page));
+            }
+        });
+    }
+
+    fn walk(page: Page) {
+        use egui::{Key, Modifiers};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, page, demo_hub2(), Some(0));
+        alarm(&mut app, 0, "alarms", 2);
+        alarm(&mut app, 1, "alarms", 2);
+        let mut round = |modifiers| {
+            let tab = egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            };
+            let mut draw = |events| drop(drawn_in(&ctx, &mut app, SMALL, events));
+            ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+            draw(vec![]);
+            draw(vec![]);
+            let mut ids = Vec::new();
+            loop {
+                // Back, the focus moves a frame later; the page comes to it in two more.
+                draw(vec![tab.clone()]);
+                (0..3).for_each(|_| draw(vec![]));
+                let id = ctx.memory(|m| m.focused()).expect("a stop");
+                if ids.contains(&id) {
+                    assert_eq!(id, ids[0], "{page:?}: round to the first, after {}", ids.len());
+                    return ids;
+                }
+                let w = ctx.viewport(|v| v.prev_pass.widgets.get(id).copied()).expect("drawn");
+                let at = (ids.len(), w.rect, w.interact_rect);
+                assert!(w.rect.is_positive(), "{page:?}: no place, {at:?}");
+                let seen = w.interact_rect.expand(0.5).contains_rect(w.rect);
+                assert!(seen, "{page:?}: out of sight, {at:?}");
+                ids.push(id);
+            }
+        };
+        let ids = round(Modifiers::NONE);
+        let mut back = round(Modifiers::SHIFT);
+        back.reverse();
+        assert_eq!(back, ids, "{page:?}: the way back");
+        assert_eq!(stops(&ctx).len(), ids.len(), "{page:?}: every stop is reached");
+        let names = names_of(&ctx, &mut app, SMALL, &ids);
+        assert!(names.iter().all(|n| !n.trim().is_empty()), "{page:?}: no name, {names:?}");
+        let own = ["Close", "Maximize", "Minimize"];
+        let of_window = if frame::OWN { &own[..] } else { &[] };
+        let (rest, last) = names.split_at(names.len() - of_window.len());
+        assert_eq!(last, of_window, "{page:?}");
+        assert!(!rest.iter().any(|n| own.contains(&n.as_str())), "{page:?}: {rest:?}");
+    }
+
+    /// Page Down, Page Up, End and Home scroll the Status page in the smallest window, whatever
+    /// has the focus and on a device that is only read; not while a text is typed.
+    #[test]
+    fn the_page_keys_scroll_the_page() {
+        use egui::Key;
+        let press = |ctx: &egui::Context, app: &mut App, k| {
+            drawn_in(ctx, app, SMALL, vec![key(k)]);
+            drawn_in(ctx, app, SMALL, vec![]);
+            drawn_in(ctx, app, SMALL, vec![])
+        };
+        // The second one's page is shorter: it ends sooner.
+        for (hub, least) in [(demo_hub(), 400.0), (vector_hub!("jk02_24s-10.07"), 200.0)] {
+            let ctx = egui::Context::default();
+            theme::setup_fonts(&ctx);
+            let mut app = App::with(Lang::En, Page::Status, hub, Some(0));
+            (0..3).for_each(|_| drop(drawn_in(&ctx, &mut app, SMALL, vec![])));
+            // The page's texts, below the bar.
+            let page = |all: Vec<(String, Rect)>| -> Vec<(String, Rect)> {
+                all.into_iter().filter(|(_, r)| r.top() > 70.0).collect()
+            };
+            let top = page(drawn_in(&ctx, &mut app, SMALL, vec![]));
+            let down = page(press(&ctx, &mut app, Key::PageDown));
+            // The first line after it is among the last ones before it: a screen, less a little.
+            let kept = down.iter().find(|x| x.0.len() > 8).expect("a label");
+            let was = top.iter().find(|x| x.0 == kept.0).expect("a line kept");
+            let by = was.1.top() - kept.1.top();
+            assert!((least..540.0).contains(&by), "Page Down: {by}");
+            assert_eq!(page(press(&ctx, &mut app, Key::PageUp)), top, "Page Up");
+            let end = page(press(&ctx, &mut app, Key::End));
+            assert_ne!(end, top);
+            assert_eq!(page(press(&ctx, &mut app, Key::PageDown)), end, "no further than the end");
+            press(&ctx, &mut app, Key::Tab);
+            assert_eq!(page(press(&ctx, &mut app, Key::Home)), top, "Home, a tab focused");
+        }
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Service, demo_hub(), Some(0));
+        app.edit = Some(demo_cmd("current_calibration", "123", ""));
+        (0..3).for_each(|_| drop(drawn_in(&ctx, &mut app, SMALL, vec![])));
+        press(&ctx, &mut app, Key::End);
+        let all = drawn_in(&ctx, &mut app, SMALL, vec![]);
+        let at = all.iter().find(|(t, _)| t == "123").expect("the input").1.center();
+        click_in(&ctx, &mut app, SMALL, at);
+        let before = drawn_in(&ctx, &mut app, SMALL, vec![]);
+        for k in [Key::PageUp, Key::Home] {
+            assert_eq!(press(&ctx, &mut app, k), before, "{k:?} is the field's");
+        }
     }
 
     /// The notice is a live region: one node, named by the reason alone, so that a screen reader

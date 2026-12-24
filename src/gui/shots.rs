@@ -301,6 +301,8 @@ struct Shot {
     /// The demo device's last failed connect (`connect-…`): a lasting one leaves it off, a
     /// passing one lost, trying again in 9 s.
     connect_error: Option<jkpulse::hub::ConnectError>,
+    /// Shift+Tab pressed so many times (`focus-…`): the focus on one of the last things.
+    back: u64,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -465,6 +467,7 @@ fn shot_list() -> Vec<Shot> {
             closing: false,
             no_dialog: false,
             connect_error: None,
+            back: 0,
         }
     };
     let mut v = Vec::new();
@@ -761,6 +764,21 @@ fn shot_list() -> Vec<Shot> {
             v.push(Shot { help: Some("cell_ovp"), group: Some("Voltage"), ..s });
         }
     };
+    // The keyboard's focus, the page scrolled to it: on the last "Run…" (its «i» comes after it),
+    // and on Cancel of an open edit. The window's three buttons are the last of all.
+    let focus = |v: &mut Vec<Shot>, small| {
+        let prefix = if small { "min-focus-" } else { "focus-" };
+        for (theme, lang) in [Light, Dark].into_iter().flat_map(|t| [(t, Lang::Uk), (t, Lang::En)])
+        {
+            let run = shot(prefix, Page::Service, theme, lang, Vector, Align::Min, small);
+            let edit = demo_edit("power_off_voltage", "2.610");
+            let edit = on(prefix, Page::Settings, theme, lang, edit, small);
+            for (s, back) in [(run, 2), (edit, 1)] {
+                v.push(Shot { back: back + if frame::OWN { 3 } else { 0 }, ..s });
+            }
+        }
+    };
+    focus(&mut v, false);
     older(&mut v, false);
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
@@ -801,6 +819,7 @@ fn shot_list() -> Vec<Shot> {
         let list = on("min-list-uart1_protocol-", Page::Settings, Light, lang, e, true);
         v.push(Shot { at: Align::Max, ..list });
     }
+    focus(&mut v, true);
     older(&mut v, true);
     stale(&mut v, true);
     alarm(&mut v, true);
@@ -956,6 +975,12 @@ impl App {
             Some(key) if t > 0 => egui::Popup::open_id(ctx, help::id(key)),
             _ if t == 0 => egui::Popup::close_all(ctx),
             _ => {}
+        }
+        // Each step takes a frame more.
+        if t == 1 {
+            ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        } else if t > 0 && t % 2 == 0 && t / 2 <= s.back {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::Previous));
         }
         if t == 15 {
             let path = dir.join(format!("{}.ppm", s.name));

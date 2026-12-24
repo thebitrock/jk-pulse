@@ -291,7 +291,8 @@ pub(super) fn command(
             let Some(reading) = &reading else { return };
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let w = f32::min(if clock { 130.0 } else { 110.0 }, ui.available_width());
-                let mut input = egui::TextEdit::singleline(&mut e.text);
+                let input = egui::TextEdit::singleline(&mut e.text);
+                let mut input = input.align(egui::Align2::LEFT_CENTER);
                 if clock {
                     input = input.hint_text(l.t("now", "зараз"));
                 }

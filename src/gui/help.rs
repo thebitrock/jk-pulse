@@ -69,7 +69,8 @@ fn draw(ui: &mut egui::Ui, p: Pal, l: Lang, key: &str, rect: Rect, r: Response) 
     let open = Popup::is_id_open(ui.ctx(), id(key));
     let fg = if open || r.hovered() || r.has_focus() { p.accent } else { p.muted };
     let g = ui.painter();
-    g.circle_stroke(rect.center(), SIZE / 2.0 - 0.5, Stroke::new(1.0, fg));
+    let line = theme::edge(&r, p.accent, fg, Stroke::new(1.0, fg));
+    g.circle_stroke(rect.center(), (SIZE - line.width) / 2.0, line);
     let font = FontId::new(10.5, theme::bold());
     g.text(rect.center(), Align2::CENTER_CENTER, "i", font, fg);
     let r = r.on_hover_text(more);

@@ -18,11 +18,11 @@ gh run list --branch main --limit 1 --json status,conclusion,displayTitle --jq '
 
 Take a line out when a run has shown it.
 
-- Nothing at the moment.
+- A run with one branch and one release: until 2026-12-24 every task had a pull request of its own.
 
 ## Set up
 
-In a new worktree, after its branch is on today's `main`:
+In a new worktree, after its branch stands on today's milestone branch:
 
 ```bash
 MAIN=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
@@ -42,7 +42,7 @@ A folder of its own for each worktree, never a shared `CARGO_TARGET_DIR`: with a
   cargo check --all-targets --target x86_64-pc-windows-msvc
   ```
 
-- On the pull request: `build`, the tests in four jobs (two Linux, Windows, macOS); none when only texts and pictures changed (`.claude/rules/release.md`). GitHub does not refuse a red merge here. No `rustfmt` and no `clippy`: lines under 100 columns by hand.
+- On the pull request of the release, the only one a run has: `build`, the tests in four jobs (two Linux, Windows, macOS); none when only texts and pictures changed (`.claude/rules/release.md`). Windows is only compiled on this computer, macOS not even that, and the runners' fonts differ from the ones here, which broke a layout test before: what goes wrong there shows for the first time at the release. A task with code for one of the two systems says so under «Did not run». GitHub does not refuse a red merge here. No `rustfmt` and no `clippy`: lines under 100 columns by hand.
 
 ## Files
 
@@ -82,18 +82,18 @@ A write or a command that reaches a battery without its guard, or with another v
 
 - **Windows and macOS:** only the build is seen. Say «not run» for how it behaves there.
 
-Pictures for a pull request go into a commit under `refs/pictures/<issue>`, dummies only: no branch, no build.
+Pictures for an issue go into a commit under `refs/pictures/<issue>`, dummies only: no branch, no build.
 
 ## Release
 
-- «Production» is `main`: nothing is deployed, and no role makes a release. A tag `v*` publishes one, and it needs a yes of its own (`.claude/rules/release.md`).
+- «Production» is `main`: what the plugin calls the release is the merge of the milestone's branch, once, at the end of a run. Nothing is deployed, and no role publishes a version. A tag `v*` publishes one, and it needs a yes of its own (`.claude/rules/release.md`).
 - **Live** means: merged, and `build` green on that very commit of `main`, all four jobs; a merge of texts and pictures only starts no `build` and is live once merged.
 - **Take it back:** `git revert -m 1 <merge>` on a fresh branch from `origin/main`, push to `main`, wait for a green `build`.
-- **After it is live:** delete the git branches of the merged pull requests (only branches of this run) and their `refs/pictures/<issue>` once the owner has the report.
+- **After it is live:** delete the milestone's branch and what the workers pushed (only branches of this run; GitHub does not do it here) and their `refs/pictures/<issue>` once the owner has the report.
 
 ## Only with the owner
 
-Bluetooth, in any form. A tag or a release, and the version in `Cargo.toml`. A guard made weaker, a new command or a new field that can be written. The checks. The licence. A new dependency; a newer version of one that is there needs no yes. An answer to somebody else's issue or pull request.
+Bluetooth, in any form. A tag or a published version (merging the milestone's branch is neither), and the version in `Cargo.toml`. A guard made weaker, a new command or a new field that can be written. The checks. The licence. A new dependency; a newer version of one that is there needs no yes. An answer to somebody else's issue or pull request.
 
 The owner's yes is their own words, quoted on the issue. It lifts the ban for that one item and for nothing else.
 

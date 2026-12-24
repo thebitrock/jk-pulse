@@ -843,12 +843,11 @@ mod tests {
             app
         };
         let third = || jkpulse::bt::Found { id: "demo-3".into(), ..other_found() };
-        let acts: [(fn() -> Act, usize); 2] =
-            [(|| Act::Reconnect(1), 1), (|| Act::Connect(other_found()), 1)];
-        for (act, i) in acts {
+        let acts: [fn() -> Act; 2] = [|| Act::Reconnect(1), || Act::Connect(other_found())];
+        for act in acts {
             let mut app = two(LinkState::Off);
             app.on_devices(&ctx, Some(act()));
-            assert_eq!((app.cur, app.page), (Some(i), Page::Devices), "the one shown is off");
+            assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "the one shown is off");
             for on in [LinkState::Ready, LinkState::Connecting, LinkState::Handshake, lost()] {
                 let mut app = two(on.clone());
                 app.on_devices(&ctx, Some(act()));

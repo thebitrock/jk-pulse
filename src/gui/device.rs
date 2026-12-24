@@ -537,6 +537,26 @@ mod demo_tests {
         assert!((raw - now).abs() < 2.0, "{raw} for {now}");
     }
 
+    /// The drift is counted from when the telemetry came, a night asleep included, in which only
+    /// the wall clock moved.
+    #[test]
+    fn the_drift_counts_a_night_asleep() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let night = Duration::from_secs(8 * 3600);
+        let came = crate::unix_now() - night.as_secs_f64();
+        let mut t = *TELEMETRY;
+        let rtc = (came - CLOCK_EPOCH + 42.5) as u32;
+        poke(&mut t, "rtc", &rtc.to_le_bytes());
+        let d = &mut app.hub.devices[0];
+        d.telemetry = Some(t.into());
+        d.telemetry_at = Some(Came { wall: Came::ago(night).wall, ..Came::now() });
+        let all = drawn(&ctx, &mut app);
+        let ahead = |s: u32| all.contains(&format!("the BMS is ahead by {s} s"));
+        assert!((41..=43).any(ahead), "{all}");
+    }
+
     /// `logic` (it also runs while the window is hidden) masks a shown passcode when the link
     /// drops or the device is disconnected.
     #[test]

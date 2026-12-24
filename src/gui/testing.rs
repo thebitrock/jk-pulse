@@ -64,3 +64,12 @@ pub(super) fn click_at(ctx: &egui::Context, app: &mut App, at: egui::Pos2) {
         drawn_at(ctx, app, WHOLE, vec![e]);
     }
 }
+
+/// Device `i` of `app` sends these `bits` of the alarm word `key`; its other readings stay.
+pub(super) fn alarm(app: &mut App, i: usize, key: &str, bits: u32) {
+    let d = &mut app.hub.devices[i];
+    let mut t = **d.telemetry.as_ref().expect("telemetry");
+    let size = if key == "alarms" { 4 } else { 2 };
+    poke(&mut t, key, &bits.to_le_bytes()[..size]);
+    d.telemetry = Some(t.into());
+}

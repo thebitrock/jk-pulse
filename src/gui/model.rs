@@ -4,8 +4,9 @@
 use super::i18n::{Lang, signed};
 use jkpulse::fields::{Block, FIELDS, Field, Value, field};
 use jkpulse::frame::Frame;
+use jkpulse::hub::{Device, LinkState};
 use jkpulse::proto::Protocol;
-use jkpulse::values::{ALARMS, CHARGE_STAGES, extremes};
+use jkpulse::values::{CHARGE_STAGES, extremes};
 use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,10 +18,12 @@ pub enum Flow {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Alarm {
-    /// The bit of the alarm word (0x12A0).
+    /// The alarm word's address (0x12A0 or 0x12C2) and the bit of it.
+    pub addr: u16,
     pub bit: u8,
-    pub en: &'static str,
-    pub uk: &'static str,
+    /// The library's name (`values::ALARMS`, `USER_ALARMS_2`), "bit 9" for a bit without one.
+    pub en: String,
+    pub uk: String,
     /// Seconds until the protection releases, when the BMS counts them down.
     pub release_s: Option<u32>,
     /// False for a state the register map says is not a fault (bit 4, fully charged).
@@ -293,7 +296,7 @@ pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
     }
 }
 
-/// The telemetry field that counts down to the release of an alarm's protection
+/// The telemetry field that counts down to the release of the protection of a bit of 0x12A0
 /// (the app's status tab, inventory 1.5).
 fn release_key(bit: usize) -> Option<&'static str> {
     Some(match bit {
@@ -307,27 +310,50 @@ fn release_key(bit: usize) -> Option<&'static str> {
     })
 }
 
-/// Bits `register-map.md` describes as a state, not a fault: 4 "Battery fully charged".
+/// Bits of 0x12A0 `register-map.md` describes as a state, not a fault: 4 "Battery fully charged".
 /// (Bit 19, the factory passcode, is advice but not called a state there: it stays a fault.)
 const STATES: [usize; 1] = [4];
 
-/// The alarms that are set, by bit, states included (`Alarm::fault`); a countdown shows only
-/// while it runs (not 0). `None`: this BMS sends no alarm word, which is not "no alarms".
+/// The alarms that are set in both alarm words, by bit, states included (`Alarm::fault`); a
+/// countdown shows only while it runs (not 0). A fault that both words name alike counts once.
+/// `None`: this BMS sends no alarm word, which is not "no alarms".
 pub fn alarms(t: &Frame) -> Option<Vec<Alarm>> {
-    let word = sent(t, "alarms")? as u32;
+    let words = ["alarms", "user_alarms_2"].map(|key| (key, sent(t, key)));
+    if words.iter().all(|w| w.1.is_none()) {
+        return None;
+    }
     let countdown = |bit| sent(t, release_key(bit)?).map(|s| s as u32).filter(|&s| s > 0);
-    // The names are the library's (`values::ALARMS`): the CLI's words too.
-    let set = ALARMS
-        .iter()
-        .filter(|&&(bit, ..)| word >> bit & 1 == 1)
-        .map(|&(bit, en, uk)| Alarm {
-            bit: bit as u8,
-            en,
-            uk,
-            release_s: countdown(bit as usize),
-            fault: !STATES.contains(&(bit as usize)),
-        });
-    Some(set.collect())
+    let mut all: Vec<Alarm> = Vec::new();
+    for (key, word) in words {
+        let (f, first) = (field(key)?, key == "alarms");
+        let word = word.unwrap_or_default() as u32;
+        for bit in (0..32).filter(|b| word >> b & 1 == 1) {
+            let name = |uk| f.word(f64::from(1u32 << bit), uk).unwrap_or_default();
+            let (en, uk) = (name(false), name(true));
+            // In either language, so that the count is the same in both: the sensor's fault of
+            // 0x12A0 and its failure of 0x12C2 have one Ukrainian name.
+            if all.iter().any(|a| a.en == en || a.uk == uk) {
+                continue;
+            }
+            all.push(Alarm {
+                addr: f.addr,
+                bit: bit as u8,
+                en,
+                uk,
+                release_s: countdown(bit).filter(|_| first),
+                fault: !(first && STATES.contains(&bit)),
+            });
+        }
+    }
+    Some(all)
+}
+
+/// The faults of battery `d` in its last readings, for its marks: none of one that is off, nor of
+/// one whose protocol is not known (no page shows its readings).
+pub fn faults(d: &Device) -> Vec<Alarm> {
+    let shown = d.state != LinkState::Off && !matches!(d.protocol, Some(Err(_)));
+    let all = d.telemetry.as_ref().filter(|_| shown).and_then(alarms);
+    all.into_iter().flatten().filter(|a| a.fault).collect()
 }
 
 /// The telemetry fields this BMS sends, in table order with their values as the page shows them
@@ -675,6 +701,38 @@ mod tests {
             assert!(!x.en.is_empty() && !x.uk.is_empty() && x.en != x.uk, "bit {}", x.bit);
             assert_eq!(x.fault, x.bit != 4, "bit {}", x.bit);
         }
+    }
+
+    /// The second alarm word (0x12C2) counts too: by its own names, "bit 9" for a bit without
+    /// one, no countdown (those are of 0x12A0's protections), every bit a fault (its bit 4 is a
+    /// low cell, not "Fully charged").
+    #[test]
+    fn the_second_alarm_word_counts() {
+        let t = with(T, "user_alarms_2", &(1u16 << 3 | 1 << 4 | 1 << 9).to_le_bytes());
+        let t = with(&t, "ovp_release", &30u16.to_le_bytes());
+        let a = alarms(&t);
+        let names: Vec<_> = a.iter().map(|a| (a.en.to_string(), a.uk.to_string())).collect();
+        let want = [
+            ("Cell voltage too high", "Зависока напруга комірки"),
+            ("Cell voltage too low", "Занизька напруга комірки"),
+            ("bit 9", "біт 9"),
+        ];
+        assert_eq!(names, want.map(|(en, uk)| (en.to_string(), uk.to_string())));
+        assert!(a.iter().all(|a| a.fault && a.release_s.is_none() && a.addr == 0x12C2));
+        assert_eq!(overview(&t, S).alarms, Some(a), "the Overview has what Status has");
+    }
+
+    /// A fault both words name alike counts once, as 0x12A0 has it (its countdown); the names of
+    /// one language are enough, so that the count is the same in both.
+    #[test]
+    fn a_fault_in_both_words_counts_once() {
+        let t = with(T, "alarms", &(1u32 << 6 | 1 << 13 | 1 << 22).to_le_bytes());
+        let t = with(&t, "user_alarms_2", &(1u16 << 5 | 1 << 6 | 1 << 7).to_le_bytes());
+        let t = with(&t, "charge_ocp_release", &20u16.to_le_bytes());
+        let got: Vec<_> = alarms(&t).iter().map(|a| (a.bit, a.release_s)).collect();
+        assert_eq!(got, [(6, Some(20)), (13, None), (22, None)]);
+        let t = with(&t, "alarms", &0u32.to_le_bytes());
+        assert_eq!(alarms(&t).iter().map(|a| a.bit).collect::<Vec<_>>(), [5, 6, 7]);
     }
 
     #[test]

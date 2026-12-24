@@ -282,6 +282,8 @@ struct Shot {
     unlisted: bool,
     /// The devices in the hub: none, the demo device, or it and `other_found` (Ready).
     devices: usize,
+    /// Which of them have the busy telemetry's faults (`alarm-…`).
+    alarms: [bool; 2],
     /// The Devices page's search.
     scan: Scan,
     /// The demo device records a CSV (into the shots' folder).
@@ -408,7 +410,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
-/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the Settings page
+/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the marks of two
+/// batteries' faults (`alarm-…`), at both sizes; the Settings page
 /// with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
@@ -451,6 +454,7 @@ fn shot_list() -> Vec<Shot> {
             wide,
             unlisted: false,
             devices: 1,
+            alarms: [false; 2],
             scan: Scan::Idle,
             rec: false,
             help: None,
@@ -497,6 +501,18 @@ fn shot_list() -> Vec<Shot> {
         }
     };
     stale(&mut v, false);
+    // A fault of the second battery on the Devices page, of both on the Overview: their marks.
+    let alarm = |v: &mut Vec<Shot>, small| {
+        for (theme, lang) in [Light, Dark].into_iter().flat_map(|t| [(t, Lang::Uk), (t, Lang::En)])
+        {
+            for (page, first) in [(Page::Overview, true), (Page::Devices, false)] {
+                let prefix = if small { "min-alarm-" } else { "alarm-" };
+                let s = shot(prefix, page, theme, lang, Vector, Align::Min, small);
+                v.push(Shot { devices: 2, scan: Scan::Found, alarms: [first, true], ..s });
+            }
+        }
+    };
+    alarm(&mut v, false);
     let settings = |prefix: &str, theme, lang, e| {
         let s = shot(prefix, Page::Settings, theme, lang, Vector, Align::Min, false);
         Shot { edit: Some(e), ..s }
@@ -757,9 +773,10 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { unlisted: true, ..none });
         let two = shot("min-two-", Page::Devices, Light, lang, Vector, Align::Min, true);
         v.push(Shot { devices: 2, scan: Scan::Found, rec: true, ..two });
-        // The widest row: a long name, its link lost, recording; the other device off.
+        // The widest row: a long name, faults, its link lost, recording; the other device off.
         let lost = shot("min-lost-", Page::Devices, Light, lang, Data::Stale, Align::Min, true);
-        v.push(Shot { devices: 2, scan: Scan::Found, rec: true, long_name: true, ..lost });
+        let lost = Shot { devices: 2, alarms: [true, false], scan: Scan::Found, ..lost };
+        v.push(Shot { rec: true, long_name: true, ..lost });
         let name = "min-connect-lasting-";
         let gave_up = shot(name, Page::Devices, Light, lang, Vector, Align::Min, true);
         v.push(Shot { scan: Scan::Found, connect_error: Some(lasting.clone()), ..gave_up });
@@ -772,6 +789,7 @@ fn shot_list() -> Vec<Shot> {
     }
     older(&mut v, true);
     stale(&mut v, true);
+    alarm(&mut v, true);
     v
 }
 
@@ -880,6 +898,9 @@ impl App {
             if let (2, Data::Stale) = (s.devices, s.data) {
                 // The Devices page's other link states: the first lost, the second off.
                 self.hub.devices[1].state = LinkState::Off;
+            }
+            for (d, _) in self.hub.devices.iter_mut().zip(s.alarms).filter(|x| x.1) {
+                d.telemetry = Some(busy_telemetry().into());
             }
             if s.twins {
                 self.hub.devices[1].found.name = demo_found().name;

@@ -19,6 +19,19 @@ pub(super) fn drawn_at(
     h: f32,
     events: Vec<egui::Event>,
 ) -> Vec<(String, Rect)> {
+    drawn_in(ctx, app, vec2(1280.0, h), events)
+}
+
+/// The smallest window (`prefs::MIN`).
+pub(super) const SMALL: egui::Vec2 = vec2(900.0, 600.0);
+
+/// `drawn_at` in a window of this `size`.
+pub(super) fn drawn_in(
+    ctx: &egui::Context,
+    app: &mut App,
+    size: egui::Vec2,
+    events: Vec<egui::Event>,
+) -> Vec<(String, Rect)> {
     fn texts(s: &egui::Shape, out: &mut Vec<(String, Rect)>) {
         match s {
             egui::Shape::Text(t) => {
@@ -29,7 +42,7 @@ pub(super) fn drawn_at(
         }
     }
     let mut frame = eframe::Frame::_new_kittest();
-    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, h));
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), size);
     let input = egui::RawInput { screen_rect: Some(screen), events, ..Default::default() };
     let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
     out.textures_delta.clear(); // no painter takes them
@@ -54,6 +67,11 @@ pub(super) fn older_hubs() -> [(&'static str, Hub); 5] {
 
 /// Clicks at `at`: the frames of a press and a release there.
 pub(super) fn click_at(ctx: &egui::Context, app: &mut App, at: egui::Pos2) {
+    click_in(ctx, app, vec2(1280.0, WHOLE), at);
+}
+
+/// `click_at` in a window of this `size`.
+pub(super) fn click_in(ctx: &egui::Context, app: &mut App, size: egui::Vec2, at: egui::Pos2) {
     let button = |pressed| egui::Event::PointerButton {
         pos: at,
         button: egui::PointerButton::Primary,
@@ -61,7 +79,7 @@ pub(super) fn click_at(ctx: &egui::Context, app: &mut App, at: egui::Pos2) {
         modifiers: Default::default(),
     };
     for e in [egui::Event::PointerMoved(at), button(true), button(false)] {
-        drawn_at(ctx, app, WHOLE, vec![e]);
+        drawn_in(ctx, app, size, vec![e]);
     }
 }
 
@@ -72,6 +90,26 @@ pub(super) fn alarm(app: &mut App, i: usize, key: &str, bits: u32) {
     let size = if key == "alarms" { 4 } else { 2 };
     poke(&mut t, key, &bits.to_le_bytes()[..size]);
     d.telemetry = Some(t.into());
+}
+
+/// What a screen reader calls the widgets `ids` of `app` in a window of this `size` ("": it
+/// has no name).
+pub(super) fn names_of(
+    ctx: &egui::Context,
+    app: &mut App,
+    size: egui::Vec2,
+    ids: &[egui::Id],
+) -> Vec<String> {
+    ctx.enable_accesskit();
+    let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), size));
+    let input = egui::RawInput { screen_rect: screen, ..Default::default() };
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+    out.textures_delta.clear(); // no painter takes them
+    let nodes = out.platform_output.accesskit_update.expect("a tree").nodes;
+    let node = |id: &egui::Id| nodes.iter().find(|(n, _)| *n == id.accesskit_id());
+    let name = |id| node(id).and_then(|(_, n)| n.label()).unwrap_or_default().to_string();
+    ids.iter().map(name).collect()
 }
 
 /// A key pressed.

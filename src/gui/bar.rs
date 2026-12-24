@@ -6,8 +6,9 @@ use super::*;
 
 impl App {
     /// The tabs, the current device and the language; on Linux also the title bar (`frame`):
-    /// the bar's own sense is below its widgets, so they keep their clicks.
-    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) {
+    /// the bar's own sense is below its widgets, so they keep their clicks. The room it keeps for
+    /// the window buttons (`frame::buttons`), which are drawn last.
+    pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) -> Rect {
         let l = self.lang;
         let names = devices::names(l, &self.hub);
         let wait = switch_wait(&self.edit, l);
@@ -17,13 +18,14 @@ impl App {
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
         // Not `click_and_drag()`: the empty bar would be a stop of the keyboard's focus.
         let sense = if frame::OWN { Sense::CLICK | Sense::DRAG } else { Sense::hover() };
+        let mut buttons = Rect::NOTHING;
         let row = |ui: &mut egui::Ui| {
             // The row's height first, so the right side centres on the tabs.
             ui.set_min_height(34.0);
             // Right to left first, so a narrow window wraps the tabs instead of overlapping.
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if frame::OWN {
-                    frame::buttons(ui, p, l, maximized);
+                    buttons = ui.allocate_exact_size(frame::BUTTONS, Sense::hover()).0;
                     ui.add_space(14.0);
                 }
                 let lang = TabSize { text: 13.0, pad: theme::TAB_PAD };
@@ -78,6 +80,7 @@ impl App {
         {
             self.page = Page::Status;
         }
+        buttons
     }
 }
 

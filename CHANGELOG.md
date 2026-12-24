@@ -33,6 +33,9 @@ the text of its GitHub release.
 - An answer the program does not know is told as unknown, no longer as a refusal: the value read back decides, and of a command it says that nobody knows whether it was done.
 - A setting the BMS refused is read back by itself, in the window and by `set`, and its value stands beside the refusal.
 - On a weak link on Windows a write that the BMS accepted is no longer told as not answered.
+- The window works from the keyboard: the button that Enter will press has a blue ring, and the page follows it. The window's own buttons come last; on Linux Tab, Tab, Enter no longer closes the window.
+- Page Down, Page Up, Home and End scroll the page. Esc closes an open help, then cancels an edit that was not sent.
+- A button shows that the mouse is over it, and a typed value stands in the middle of its box.
 
 ## 0.2.0
 

@@ -229,10 +229,10 @@ small text file on your computer:
 - **Windows:** `%APPDATA%\jkpulse\remembered.txt`
 - **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
 
-In it: the language, once you have chosen one; the window's size and whether it was maximized; and
-for each battery that was connected its Bluetooth name, its address (on macOS an id) and the
-address's type. No passcodes, no readings, no settings of the battery. The serial number is in it
-only if the battery's Bluetooth name holds it. On Linux and macOS only you can read the file.
+In it: the language, once you have chosen one; the window's size and (not on macOS) whether it was
+maximized; and for each battery that was connected its Bluetooth name, its address (on macOS an id)
+and the address's type. No passcodes, no readings, no settings of the battery. The serial number is
+in it only if the battery's Bluetooth name holds it. On Linux and macOS only you can read the file.
 **Forget** beside a disconnected battery takes it out; delete the file while JK Pulse is closed to
 start afresh. The command line does not use it.
 
@@ -478,10 +478,10 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - **Windows:** `%APPDATA%\jkpulse\remembered.txt`
 - **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
 
-У ньому: мова, якщо ви її вибирали; розмір вікна й чи було воно розгорнуте; для кожної батареї, яку
-ви підключали, — її назва в Bluetooth, адреса (на macOS — ідентифікатор) і тип адреси. Жодних
-паролів, показників чи налаштувань батареї. Серійний номер потрапляє туди, лише якщо він є в назві
-батареї в Bluetooth. На Linux і macOS прочитати файл можете лише ви. **Забути** поруч із
+У ньому: мова, якщо ви її вибирали; розмір вікна й (не на macOS) чи було воно розгорнуте; для кожної
+батареї, яку ви підключали, — її назва в Bluetooth, адреса (на macOS — ідентифікатор) і тип адреси.
+Жодних паролів, показників чи налаштувань батареї. Серійний номер потрапляє туди, лише якщо він є в
+назві батареї в Bluetooth. На Linux і macOS прочитати файл можете лише ви. **Забути** поруч із
 відключеною батареєю вилучає її з файлу; щоб почати з чистого аркуша, видаліть файл, коли JK Pulse
 закрито. Командний рядок цим файлом не користується.
 

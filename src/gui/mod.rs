@@ -247,6 +247,9 @@ impl App {
     /// Gives the keeper what is to be remembered now; how long until it writes that, if it must.
     fn remember(&mut self) -> Option<Duration> {
         let keeper = self.keeper.as_mut()?;
+        // From what is written, not from what waits: a frame on the way to maximized, its size
+        // already the screen's, must not leave that as the ordinary one. The price: a size changed
+        // less than a second before the window is maximized is not kept.
         let mut want: Prefs = keeper.saved.clone();
         if want.lang.is_some() || self.lang != self.first_lang {
             want.lang = Some(self.lang);
@@ -713,6 +716,8 @@ impl eframe::App for App {
         if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
             // The start's size is without the zoom (Ctrl +).
             let size = ctx.viewport_rect().size() * ctx.zoom_factor();
+            // macOS tells it at the start only (egui-winit): there the size alone is kept.
+            let maximized = maximized && !cfg!(target_os = "macos");
             self.drawn = Some(([size.x.round() as u32, size.y.round() as u32], maximized));
         }
         Frame::new().fill(p.bg).show(root, |ui| {
@@ -1036,11 +1041,14 @@ mod tests {
         app.lang = first;
         app.on_exit(None);
         assert_eq!(saved().lang, Some(first));
-        // Drawn, the window tells its size; with the pages zoomed it is the same.
+        // Drawn, the window tells its size, without the pages' zoom.
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         drawn_at(&ctx, &mut app, 800.0, vec![]);
         assert_eq!(app.drawn, Some(([1280, 800], false)));
+        ctx.set_zoom_factor(1.25);
+        (0..3).for_each(|_| drop(drawn_at(&ctx, &mut app, 800.0, vec![])));
+        assert_eq!(app.drawn, Some(([1600, 1000], false)), "1280 × 800 points of 1.25");
     }
 
     /// The tests' and the pictures' windows have no file.

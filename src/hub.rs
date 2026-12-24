@@ -941,9 +941,14 @@ mod tests {
         rig.link(Bms::Accepts);
         hub.reconnect(0);
         assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        let csv = std::env::temp_dir().join(format!("jkpulse-forget-{}.csv", std::process::id()));
+        let _ = std::fs::remove_file(&csv); // left by a failed run whose pid came back
+        hub.record(0, Some(&csv)).unwrap();
         hub.forget(0);
+        std::fs::remove_file(&csv).unwrap();
         let d = &hub.devices[0];
         assert!(d.forgotten && !d.known && d.state == LinkState::Off);
+        assert!(d.recording().is_none(), "nobody could stop it");
         assert_eq!((hub.devices.len(), &hub.devices[1].found), (2, &second));
         assert!(!hub.devices[1].forgotten);
         rig.link(Bms::Accepts);

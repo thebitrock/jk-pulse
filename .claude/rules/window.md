@@ -136,6 +136,7 @@ the scroll bar. Windows and macOS keep the system frame. The user tried it: "eve
   there and cannot be opened is not written over. A write that fails is silent in the window (stderr).
 - The size is without egui's zoom, else each start would shrink the window; maximized, the size before stays.
   The window's place is not kept: Wayland does not tell it.
+  On macOS "maximized" is not kept either: egui-winit tells it there at the start only.
 - Only `run` opens the user's file, never in a shot run; `App::with` has no keeper. A test takes a
   `prefs::tests::Temp` and `App::start`.
 

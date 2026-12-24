@@ -710,7 +710,9 @@ mod demo_tests {
         let left = |dir: &Temp| prefs::Keeper::open(dir.file()).unwrap().saved.batteries;
         assert_eq!(left(&dir), [prefs::tests::found("JK-TWO", "id-2", false)]);
         // Forgotten too, the page has no card of batteries.
+        app.save = Some((1, channel().1, Instant::now()));
         app.on_devices(&ctx, Some(Act::Forget(1)));
+        assert!(app.save.is_none(), "its save dialog's answer starts no recording");
         assert!(!drawn(&ctx, &mut app).contains("Мої батареї"));
         app.on_exit(None);
         assert_eq!(left(&dir), []);

@@ -37,6 +37,8 @@ pub struct Pal {
     /// A bar's empty part.
     pub track: Color32,
     pub accent: Color32,
+    /// The text on an accent fill (the page's main button).
+    pub on_accent: Color32,
     pub warn: Color32,
     pub warn_bg: Color32,
     pub danger: Color32,
@@ -54,14 +56,15 @@ pub fn light() -> Pal {
         card: Color32::WHITE,
         border: rgb(221, 226, 231),
         text: rgb(29, 35, 41),
-        muted: rgb(102, 112, 122),
-        green: rgb(29, 122, 85),
+        muted: rgb(94, 104, 114),
+        green: rgb(26, 116, 80),
         green_bg: rgb(220, 239, 228),
         grey_bg: rgb(232, 235, 238),
         hi: rgb(165, 86, 15),
         lo: rgb(51, 102, 204),
         track: rgb(227, 231, 235),
         accent: rgb(47, 98, 208),
+        on_accent: Color32::WHITE,
         warn: rgb(138, 90, 0),
         warn_bg: rgb(253, 243, 216),
         danger: rgb(180, 35, 45),
@@ -82,10 +85,11 @@ pub fn dark() -> Pal {
         hi: rgb(226, 145, 70),
         lo: rgb(110, 155, 240),
         track: rgb(48, 54, 60),
-        accent: rgb(98, 142, 240),
+        accent: rgb(108, 152, 240),
+        on_accent: rgb(21, 24, 27),
         warn: rgb(235, 190, 90),
         warn_bg: rgb(60, 50, 25),
-        danger: rgb(240, 100, 105),
+        danger: rgb(244, 116, 120),
         bar: rgb(150, 160, 170),
     }
 }
@@ -193,7 +197,8 @@ pub fn setup_style(ctx: &egui::Context) {
         v.widgets.inactive.bg_fill = p.card;
         v.widgets.inactive.weak_bg_fill = p.card;
         v.widgets.inactive.bg_stroke = Stroke::new(1.0, p.border);
-        v.selection.bg_fill = p.accent;
+        // A field's hint: egui's own is half transparent and too pale.
+        v.weak_text_color = Some(p.muted);
         ctx.set_visuals_of(theme, v);
     }
     // egui 0.38's default is 4: the mock-up was made with 0.37's 3.
@@ -378,10 +383,10 @@ pub fn big_value(
     });
 }
 
-/// The page's main button (Write, Search…): the accent fill, white bold text; off unless `on`,
+/// The page's main button (Write, Search…): the accent fill, bold `on_accent` text; off unless `on`,
 /// `why` on hover then; true when clicked.
 pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
-    let t = RichText::new(text).size(14.5).family(bold()).color(Color32::WHITE);
+    let t = RichText::new(text).size(14.5).family(bold()).color(p.on_accent);
     let b = egui::Button::new(t).fill(p.accent).corner_radius(R_BUTTON);
     let b = b.min_size(vec2(110.0, 32.0));
     let r = ui.add_enabled(on, b);
@@ -573,6 +578,65 @@ mod tests {
         draw(&ctx, vec![Event::PointerMoved(pos2(20.0, 15.0)), press(true)]);
         let (Some((_, _, stroke)), _) = draw(&ctx, vec![press(false), away]) else { panic!() };
         assert_ne!(stroke.color, p.accent, "a click's focus shows no ring");
+    }
+
+    /// Every pair of text and background the window draws, in both themes, has the contrast
+    /// small text needs (WCAG: 4.5). A new pair goes into this list. Buttons that are off are
+    /// not counted.
+    #[test]
+    fn every_text_has_enough_contrast() {
+        let luminance = |c: Color32| {
+            assert_eq!(c.a(), 255, "an opaque colour: {c:?}");
+            let lin = |v: u8| {
+                let v = f32::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b())
+        };
+        let ctx = egui::Context::default();
+        setup_style(&ctx);
+        let mut bad = Vec::new();
+        for (theme, p) in [(Theme::Light, light()), (Theme::Dark, dark())] {
+            // What egui colours by itself: text in a field, its hint, selected text, a hover's
+            // text.
+            let v = ctx.style_of(theme).visuals.clone();
+            let pairs = [
+                ("text on the page", p.text, p.bg),
+                ("text on a card", p.text, p.card),
+                ("muted on the page", p.muted, p.bg),
+                ("muted on a card", p.muted, p.card),
+                ("muted on a grey pill", p.muted, p.grey_bg),
+                ("green on the page", p.green, p.bg),
+                ("green on a card", p.green, p.card),
+                ("green on its pill", p.green, p.green_bg),
+                ("orange on the page", p.hi, p.bg),
+                ("orange on a card", p.hi, p.card),
+                ("blue value on the page", p.lo, p.bg),
+                ("blue value on a card", p.lo, p.card),
+                ("blue on the page", p.accent, p.bg),
+                ("blue on a card", p.accent, p.card),
+                ("blue on a grey pill", p.accent, p.grey_bg),
+                ("on the blue button", p.on_accent, p.accent),
+                ("warning on the page", p.warn, p.bg),
+                ("warning on a card", p.warn, p.card),
+                ("warning on its pill", p.warn, p.warn_bg),
+                ("red on the page", p.danger, p.bg),
+                ("red on a card", p.danger, p.card),
+                ("red on a grey pill", p.danger, p.grey_bg),
+                ("in a field", v.widgets.inactive.text_color(), v.text_edit_bg_color()),
+                ("a field's hint", v.weak_text_color(), v.text_edit_bg_color()),
+                ("selected text", v.selection.stroke.color, v.selection.bg_fill),
+                ("a hover's text", v.text_color(), v.window_fill),
+            ];
+            for (name, fg, bg) in pairs {
+                let (a, b) = (luminance(fg), luminance(bg));
+                let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                if ratio < 4.5 {
+                    bad.push(format!("{theme:?}, {name}: {ratio:.2}"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "too pale:\n{}", bad.join("\n"));
     }
 
     #[cfg(target_os = "linux")]

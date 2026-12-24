@@ -670,23 +670,10 @@ fn data_from(l: Lang, (age, why): (Duration, &str)) -> String {
 /// second, so the age counts on. A live region for a screen reader, by a name without the age:
 /// it is read out when the notice comes and when the reason changes, not every second.
 fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, at: Rect, (age, why): (Duration, &str)) {
-    use egui::accesskit::{Live, Role};
     let text = format!("⚠ {}", data_from(l, (age, why)));
     let name = format!("{} {why}", l.t("Old data:", "Старі дані:"));
     let b = UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min));
-    ui.scope_builder(b.accessibility_role(Role::Status).accessibility_label(name), |ui| {
-        let live = |ui: &egui::Ui, id, live| {
-            ui.ctx().accesskit_node_builder(id, |n| n.set_live(live));
-        };
-        live(ui, ui.unique_id(), Live::Polite);
-        let fill = Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
-        fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            let r = ui.label(RichText::new(text).size(13.5).color(p.warn));
-            // It would take the region's from its parent.
-            live(ui, r.id, Live::Off);
-        });
-    });
+    settings::status(ui, b, name, text, (p.warn, p.warn_bg));
     ui.ctx().request_repaint_after(Duration::from_secs(1));
 }
 
@@ -1217,6 +1204,168 @@ mod tests {
         let (rest, last) = names.split_at(names.len() - of_window.len());
         assert_eq!(last, of_window, "{page:?}");
         assert!(!rest.iter().any(|n| own.contains(&n.as_str())), "{page:?}: {rest:?}");
+    }
+
+    /// What can be pressed or typed into has a name of its own, on every page of every kind of
+    /// device, in both languages: without an edit, and with each kind of one in every stage.
+    #[test]
+    fn every_control_has_a_name_of_its_own() {
+        let two = || {
+            let mut app = App::with(Lang::En, Page::Devices, demo_hub2(), Some(0));
+            alarm(&mut app, 0, "alarms", 2);
+            alarm(&mut app, 1, "alarms", 2);
+            app.search = Scan::Found.search();
+            app.hub
+        };
+        let kinds = older_hubs().into_iter().chain([
+            ("two with alarms", two()),
+            ("unknown", unknown_hub()),
+            ("a balancer off", balancer_off_hub()),
+        ]);
+        std::thread::scope(|s| {
+            for (what, hub) in kinds {
+                s.spawn(move || pages_are_named(what, hub));
+            }
+            for lang in [Lang::En, Lang::Uk] {
+                s.spawn(move || edits_are_named(lang));
+            }
+        });
+    }
+
+    fn pages_are_named(what: &str, hub: Hub) {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Devices, hub, Some(0));
+        app.search = Scan::Found.search();
+        app.hub.devices[0].history = demo_history(Instant::now());
+        for lang in [Lang::En, Lang::Uk] {
+            app.lang = lang;
+            for page in Page::ALL {
+                app.page = page;
+                let groups: Vec<_> = match page {
+                    Page::Settings => settings::groups().collect(),
+                    _ => vec!["Basic"],
+                };
+                for g in groups {
+                    app.group = g;
+                    let at = format!("{what}, {page:?} {g}, {lang:?}");
+                    each_control_has_its_name(&ctx, &mut app, &at);
+                }
+            }
+        }
+    }
+
+    fn edits_are_named(lang: Lang) {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let name = demo_found().name;
+        // A number, a switch, a list, a passcode, a text, a date, one confirmed by the name.
+        let fields = [
+            ("cell_rcv", "3.620"),
+            ("charge_mos_enable", "0"),
+            ("uart1_protocol", "4"),
+            ("bt_passcode", "123456"),
+            ("bt_name", "JK-NEW"),
+            ("manufacturing_date", "261220"),
+            ("emergency_duration", "10"),
+        ];
+        let mut edits: Vec<_> = fields.map(|(k, t)| demo_edit(k, t)).into();
+        edits.extend(stages().into_iter().map(|(_, w, back)| written(w, back)));
+        edits.extend(cmd_stages().into_iter().map(|(_, w)| cmd_written(w)));
+        let commands = jkpulse::fields::COMMANDS.iter();
+        edits.extend(commands.map(|c| demo_cmd(c.key, "1", &name)));
+        for e in edits {
+            let mut app = App::with(lang, Page::Settings, demo_hub(), Some(0));
+            app.group = group_of(&e).unwrap_or("Basic");
+            let what = format!("{}, {:?}", e.key, e.stage);
+            // Where the edit has its row.
+            let pages: &[Page] = match e.field() {
+                Some(_) if group_of(&e).is_some() => &[Page::Settings],
+                Some(_) => &[Page::Device],
+                None if e.key == "clock" => &[Page::Service, Page::Device],
+                None => &[Page::Service],
+            };
+            app.edit = Some(e);
+            for &page in pages {
+                app.page = page;
+                each_control_has_its_name(&ctx, &mut app, &format!("{page:?}, {what}"));
+            }
+        }
+    }
+
+    /// The result of a write and of a command is a live region, one node from Sent to the end, so
+    /// a screen reader reads out each new text of it; an edit not sent has none. While it is open
+    /// the page says once why its other buttons are off: by the result, else above the page.
+    #[test]
+    fn a_result_is_a_live_region_and_says_what_waits() {
+        use egui::accesskit::{Live, Role};
+        for lang in [Lang::En, Lang::Uk] {
+            let ctx = egui::Context::default();
+            theme::setup_fonts(&ctx);
+            let by = lang.t("Nothing else can be changed until", "Поки це не закрито,");
+            let above = lang.t("One change at a time.", "Лише одна зміна за раз.");
+            let fields = stages().into_iter().map(|(_, w, back)| written(w, back));
+            let commands = cmd_stages().into_iter().map(|(_, w)| cmd_written(w));
+            for (page, other, edits) in [
+                (Page::Settings, Page::Service, fields.collect::<Vec<_>>()),
+                (Page::Service, Page::Device, commands.collect()),
+            ] {
+                let mut app = App::with(lang, page, demo_hub(), Some(0));
+                app.group = group_of(&edits[0]).unwrap_or("Basic");
+                let regions = |app: &mut App| {
+                    let all = tree_ids(&ctx, app).into_iter();
+                    let of = |(_, n): &(_, egui::accesskit::Node)| {
+                        n.live() == Some(Live::Polite) && n.role() == Role::Status
+                    };
+                    all.filter(of).collect::<Vec<_>>()
+                };
+                assert_eq!(regions(&mut app).len(), 0);
+                let (mut ids, mut texts) = (Vec::new(), Vec::new());
+                for e in edits {
+                    let stage = format!("{:?}", e.stage);
+                    (app.page, app.edit) = (page, Some(e));
+                    let all = drawn(&ctx, &mut app);
+                    let live = regions(&mut app);
+                    assert_eq!(live.len(), 1, "{stage}");
+                    let text = live[0].1.label().expect("its text").to_string();
+                    assert!(all.lines().collect::<String>().contains(&text), "{text}: {all}");
+                    assert_eq!((all.matches(by).count(), all.matches(above).count()), (1, 0));
+                    (ids.push(live[0].0), texts.push(text));
+                    app.page = other;
+                    let all = drawn(&ctx, &mut app);
+                    assert_eq!((all.matches(by).count(), all.matches(above).count()), (0, 1));
+                }
+                assert!(ids.windows(2).all(|w| w[0] == w[1]), "{page:?}: one node: {ids:?}");
+                texts.dedup();
+                assert_eq!(texts.len(), ids.len(), "each stage has its text");
+            }
+        }
+    }
+
+    /// The tabs of the groups keep their place and the focus, whether the group shown has the sent
+    /// edit or says that it is elsewhere.
+    #[test]
+    fn the_group_tabs_stay_while_an_edit_is_sent() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        let (_, w, back) = stages().pop().expect("a stage");
+        app.edit = Some(written(w, back));
+        let mut tabs = |group| {
+            app.group = group;
+            let all = tree_ids(&ctx, &mut app).into_iter();
+            let all = all.filter(|(_, n)| n.role() == egui::accesskit::Role::Tab);
+            let at = |(id, n): (_, egui::accesskit::Node)| {
+                (id, n.label().unwrap_or_default().to_string(), n.bounds().map(|b| b.y0))
+            };
+            let mut all: Vec<_> = all.map(at).collect();
+            all.sort_by(|a, b| a.1.cmp(&b.1));
+            all
+        };
+        let own = tabs("Active Balancer");
+        assert!(own.len() > Page::ALL.len() + 5, "{own:?}");
+        assert_eq!(tabs("Voltage"), own);
+        assert_eq!(tabs("Active Balancer"), own);
     }
 
     /// Page Down, Page Up, End and Home scroll the Status page in the smallest window, whatever

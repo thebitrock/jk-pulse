@@ -37,7 +37,7 @@ that pin them.
 - The lock: while the edit is past Editing, no other row can start one, and Close appears only at a result
   (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back; without a link
   (`Edit::down`) it has Close too, and the row says that the value was not read back. Nothing is remembered
-  after Close.
+  after Close. The page says in a line that the rest waits (`window.md`, "For a screen reader").
 - A BMS that is not written to (`guard::speaks_ours`: older, unknown or not told yet): `settings::closed` asks
   the library with a write that is never sent, and Edit, Run, the emergency buttons and Sync are all off. The
   reason, `Closed::text`, stands above the page once (`closed_note`) and on each button's hover

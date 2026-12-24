@@ -129,7 +129,7 @@ fn extremes(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) -> bool {
         (l.t("Lowest cell", "Найнижча комірка"), "cell_min_index", of(|x| x.is_min)),
     ];
     let rows: Vec<_> = rows.into_iter().filter_map(|(n, key, x)| Some((n, key, x?))).collect();
-    let go = cells_row(ui, p, l, c, rows.is_empty());
+    let go = cells_row(ui, p, l, c, rows.is_empty(), false);
     for (i, (name, key, x)) in rows.iter().enumerate() {
         help::row(ui, p, l, name, key, i + 1 == rows.len(), |ui| {
             let n = format!("{}{} · {:.3} {}", l.t("#", "№"), x.n, x.volts, l.unit("V"));
@@ -201,9 +201,14 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
 }
 
 /// The cells row: the bars, the difference, «›», one button to the Cells page; true when clicked.
-fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool) -> bool {
+/// `more`: its «i», which a balancer's page has above, by the difference itself.
+fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool, more: bool) -> bool {
     let mut go = false;
-    help::row(ui, p, l, l.t("Cells", "Комірки"), "cell_delta", last, |ui| {
+    let help = |ui: &mut egui::Ui| match more {
+        true => help::button(ui, p, l, "cell_delta"),
+        false => {}
+    };
+    theme::row_after(ui, p, l.t("Cells", "Комірки"), last, help, |ui| {
         let parts = ui.scope(|ui| {
             ui.add(Label::new(RichText::new("›").size(18.0).color(p.muted)).selectable(false));
             value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
@@ -222,7 +227,7 @@ fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool) -> bool 
 
 /// The right card's rows; true when the cells row was clicked.
 fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
-    let go = cells_row(ui, p, l, c, false);
+    let go = cells_row(ui, p, l, c, false, true);
     help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
         let n = |v| or_dash(v, |n: f64| format!("{n:.1}"));
@@ -405,7 +410,7 @@ mod tests {
     fn the_small_cell_chart_is_one_button() {
         let c = model::cells(&(*TELEMETRY).into(), None);
         let n = each_shows_mouse_and_focus("the cells row", |ui, p| {
-            cells_row(ui, p, Lang::En, &c, true);
+            cells_row(ui, p, Lang::En, &c, true, true);
         });
         assert_eq!(n, 2);
     }

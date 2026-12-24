@@ -11,7 +11,10 @@ use super::edit::{Edit, Stage};
 use super::help;
 use super::i18n::Lang;
 use super::model::{older, sent};
-use super::settings::{self, Act, boxed, button, closed_note, confirm, lock, off, said, small};
+use super::settings::{
+    self, Act, boxed, called, close, closed_note, confirm, elsewhere_note, lock, off, result, said,
+    small,
+};
 use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
@@ -91,6 +94,7 @@ pub fn show(
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
     let mut act = None;
     closed_note(ui, p, l, d);
+    elsewhere_note(ui, p, l, (d, i), edit, |e| e.command().is_some());
     card(ui, p, |ui| {
         // Both commands are code 0x6B: its marks by the title (a pill cannot wrap in a row).
         ui.horizontal(|ui| {
@@ -208,7 +212,8 @@ fn command_row(
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            run = small(ui, p, l.t("Run…", "Виконати…"), lock);
+            let name = format!("{}: {}", l.t("Run", "Виконати"), l.t(c.label.0, c.label.1));
+            run = called(ui, &name, |ui| small(ui, p, l.t("Run…", "Виконати…"), lock));
             marks(ui, p, l, c, info);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 // The «i» right after the label, its room kept: a label wrapped on a narrow
@@ -296,7 +301,8 @@ pub(super) fn command(
                 if clock {
                     input = input.hint_text(l.t("now", "зараз"));
                 }
-                if ui.add_sized(vec2(w.max(60.0), 30.0), input).changed() {
+                let r = ui.add_sized(vec2(w.max(60.0), 30.0), input);
+                if r.accessible_name(l.t(cmd.label.0, cmd.label.1)).changed() {
                     e.understand(false, &[]);
                 }
                 // The reading the typed value replaces.
@@ -392,7 +398,7 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
             (t.into(), p.warn, p.warn_bg)
         }
     };
-    boxed(ui, text, fg, bg);
+    result(ui, p, l, text, (fg, bg));
     // 0x6B may toggle: what it did shows only in the time left.
     if e.result() && e.command().is_some_and(|c| c.code == 0x6B) {
         let check = l.t(
@@ -404,7 +410,7 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if e.result() && button(ui, p, l.t("Close", "Закрити")) {
+            if e.result() && close(ui, p, l, e) {
                 *act = Some(Act::Close);
             }
         });

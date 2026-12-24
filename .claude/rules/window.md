@@ -49,6 +49,25 @@ paths:
   asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
   and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.
 
+## For a screen reader
+
+- What can be pressed or typed into has a name of its own on its page: `called(ui, name, |ui| …)` names the
+  first widget it draws. A button that repeats says its row, "Connect: JK-TEST", the visible word first; the
+  same battery found by a search has "Connect from the search: …", the Close of a result "Close the edit: …".
+  A text field in `add_sized` is not `ui`'s own widget: `Response::accessible_name`.
+  `every_control_has_a_name_of_its_own` (`mod.rs`) goes over every page, group, kind of device and edit in both
+  languages, by `testing::each_control_has_its_name`: no control without a name, no two with the same.
+- A live region is `settings::status` (the notice of old data, the result of a write or a command): one node by a
+  name, read out when it comes and when the name changes, so nothing that counts goes into the name.
+- A chart is a `Role::Image` named by each line's last, least and greatest value (`charts::in_words`): only a
+  name, no line on the page.
+- A reason stands in a line, not only on a hover, which the keyboard cannot open: why a link is lost (under
+  its row, in place of it the failed connect's line, which has the same reason), why Show and Forget wait
+  (below the rows, so that nothing moves under the pointer), why Start of a recording is off, its file's path,
+  why nothing else can be changed while a sent edit is open (by its result, `settings::result`; above the
+  cards of a page or a group that does not have its row, `elsewhere_note`, under the group tabs: they keep their
+  place and the focus).
+
 ## The keyboard
 
 - What is pressed and has colours of its own (`fill`, `stroke`: egui then draws neither focus nor hover) gets its
@@ -177,8 +196,8 @@ with "at the search" on hover. Under a device's row, the last failed connect in 
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
 (`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it
 should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
-module or adapter as it is, blaming neither (a raw OS error can be lasting too), and that the details are
-on hover), the transport's text on hover. Never the library's name. Shots `connect-…`.
+module or adapter as it is, blaming neither (a raw OS error can be lasting too)), under it
+the transport's text in a muted line, unless the sentence says the same. Never the library's name. Shots `connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 

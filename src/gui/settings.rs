@@ -14,7 +14,8 @@ use super::model::{sent, value_of};
 use super::waiting;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{
-    self, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke, vec2,
+    self, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke,
+    UiBuilder, vec2,
 };
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
 use jkpulse::frame::{self, AckStatus, read_settings};
@@ -100,15 +101,19 @@ pub(super) fn locked(edit: &Option<Edit>, i: usize) -> Option<&Edit> {
 
 /// What a button the lock turns off says on hover: what to close first.
 pub(super) fn lock_text(l: Lang, e: &Edit) -> String {
-    let (what, name) = match (e.field(), e.command()) {
-        (Some(f), _) => (l.t("First close the write of", "Спершу закрийте запис"), label(l, f)),
+    let write = ("First close the write of", "Спершу закрийте запис");
+    of_edit(l, e, write, ("First close the command", "Спершу закрийте команду"))
+}
+
+/// What is said of a field's edit (`write`) or of a command's, and its row.
+fn of_edit(l: Lang, e: &Edit, write: (&str, &str), command: (&str, &str)) -> String {
+    match (e.field(), e.command()) {
+        (Some(f), _) => format!("{}: {}", l.t(write.0, write.1), label(l, f)),
         (_, Some(c)) => {
-            let name = l.t(c.label.0, c.label.1).into();
-            (l.t("First close the command", "Спершу закрийте команду"), name)
+            format!("{}: {}", l.t(command.0, command.1), l.t(c.label.0, c.label.1))
         }
-        _ => return String::new(),
-    };
-    format!("{what}: {name}")
+        _ => String::new(),
+    }
 }
 
 /// What device `d` speaks: as its link told it, else as its last info frame did (a new link has
@@ -161,6 +166,24 @@ pub(super) fn lock(l: Lang, d: &Device, i: usize, edit: &Option<Edit>) -> Option
 pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
     if let Some(c) = closed(d) {
         boxed(ui, c.text(l == Lang::Uk), p.warn, p.warn_bg);
+        ui.add_space(theme::GAP);
+    }
+}
+
+/// Above the cards of a page of device `i` that does not have the sent edit's row (`here`): why
+/// its buttons are off. Where the row is, `result` says it; a device that is only read has
+/// `closed_note`.
+pub(super) fn elsewhere_note(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    (d, i): (&Device, usize),
+    edit: &Option<Edit>,
+    here: impl Fn(&Edit) -> bool,
+) {
+    if let Some(e) = locked(edit, i).filter(|e| closed(d).is_none() && !here(e)) {
+        let one = l.t("One change at a time.", "Лише одна зміна за раз.");
+        boxed(ui, format!("{one} {}.", lock_text(l, e)), p.muted, p.card);
         ui.add_space(theme::GAP);
     }
 }
@@ -335,6 +358,8 @@ pub fn show(
     });
     ui.add_space(12.0);
     let rows = rows_of(now);
+    // Under the tabs: they keep their place and the focus.
+    elsewhere_note(ui, p, l, (d, i), edit, |e| rows.iter().any(|f| f.key == e.key));
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(now)).size(16.0).family(bold()).color(p.text));
@@ -349,7 +374,7 @@ pub fn show(
                     ui.add_space(6.0);
                 }
                 None => help::row(ui, p, l, &label(l, f), f.key, n + 1 == rows.len(), |ui| {
-                    if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
+                    if f.write.is_some() && change(ui, p, l, &label(l, f), lock.as_deref()) {
                         act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
                     let frame = frame_of(f, s, info);
@@ -381,19 +406,80 @@ pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) ->
     }
 }
 
-/// A row's "Edit" button, off while the window's sent edit (`lock`, its words) is open; true
-/// when clicked.
-pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, lock: Option<&str>) -> bool {
-    small(ui, p, l.t("Edit", "Змінити"), lock)
+/// `add`, whose first widget a screen reader names `name`: a button that repeats on the page says
+/// its row ("Connect: JK-TEST"), a field its label.
+pub(super) fn called<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.next_auto_id();
+    let r = add(ui);
+    ui.ctx().accesskit_node_builder(id, |n| n.set_label(name));
+    r
+}
+
+/// The "Edit" button of row `name`, off while the window's sent edit (`lock`, its words) is open;
+/// true when clicked.
+pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, name: &str, lock: Option<&str>) -> bool {
+    let t = l.t("Edit", "Змінити");
+    called(ui, &format!("{t}: {name}"), |ui| small(ui, p, t, lock))
+}
+
+/// `text` in a coloured box as a live region: a screen reader reads it out when it comes and
+/// when its `name` changes. `b`: where it stands.
+pub(super) fn status(
+    ui: &mut egui::Ui,
+    b: UiBuilder,
+    name: String,
+    text: String,
+    (fg, bg): (Color32, Color32),
+) {
+    use egui::accesskit::{Live, Role};
+    ui.scope_builder(b.accessibility_role(Role::Status).accessibility_label(name), |ui| {
+        let live = |ui: &egui::Ui, id, live| {
+            ui.ctx().accesskit_node_builder(id, |n| n.set_live(live));
+        };
+        live(ui, ui.unique_id(), Live::Polite);
+        let r = boxed(ui, text, fg, bg);
+        // It would take the region's from its parent.
+        live(ui, r.id, Live::Off);
+    });
+}
+
+/// The stage of a sent edit in words, read out (`status`), and why the page's other buttons are
+/// off until it is closed.
+pub(super) fn result(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    text: String,
+    colours: (Color32, Color32),
+) {
+    status(ui, UiBuilder::new(), text.clone(), text, colours);
+    let waits = l.t(
+        "Nothing else can be changed until this is closed.",
+        "Поки це не закрито, нічого іншого змінити не можна.",
+    );
+    note(ui, p, waits, 13.0);
+}
+
+/// The Close of `e`'s result, told from the window's own by its name; true when clicked.
+pub(super) fn close(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit) -> bool {
+    let write = ("Close the edit", "Закрити запис");
+    let name = of_edit(l, e, write, ("Close the command", "Закрити команду"));
+    called(ui, &name, |ui| button(ui, p, l.t("Close", "Закрити")))
 }
 
 /// A line in a coloured box, radius 8 (a warning, a stage).
-pub(super) fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
+pub(super) fn boxed(
+    ui: &mut egui::Ui,
+    text: String,
+    fg: Color32,
+    bg: Color32,
+) -> egui::Response {
     let fill = Frame::new().fill(bg).corner_radius(theme::R_BUTTON);
-    fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+    let label = |ui: &mut egui::Ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).size(13.5).color(fg));
-    });
+        ui.label(RichText::new(text).size(13.5).color(fg))
+    };
+    fill.inner_margin(Margin::symmetric(10, 6)).show(ui, label).inner
 }
 
 /// The row being edited, in the page's background colour. `reveal`: the Device page's Show of
@@ -450,7 +536,9 @@ pub(super) fn editing(
                 ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
                 let mut masked = f.secret;
                 if let Some((on, off)) = reveal.filter(|_| f.secret) {
-                    if small(ui, p, show_hide(l, *on), off) {
+                    let t = show_hide(l, *on);
+                    let see = format!("{t}: {}", label(l, f));
+                    if called(ui, &see, |ui| small(ui, p, t, off)) {
                         *on = !*on;
                     }
                     masked = !*on;
@@ -460,7 +548,7 @@ pub(super) fn editing(
                 let w = f32::min(w, ui.available_width()).max(60.0);
                 let input = egui::TextEdit::singleline(&mut e.text).password(masked);
                 let r = ui.add_sized(vec2(w, 30.0), input.align(Align2::LEFT_CENTER));
-                if r.changed() {
+                if r.accessible_name(label(l, f)).changed() {
                     e.typed();
                 }
             });
@@ -513,7 +601,9 @@ fn choose<'a>(
             t += &format!(" ({})", l.t("not offered by this BMS", "ця BMS цього не пропонує"));
         }
         let on = now == Some(Value::Num(n as f64));
-        let clicked = ui.radio(on, RichText::new(t).size(14.0).color(p.text)).clicked();
+        let name = format!("{}: {t}", label(l, f));
+        let t = RichText::new(t).size(14.0).color(p.text);
+        let clicked = called(ui, &name, |ui| ui.radio(on, t)).clicked();
         // One that is on already is chosen too.
         e.touched |= clicked;
         if clicked && !on {
@@ -609,9 +699,11 @@ pub(super) fn confirm(
         // Wrapped: in a narrow column the input goes below the request.
         ui.horizontal_wrapped(|ui| {
             let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
-            ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
+            let ask = format!("{ask} «{name}»");
+            ui.label(RichText::new(format!("{ask}:")).size(14.0).color(p.text));
             let input = egui::TextEdit::singleline(&mut e.typed_name);
-            ui.add_sized(vec2(180.0, 30.0), input.align(Align2::LEFT_CENTER));
+            let r = ui.add_sized(vec2(180.0, 30.0), input.align(Align2::LEFT_CENTER));
+            r.accessible_name(ask);
         });
     }
     ui.horizontal(|ui| {
@@ -780,12 +872,12 @@ fn outcome(
             }
         }
     };
-    boxed(ui, text, fg, bg);
+    result(ui, p, l, text, (fg, bg));
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Closed by the user once there is a result to see, never while it is awaited.
-            if e.result() && button(ui, p, l.t("Close", "Закрити")) {
+            if e.result() && close(ui, p, l, e) {
                 *act = Some(Act::Close);
             }
             // After any answer or none: the session's own read may go unanswered.

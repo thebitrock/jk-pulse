@@ -32,6 +32,9 @@ the text of its GitHub release.
 - The batteries used before are listed on the Devices page after a restart: Connect needs no search, Forget takes one off the list. Nothing connects by itself. The README says which file keeps this and what is in it.
 - An answer the program does not know is told as unknown, no longer as a refusal: the value read back decides, and of a command it says that nobody knows whether it was done.
 - A setting the BMS refused is read back by itself, in the window and by `set`, and its value stands beside the refusal.
+- A screen reader tells every button and field by its row or battery, reads out the result of a write and of a command, and says the last, least and greatest value of each chart.
+- While the result of a write or a command is open, the page says that nothing else can be changed until it is closed, and other pages say what to close first.
+- Why a link was lost, the details of a connect that failed for good, and the whole path of a CSV recording, stand in a line, no longer only under the mouse.
 - On a weak link on Windows a write that the BMS accepted is no longer told as not answered.
 - Editing a setting starts from fresh settings: older than 10 seconds, they are read again before Write can be pressed. If the BMS does not send them, the edit says how old they are and needs the tick "I understand".
 - When a setting was changed elsewhere meanwhile, the open edit shows the new value under "Was" and asks for the tick again.

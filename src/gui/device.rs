@@ -11,7 +11,8 @@ use super::i18n::Lang;
 use super::model::{older, value_of};
 use super::service;
 use super::settings::{
-    self, Act, change, closed_note, editing, label, off, show_hide, small, unknown,
+    self, Act, called, change, closed_note, editing, elsewhere_note, label, off, show_hide, small,
+    unknown,
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
@@ -166,7 +167,13 @@ pub fn show(
     let has_clock = sent || settings::closed(d).is_none();
     let ready = d.state == LinkState::Ready;
     let (off, lock) = (off(l, d, edit), settings::lock(l, d, i, edit));
+    // The Clock card's Sync and the fields of the info frame that have a row.
+    let here = |e: &Edit| {
+        let mine = |f: &Field| NAMES.contains(&f.key) || f.secret || f.group == "Device";
+        e.key == "clock" || e.field().is_some_and(mine)
+    };
     closed_note(ui, p, l, d);
+    elsewhere_note(ui, p, l, (d, i), edit, here);
     if unknown {
         tell_us(ui, p, l.t(
             "Please tell us about this BMS, with the model and the versions below:",
@@ -297,10 +304,13 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
             ui.add_space(6.0);
         }
         None => help::row(ui, p, l, &label(l, f), f.key, last, |ui| {
-            if f.write.is_some() && change(ui, p, l, cx.lock.as_deref()) {
+            let (name, lock) = (label(l, f), cx.lock.as_deref());
+            if f.write.is_some() && change(ui, p, l, &name, lock) {
                 cx.act = Some(Act::Start(Edit::new(i, f, &f.read(cx.info))));
             }
-            if f.secret && small(ui, p, show_hide(l, shown), down) {
+            let t = show_hide(l, shown);
+            let see = format!("{t}: {name}");
+            if f.secret && called(ui, &see, |ui| small(ui, p, t, down)) {
                 cx.toggle = Some(f.key);
             }
             let mut v = shown_value(l, f, cx.info, shown);
@@ -581,6 +591,27 @@ mod demo_tests {
             app.hub.devices[0].state = down.clone();
             logic(&mut app);
             assert!(!app.reveal.shown("bt_passcode"), "{down:?}");
+        }
+    }
+
+    /// Each button of the page says its row to a screen reader, on every kind of BMS.
+    #[test]
+    fn a_button_says_its_row() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for lang in [Lang::En, Lang::Uk] {
+            let others = older_hubs().into_iter().chain([("unknown", unknown_hub())]);
+            for (what, hub) in others.chain([("the usual", demo_hub())]) {
+                let mut app = App::with(lang, Page::Device, hub, Some(0));
+                each_control_has_its_name(&ctx, &mut app, what);
+            }
+        }
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let key = |k| label(Lang::En, field(k).expect("in the table"));
+        let (name, pass) = (key("bt_name"), key("bt_passcode"));
+        let all = controls(&tree(&ctx, &mut app));
+        for want in [format!("Edit: {name}"), format!("Edit: {pass}"), format!("Show: {pass}")] {
+            assert!(all.contains(&want), "{want}: {all:?}");
         }
     }
 }

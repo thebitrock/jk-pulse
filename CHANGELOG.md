@@ -3,7 +3,7 @@
 What is new in each release of JK Pulse, newest first. The part of a released version is put in front of
 the text of its GitHub release.
 
-## Unreleased
+## 0.3.0
 
 - **Alarms are seen on every page:** "⚠" and their number stand beside the battery's name, for the other connected batteries too, and a new alarm asks for attention even while the window is minimized.
 - **Old readings are told as old:** on every page once a battery has been silent for 5 seconds, after a lost link and after the computer slept. The emergency start never goes by them.

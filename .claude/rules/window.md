@@ -64,8 +64,9 @@ paths:
 - A reason stands in a line, not only on a hover, which the keyboard cannot open: why a link is lost (under
   its row, in place of it the failed connect's line, which has the same reason), why Show and Forget wait
   (below the rows, so that nothing moves under the pointer), why Start of a recording is off, its file's path,
-  why nothing else can be changed while a sent edit is open (by its result, `settings::result`; above a page
-  that does not have its row, `closed_note`).
+  why nothing else can be changed while a sent edit is open (by its result, `settings::result`; above the
+  cards of a page or a group that does not have its row, `elsewhere_note`, under the group tabs: they keep their
+  place and the focus).
 
 ## The keyboard
 

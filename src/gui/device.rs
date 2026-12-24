@@ -11,7 +11,8 @@ use super::i18n::Lang;
 use super::model::{older, value_of};
 use super::service;
 use super::settings::{
-    self, Act, called, change, closed_note, editing, label, locked, off, show_hide, small, unknown,
+    self, Act, called, change, closed_note, editing, elsewhere_note, label, off, show_hide, small,
+    unknown,
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
@@ -167,11 +168,12 @@ pub fn show(
     let ready = d.state == LinkState::Ready;
     let (off, lock) = (off(l, d, edit), settings::lock(l, d, i, edit));
     // The Clock card's Sync and the fields of the info frame that have a row.
-    let here = |e: &&Edit| {
+    let here = |e: &Edit| {
         let mine = |f: &Field| NAMES.contains(&f.key) || f.secret || f.group == "Device";
         e.key == "clock" || e.field().is_some_and(mine)
     };
-    closed_note(ui, p, l, d, locked(edit, i).filter(|e| !here(e)));
+    closed_note(ui, p, l, d);
+    elsewhere_note(ui, p, l, (d, i), edit, here);
     if unknown {
         tell_us(ui, p, l.t(
             "Please tell us about this BMS, with the model and the versions below:",

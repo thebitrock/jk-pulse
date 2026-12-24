@@ -12,7 +12,8 @@ use super::help;
 use super::i18n::Lang;
 use super::model::{older, sent};
 use super::settings::{
-    self, Act, boxed, called, close, closed_note, confirm, lock, off, result, said, small,
+    self, Act, boxed, called, close, closed_note, confirm, elsewhere_note, lock, off, result, said,
+    small,
 };
 use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
@@ -92,7 +93,8 @@ pub fn show(
     let gate = |key| toggle_why(l, key, left_now);
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
     let mut act = None;
-    closed_note(ui, p, l, d, settings::locked(edit, i).filter(|e| e.command().is_none()));
+    closed_note(ui, p, l, d);
+    elsewhere_note(ui, p, l, (d, i), edit, |e| e.command().is_some());
     card(ui, p, |ui| {
         // Both commands are code 0x6B: its marks by the title (a pill cannot wrap in a row).
         ui.horizontal(|ui| {

@@ -272,7 +272,7 @@ struct Shot {
     small: bool,
     /// The Settings page's edit (its group shown).
     edit: Option<Edit>,
-    /// The Settings group shown, when no edit says.
+    /// The Settings group shown; without one, the edit's.
     group: Option<&'static str>,
     /// Drawn as maximized (the restore button, no border).
     max: bool,
@@ -298,6 +298,8 @@ struct Shot {
     closing: bool,
     /// A save dialog that never appeared (`no-dialog-…`).
     no_dialog: bool,
+    /// The save dialog of a recording is open.
+    saving: bool,
     /// The demo device's last failed connect (`connect-…`): a lasting one leaves it off, a
     /// passing one lost, trying again in 9 s.
     connect_error: Option<jkpulse::hub::ConnectError>,
@@ -417,7 +419,7 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the marks of two
 /// batteries' faults (`alarm-…`), at both sizes; the batteries of an earlier run
 /// (`remembered-…`), at both sizes; the reasons in a line (`lost-…`, `connect-other-…`, `rec-…`,
-/// `result-…`, `held-…`), at both sizes; the Settings page
+/// `result-…`, `held-…`, `saving-…`), at both sizes; the Settings page
 /// with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
@@ -467,6 +469,7 @@ fn shot_list() -> Vec<Shot> {
             twins: false,
             closing: false,
             no_dialog: false,
+            saving: false,
             connect_error: None,
             back: 0,
         }
@@ -680,7 +683,15 @@ fn shot_list() -> Vec<Shot> {
                 Some(written(w, back))
             };
             v.push(Shot { edit: done(), ..on("result-", Page::Settings, Vector) });
-            v.push(Shot { edit: done(), ..on("held-", Page::Service, Vector) });
+            for page in [Page::Service, Page::Device] {
+                v.push(Shot { edit: done(), ..on("held-", page, Vector) });
+            }
+            let other = on("held-", Page::Settings, Vector);
+            v.push(Shot { edit: done(), group: Some("Voltage"), ..other });
+            // Show waits for the answer to a write; Start for the file, in the save dialog.
+            let two = Shot { devices: 2, ..on("held-", Page::Devices, Vector) };
+            v.push(Shot { edit: Some(written(None, None)), ..two });
+            v.push(Shot { saving: true, ..on("saving-", Page::Charts, Vector) });
         }
     }
     // Why a connect failed, under the device's row: a module this program cannot use (the hub
@@ -969,6 +980,11 @@ impl App {
             self.record_error = s.no_dialog.then(|| {
                 (0, io::Error::new(io::ErrorKind::Unsupported, "no save dialog appeared"))
             });
+            self.save = s.saving.then(|| {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::mem::forget(tx); // no answer comes: the dialog stays open
+                (0, rx, Instant::now())
+            });
             self.search = s.scan.search();
             ctx.set_theme(s.theme);
             if s.small {
@@ -976,6 +992,10 @@ impl App {
             } else if s.wide {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1600.0, 900.0)));
             }
+        }
+        // The page just opened shows the edit's group: the shot's own a frame later, as by a click.
+        if let (1, Some(g)) = (t, s.group) {
+            self.group = g;
         }
         let clock = s.page == Page::Device && !matches!(s.data, Data::Older | Data::Unknown);
         if let Some(d) = self.hub.devices.first_mut().filter(|_| clock) {

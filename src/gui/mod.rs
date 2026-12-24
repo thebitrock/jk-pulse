@@ -1342,6 +1342,32 @@ mod tests {
         }
     }
 
+    /// The tabs of the groups keep their place and the focus, whether the group shown has the sent
+    /// edit or says that it is elsewhere.
+    #[test]
+    fn the_group_tabs_stay_while_an_edit_is_sent() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        let (_, w, back) = stages().pop().expect("a stage");
+        app.edit = Some(written(w, back));
+        let mut tabs = |group| {
+            app.group = group;
+            let all = tree_ids(&ctx, &mut app).into_iter();
+            let all = all.filter(|(_, n)| n.role() == egui::accesskit::Role::Tab);
+            let at = |(id, n): (_, egui::accesskit::Node)| {
+                (id, n.label().unwrap_or_default().to_string(), n.bounds().map(|b| b.y0))
+            };
+            let mut all: Vec<_> = all.map(at).collect();
+            all.sort_by(|a, b| a.1.cmp(&b.1));
+            all
+        };
+        let own = tabs("Active Balancer");
+        assert!(own.len() > Page::ALL.len() + 5, "{own:?}");
+        assert_eq!(tabs("Voltage"), own);
+        assert_eq!(tabs("Active Balancer"), own);
+    }
+
     /// Page Down, Page Up, End and Home scroll the Status page in the smallest window, whatever
     /// has the focus and on a device that is only read; not while a text is typed.
     #[test]

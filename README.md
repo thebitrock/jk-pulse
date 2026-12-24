@@ -132,6 +132,7 @@ jkpulse                               the window
 jkpulse scan                          the JK-BMS devices in range: name, RSSI, id
 jkpulse keys                          every field key and command
 jkpulse keys KEY                      one key's help, range, write guard, register and code
+jkpulse --version                     the version of this program
 jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04), then device
                                       info and settings, a line each: `key = value`,
                                       a code with its name: `port_switch = 0 (CAN)`; the
@@ -163,7 +164,11 @@ and end with the reason. `jkpulse --help` has the rest.
   match, otherwise the command lists what it saw and does nothing. `info`, `get` and `watch` stop
   scanning as soon as the device is heard, so a second one with the same name may go unseen (use
   the id then); `set` and `cmd` listen the whole 20 s and refuse a name heard twice.
-- `VALUE` takes `,` or `.` as the decimal point, and the unit may follow (`3,6` or `3.6V`).
+- `VALUE` takes `,` or `.` as the decimal point and `-` or `−` as the minus sign, and the unit may
+  follow, in English or in Ukrainian (`3,6`, `3.6V` or `3,6В`). Another unit is refused, never
+  converted. `jkpulse keys` lists the units of the fields; a calibration's unit is in its name. A
+  value with a space in it goes in quotes. The value of a command is a whole number, without `,`
+  and `.` (`53200`, not `53,200`).
 - What a BMS does not send (an older one sends less) is never printed as 0: `info` and `watch` leave
   it out, and `get` of it prints nothing and fails.
 - A cell that is not there is sent, as 0.000 V (from 17 on with a 16-cell device): `get` and the CSV
@@ -173,7 +178,10 @@ and end with the reason. `jkpulse --help` has the rest.
   exit status 1; `watch`, `get` of a reading, `set` and `cmd` end with the reason and 1 too. Please
   [tell us about it](https://github.com/thebitrock/jk-pulse/issues): the model, the versions and the
   reason, without the device's Bluetooth name and address.
-- Passcodes stay masked except in `info --show-passcodes`.
+- Passcodes stay masked except in `info --show-passcodes`. A new passcode typed as an argument
+  stays in the shell's history and shows in the list of processes. With `-` as the value `set`
+  reads it from the standard input instead, one line:
+  `jkpulse set NAME bt_passcode - --confirm bt_passcode`.
 - `info`, `get`, `set` and `cmd` try a failing connect up to 4 times, 2 s apart (a weak signal often
   kills the first seconds of a link); `watch` keeps trying until Ctrl-C. A `NAME` that matches no
   device or several ends any of them at once, and so does a module this program cannot use (it
@@ -236,8 +244,8 @@ overwritten. `watch` makes it with the first row, so one that found no battery l
 ### 🤝 Contributing
 
 - **Bug reports:** open an issue with what you did, what you expected and what happened, the BMS's
-  model and firmware (the Overview shows them) and your system. Leave out your BMS's serial number
-  and passcodes, its Bluetooth name and address.
+  model and firmware (the Overview shows them), the version of JK Pulse (`jkpulse --version`) and
+  your system. Leave out your BMS's serial number and passcodes, its Bluetooth name and address.
 - **Other JK models and firmware:** the most useful reports. Tell us how reading works on yours, and
   what a write or a command did on a battery you can afford to experiment with.
 - **Windows and macOS:** tell us how scanning, connecting and reading work on your computer.
@@ -350,6 +358,7 @@ jkpulse scan                          пристрої JK-BMS поруч: наз
 jkpulse keys                          усі ключі полів і команди
 jkpulse keys KEY                      довідка про ключ, його межі, захист запису,
                                       регістр і код
+jkpulse --version                     версія програми
 jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (або JK02_24S, JK04), далі дані
                                       пристрою й налаштування, по рядку `ключ = значення`,
                                       код із назвою: `port_switch = 0 (CAN)`; значення —
@@ -383,8 +392,11 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   `get` і `watch` припиняють пошук, щойно почують пристрій, тож другий з тією самою назвою може
   лишитися непоміченим (тоді вкажіть ідентифікатор); `set` і `cmd` слухають усі 20 с і
   відмовляються від назви, почутої двічі.
-- `VALUE` приймає `,` або `.` як десятковий знак, після числа може стояти одиниця (`3,6` або
-  `3.6V`).
+- `VALUE` приймає `,` або `.` як десятковий знак і `-` або `−` як мінус, а після числа може стояти
+  одиниця, англійською чи українською (`3,6`, `3.6V` або `3,6В`). Іншу одиницю команда відхиляє й
+  ніколи не перераховує. Одиниці полів показує `jkpulse keys`, одиниця калібрування стоїть у його
+  назві. Значення з пробілом беріть у лапки. Значення команди — ціле число, без `,` і `.` (`53200`,
+  а не `53,200`).
 - Те, чого BMS не надсилає (старіші надсилають менше), ніколи не друкується як 0: `info` і `watch`
   це пропускають, а `get` такого поля нічого не друкує й завершується помилкою.
 - Комірку, якої немає, BMS надсилає як 0.000 V (на пристрої з 16 комірками — від 17-ї): так її
@@ -394,7 +406,10 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   показника, `set` і `cmd` теж завершуються цією причиною й кодом 1. Будь ласка,
   [напишіть нам про неї](https://github.com/thebitrock/jk-pulse/issues): модель, версії й причина, без
   назви пристрою в Bluetooth і його адреси.
-- Паролі приховано скрізь, крім `info --show-passcodes`.
+- Паролі приховано скрізь, крім `info --show-passcodes`. Новий пароль, набраний у самій команді,
+  лишається в історії оболонки, і його видно у списку процесів. Якщо замість значення поставити
+  `-`, `set` прочитає пароль зі стандартного вводу, одним рядком:
+  `jkpulse set NAME bt_passcode - --confirm bt_passcode`.
 - `info`, `get`, `set` і `cmd` пробують невдале з'єднання до 4 разів з інтервалом 2 с (слабкий
   сигнал часто обриває перші секунди зв'язку); `watch` пробує до Ctrl-C. `NAME`, якому не
   відповідає жоден пристрій або відповідають кілька, завершує будь-яку з них одразу, як і модуль,
@@ -460,8 +475,8 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 ### 🤝 Як долучитися
 
 - **Повідомлення про помилки:** відкрийте issue: що ви зробили, чого чекали й що сталося, модель і
-  прошивка BMS (їх видно на «Огляді») та ваша система. Не додавайте серійний номер і паролі своєї
-  BMS, її назву в Bluetooth і адресу.
+  прошивка BMS (їх видно на «Огляді»), версія JK Pulse (`jkpulse --version`) та ваша система. Не
+  додавайте серійний номер і паролі своєї BMS, її назву в Bluetooth і адресу.
 - **Інші моделі та прошивки JK:** такі повідомлення найкорисніші. Розкажіть, як працює читання на
   вашій і що зробив запис чи команда на батареї, з якою можна експериментувати.
 - **Windows і macOS:** розкажіть, як на вашому комп'ютері працюють пошук, з'єднання й читання.

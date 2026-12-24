@@ -254,6 +254,7 @@ pub fn unit_uk(unit: &str) -> &str {
         "Ah" => "А·год",
         "mV" => "мВ",
         "mA" => "мА",
+        "mAh" => "мА·год",
         "mΩ" => "мОм",
         "µs" => "мкс",
         "s" => "с",
@@ -354,6 +355,33 @@ fn with_unit(n: f64, unit: &str) -> String {
     }
 }
 
+/// A number typed for `key`, whose value is in `unit` and goes in steps of `scale`: `,` or `.` as
+/// the decimal point, `-` or the `−` our texts show, and after it, optionally, the unit as either
+/// language writes it (any case, spaces allowed). Another unit is refused, never converted, and so
+/// is a number between two steps (it would be rounded).
+fn number(key: &str, s: &str, unit: &str, scale: f64) -> Result<f64, String> {
+    // Strip on the lowercased copy: lowercasing may change a string's byte length.
+    let t = s.trim().to_lowercase();
+    let units = [unit, unit_uk(unit)];
+    let bare = units.iter().find_map(|u| t.strip_suffix(&u.to_lowercase())).unwrap_or(&t);
+    let n = match bare.trim().replace('−', "-").replace(',', ".").parse::<f64>() {
+        Ok(n) if n.is_finite() => n,
+        _ if unit.is_empty() => {
+            return Err(format!("{key}: {s:?} is not a number (it has no unit)"));
+        }
+        _ => return Err(format!("{key}: {s:?} is not a number in {unit}")),
+    };
+    if !whole(to_raw(n, scale)) {
+        let comma = if s.contains(',') { " (`,` is the decimal point)" } else { "" };
+        return Err(format!(
+            "{key}: {} is not a whole number of steps of {}{comma}",
+            with_unit(n, unit),
+            with_unit(scale, unit)
+        ));
+    }
+    Ok(n)
+}
+
 /// One request with `v` in raw units (`v` / `scale`). A value between two steps, or one the
 /// encoding cannot hold, is an error: never rounded or cut to fit.
 fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> {
@@ -431,35 +459,26 @@ pub struct Field {
 }
 
 impl Field {
-    /// A typed value: text as is; a number with `,` or `.` as the decimal point and, optionally,
-    /// the field's unit after it (any case, spaces allowed). A number between two steps of the
-    /// field (it would be rounded) is refused, and so is a switch value other than 0 or 1.
+    /// A typed value, for a write: text as is; a number as `number` takes it, with the field's
+    /// unit. A switch value other than 0 or 1 is refused, and before anything else is a field
+    /// that is read only.
     pub fn parse(&self, s: &str) -> Result<Value, String> {
+        let w = self.writes()?;
         if let Text(_) = self.kind {
             text_ok(s)?;
-            if self.write.as_ref().is_some_and(|w| w.enc == Enc::Date) {
+            if w.enc == Enc::Date {
                 date_ok(s)?;
             }
             return Ok(Value::Text(s.into()));
         }
-        // Strip on the lowercased copy: lowercasing may change a string's byte length.
-        let t = s.trim().to_lowercase();
-        let t = t.strip_suffix(&self.unit.to_lowercase()).unwrap_or(&t);
-        let n = match t.trim().replace(',', ".").parse::<f64>() {
-            Ok(n) if n.is_finite() => n,
-            _ => return Err(format!("{}: {s:?} is not a number", self.key)),
-        };
-        if self.kind != F32 && !whole(to_raw(n, self.scale)) {
-            let comma = if s.contains(',') { " (`,` is the decimal point)" } else { "" };
-            return Err(format!(
-                "{}: {} is not a whole number of steps of {}{comma}",
-                self.key,
-                with_unit(n, self.unit),
-                with_unit(self.scale, self.unit)
-            ));
-        }
+        let n = number(self.key, s, self.unit, self.scale)?;
         self.switch_ok(n)?;
         Ok(Value::Num(n))
+    }
+
+    /// How the field is written, or that it is not.
+    fn writes(&self) -> Result<&Write, String> {
+        self.write.as_ref().ok_or_else(|| format!("{} is read only", self.key))
     }
 
     /// A switch (a `Bit` field, or a `Flag` write such as a MOS enable) takes only 0 or 1,
@@ -487,7 +506,7 @@ impl Field {
     /// The write request for `v` (in shown units). Never clamps: a value outside the range is
     /// sent as typed (see `warnings`); a value no step or switch can hold is refused.
     pub fn request(&self, v: &Value) -> Result<Request, String> {
-        let w = self.write.as_ref().ok_or_else(|| format!("{} is read only", self.key))?;
+        let w = self.writes()?;
         if let &Value::Num(n) = v {
             self.switch_ok(n)?;
         }
@@ -644,7 +663,7 @@ pub fn protocol_byte(info: &[u8; 300]) -> u8 {
 /// ```compile_fail
 /// // A row of one's own: write 0x01 would go with length 0.
 /// let c = jkpulse::fields::Command {
-///     key: "mine", code: 0x01, enc: None, label: ("", ""), verified: false,
+///     key: "mine", code: 0x01, enc: None, unit: "", label: ("", ""), verified: false,
 /// };
 /// let _ = jkpulse::fields::command_request(&c, None);
 /// ```
@@ -655,16 +674,35 @@ pub struct Command {
     pub code: u8,
     /// The value's encoding; `None` = no value.
     pub enc: Option<Enc>,
+    /// The unit its value is typed in, as the label names it; "" = none.
+    pub unit: &'static str,
     /// (English, Ukrainian); a value's unit is named here.
     pub label: (&'static str, &'static str),
     /// The encoding was exercised on a device: sent over Bluetooth and answered.
     pub verified: bool,
 }
 
+impl Command {
+    /// A typed value: a number as a field's (`number`), whole, with the command's unit. A `,` or
+    /// `.` in it is refused: `53,000` meant as thousands would go as 53, and unlike a field's new
+    /// value a command's is not shown before it goes.
+    pub fn parse(&self, s: &str) -> Result<Value, String> {
+        if self.enc.is_none() {
+            return Err(format!("{} takes no value", self.key));
+        }
+        let n = number(self.key, s, self.unit, 1.0)?;
+        if s.contains([',', '.']) {
+            let how = "write the whole number without `,` and `.`";
+            return Err(format!("{}: {s:?} can be read two ways: {how}", self.key));
+        }
+        Ok(Value::Num(n))
+    }
+}
+
 /// 2020-01-01 00:00 UTC+8 as unix time: the app's clock value is unix time minus this.
 pub const CLOCK_EPOCH: f64 = 1_577_808_000.0;
 
-/// The request for `c`, with `v` in the unit its label names (unix seconds for `clock`). A
+/// The request for `c`, with `v` in its unit (unix seconds for `clock`). A
 /// command without a value goes with length 0, as the app sends it.
 pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String> {
     match (c.key, c.enc, v) {
@@ -681,7 +719,8 @@ pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String
     }
 }
 
-const CMD: Command = Command { key: "", code: 0, enc: None, label: ("", ""), verified: false };
+const CMD: Command =
+    Command { key: "", code: 0, enc: None, unit: "", label: ("", ""), verified: false };
 
 #[rustfmt::skip]
 pub static COMMANDS: &[Command] = &[
@@ -707,17 +746,17 @@ pub static COMMANDS: &[Command] = &[
             "Увімкнути аварійний пуск (в обхід захисту)"), ..CMD },
     Command { key: "emergency_off", code: 0x6B,
         label: ("Emergency start off", "Вимкнути аварійний пуск"), ..CMD },
-    Command { key: "voltage_calibration", code: 0x64, enc: Some(Enc::U32),
+    Command { key: "voltage_calibration", code: 0x64, enc: Some(Enc::U32), unit: "mV",
         label: ("Voltage calibration: the real pack voltage, mV",
             "Калібрування напруги: справжня напруга батареї, мВ"), ..CMD },
-    Command { key: "current_calibration", code: 0x67, enc: Some(Enc::U32),
+    Command { key: "current_calibration", code: 0x67, enc: Some(Enc::U32), unit: "mA",
         label: ("Current calibration: the real current, mA (0 with no current)",
             "Калібрування струму: справжній струм, мА (0 без струму)"), ..CMD },
-    Command { key: "soc_calibration", code: 0x6E, enc: Some(Enc::Byte),
+    Command { key: "soc_calibration", code: 0x6E, enc: Some(Enc::Byte), unit: "%",
         label: ("SOC calibration, %", "Калібрування SOC, %"), ..CMD },
-    Command { key: "soh_calibration", code: 0x6F, enc: Some(Enc::Byte),
+    Command { key: "soh_calibration", code: 0x6F, enc: Some(Enc::Byte), unit: "%",
         label: ("SOH calibration, %", "Калібрування SOH, %"), ..CMD },
-    Command { key: "cycle_capacity_calibration", code: 0x70, enc: Some(Enc::U32),
+    Command { key: "cycle_capacity_calibration", code: 0x70, enc: Some(Enc::U32), unit: "mAh",
         label: ("Cycle capacity calibration, mAh", "Калібрування циклової ємності, мА·год"),
         ..CMD },
     Command { key: "heater_test", code: 0x6D,
@@ -1790,6 +1829,19 @@ mod tests {
         );
     }
 
+    /// A command's unit is the one its label names, in both languages; only the clock's number,
+    /// unix seconds, has none.
+    #[test]
+    fn a_commands_unit_stands_in_its_label() {
+        for c in COMMANDS.iter().filter(|c| c.enc.is_some()) {
+            assert_eq!(c.unit.is_empty(), c.key == "clock", "{}", c.key);
+            if !c.unit.is_empty() {
+                assert!(c.label.0.contains(&format!(", {}", c.unit)), "{}", c.key);
+                assert!(c.label.1.contains(&format!(", {}", unit_uk(c.unit))), "{}", c.key);
+            }
+        }
+    }
+
     #[test]
     fn parse_accepts_comma_and_unit() {
         let f = field("cell_ovp").unwrap();
@@ -1798,6 +1850,52 @@ mod tests {
         }
         for s in ["", "3.6 A", "nan", "inf", "3.6.1"] {
             assert!(f.parse(s).is_err(), "{s}");
+        }
+    }
+
+    /// The fields a number is typed for, those with a unit.
+    fn measured() -> impl Iterator<Item = &'static Field> {
+        FIELDS.iter().filter(|f| f.write.is_some() && !f.unit.is_empty())
+    }
+
+    /// What our own texts show can be typed: the minus sign `−` and the unit as either language
+    /// writes it.
+    #[test]
+    fn parse_takes_what_our_texts_show() {
+        for f in measured() {
+            for unit in [f.unit, unit_uk(f.unit)] {
+                for s in [format!("−1 {unit}"), format!("-1{}", unit.to_lowercase())] {
+                    assert_eq!(f.parse(&s), Ok(Value::Num(-1.0)), "{}: {s}", f.key);
+                }
+            }
+        }
+        assert_eq!(field("cell_ovp").unwrap().parse("3,6 В"), Ok(Value::Num(3.6)));
+        assert_eq!(req("charge_utp", "−10,5 °C"), req("charge_utp", "-10.5"));
+    }
+
+    /// Another unit is refused, never converted by guess, and the message names the one expected:
+    /// `5 V` for a current, `3600 mV` for volts, each unit there is for each field.
+    #[test]
+    fn another_unit_is_refused() {
+        let known = FIELDS.iter().map(|f| f.unit).chain(["mA", "mAh", "kW", "Ω"]);
+        let known: Vec<&str> = known.filter(|u| !u.is_empty()).collect();
+        for f in measured() {
+            for unit in known.iter().filter(|u| **u != f.unit) {
+                for s in [format!("5 {unit}"), format!("5{}", unit_uk(unit))] {
+                    let e = Err(format!("{}: {s:?} is not a number in {}", f.key, f.unit));
+                    assert_eq!(f.parse(&s), e);
+                }
+            }
+        }
+        let e = field("cell_count").unwrap().parse("16 V").unwrap_err();
+        assert_eq!(e, "cell_count: \"16 V\" is not a number (it has no unit)");
+    }
+
+    /// A field that cannot be written says so whatever is typed for it.
+    #[test]
+    fn read_only_is_said_before_the_value() {
+        for s in ["abc", "50", ""] {
+            assert_eq!(field("soc").unwrap().parse(s), Err("soc is read only".into()), "{s:?}");
         }
     }
 

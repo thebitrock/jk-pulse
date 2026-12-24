@@ -238,7 +238,7 @@ impl Edit {
         let value = match c.enc {
             None => Ok(None),
             Some(_) if c.key == "clock" && typed.is_empty() => Ok(None),
-            Some(_) => crate::number(typed).map(Some),
+            Some(_) => c.parse(typed).map(Some),
         };
         // Never rounded, never cut to fit: the request must carry it as typed.
         let value = value.and_then(|v| self.request(v.as_ref()).map(|_| v));
@@ -660,6 +660,59 @@ mod tests {
         let v = check(&e).value.unwrap();
         assert_eq!(v, Some(Value::Num(1_797_760_633.0)));
         assert_eq!(&e.request(v.as_ref()).unwrap().bytes()[6..10], &219_952_633u32.to_le_bytes());
+    }
+
+    /// What is typed with `−` or a unit gives the value the line "becomes" shows, in either
+    /// language, and it is the one sent and looked for in the read-back.
+    #[test]
+    fn a_unit_or_a_minus_sign_gives_the_value_shown() {
+        use crate::gui::{i18n::Lang, settings::shown};
+        for (key, text, as_plain, becomes) in [
+            ("charge_utp", "−10", "-10", "−10.0 °C"),
+            ("cell_ovp", "3,65 В", "3.65", "3.650 В"),
+            ("cell_ovp", "3.65V", "3.65", "3.650 В"),
+        ] {
+            let (e, plain) = (edit(key, text), edit(key, as_plain));
+            let (v, want) = (check(&e).value.unwrap(), check(&plain).value.unwrap());
+            assert_eq!(e.request(v.as_ref()), plain.request(want.as_ref()), "{text}");
+            assert_eq!(shown(Lang::Uk, e.field().unwrap(), &v.unwrap()), becomes, "{text}");
+        }
+        let (mut e, code) = written("0,011 В");
+        e.on_write(&WriteState::Answered { code, status: Accepted, certain: true });
+        e.on_frame(&settings_with(DELTA, 11));
+        assert_eq!(e.stage, Stage::Done { read_back: Value::Num(0.011), matches: true });
+        assert!(check(&edit("cell_ovp", "3650 мВ")).value.is_err(), "never converted");
+    }
+
+    /// A command's value may carry the unit its label names, as either language writes it, and
+    /// goes as the bare number would; another unit is refused.
+    #[test]
+    fn a_command_takes_the_unit_of_its_label() {
+        for (key, text, number) in [
+            ("voltage_calibration", "53200 мВ", Some("53200")),
+            ("voltage_calibration", "53200mV", Some("53200")),
+            ("voltage_calibration", "53.2 V", None),
+            ("voltage_calibration", "53 V", None),
+            // Meant as thousands, and it would go as 53 with nothing to show it.
+            ("voltage_calibration", "53,000 mV", None),
+            ("voltage_calibration", "53.000 мВ", None),
+            ("voltage_calibration", "53,000", None),
+            ("voltage_calibration", "53 000 мВ", None),
+            ("current_calibration", "5000 мА", Some("5000")),
+            ("current_calibration", "5 A", None),
+            ("current_calibration", "5 А", None),
+            ("soc_calibration", "80 %", Some("80")),
+            ("cycle_capacity_calibration", "280000 мА·год", Some("280000")),
+            ("cycle_capacity_calibration", "280 Ah", None),
+            ("clock", "1797760633 V", None),
+        ] {
+            let value = |text: &str| {
+                let mut e = cmd(key);
+                e.text = text.into();
+                check(&e).value.map(|v| e.request(v.as_ref()).unwrap())
+            };
+            assert_eq!(value(text).ok(), number.map(|n| value(n).unwrap()), "{key} {text}");
+        }
     }
 
     /// A command reads nothing back: its answer is its result, and the link dropping before

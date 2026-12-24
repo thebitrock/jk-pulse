@@ -6,6 +6,12 @@ the text of its GitHub release.
 ## Unreleased
 
 - Windows: the program no longer needs Microsoft's Visual C++ runtime to be installed.
+- A value can be typed as the program shows it, in the window and on the command line: `−10`, `3,6 В`, a calibration with its unit (`53200 mV`). Another unit is refused, never converted.
+- The command line says in one line what is wrong with a command, and shows that command's usage. An option that does not belong to the command is refused, no longer ignored.
+- `jkpulse --version` prints the version.
+- `jkpulse set NAME bt_passcode -` reads the new passcode from the standard input: typed as an argument it stays in the shell's history and shows in the list of processes.
+- `set` and `cmd` say that they are looking for the device, which takes 20 seconds.
+- `jkpulse keys | head -1` and an argument that is not UTF-8 no longer end in a crash.
 
 ## 0.2.0
 

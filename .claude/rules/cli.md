@@ -1,14 +1,24 @@
 ---
 paths:
   - "src/main.rs"
+  - "tests/cli.rs"
 ---
 
 # The CLI (`main.rs`)
 
 - `jkpulse` with no arguments opens the window; otherwise `scan | keys [KEY] | info NAME [--show-passcodes] |
   watch NAME [--csv FILE] | get NAME KEY... | set NAME KEY VALUE [--confirm KEY] [--service NAME] |
-  cmd NAME KEY [VALUE] [--confirm KEY] --service NAME`. `--help` prints the usage; keep it, README and this
-  file in step when a command changes.
+  cmd NAME KEY [VALUE] [--confirm KEY] --service NAME`. `--help` prints the usage, `--version` the version;
+  keep the usage, README and this file in step when a command changes.
+- `USAGE` is also what a command line is judged by: `usage` takes a command's own lines from it, an option
+  they do not name is refused (`run`), and so is a wrong number of arguments (`miscounted`). So a new option
+  or argument goes into those lines, in their form: names in capitals, `[…]` for what may be left out, two
+  spaces before the explanation. What is wrong is one line, then that usage (`wrong`). Too many arguments
+  and one that is not UTF-8 are told without repeating them: one may be a passcode.
+- For a passcode (`Field::secret`) `-` is one line of the standard input (`typed_for`), read before the
+  search; a space at an end of it is refused, as nothing would show it. Of any other field `-` is the value.
+- A line goes to stdout through `print` and to stderr through `note`, never `println!` / `eprintln!`: those
+  panic when nobody reads them (`| head -1`). `print` ends the program then, quietly, with 1; `note` goes on.
 - NAME is the advertised name or the id `scan` shows; exactly one device must match (`set` and `cmd` listen
   the whole 20 s and refuse a name heard twice). A failing connect is tried 4 times, 2 s apart; `watch`
   retries until Ctrl-C. A lasting failure (`link::lasting`: `ErrorKind::Unsupported`, a module this
@@ -41,6 +51,8 @@ paths:
   masked except in `info --show-passcodes`, which only the user runs (never in a session's transcript).
 - Exit status 0 only on success: for `set`, the BMS accepted and the value read back (in whole steps) is the
   one written; for `cmd`, the BMS accepted and that answer is sure to be the command's.
+- What only a process shows (its streams, exit status, arguments) is tested in `tests/cli.rs`, which runs the
+  program with Bluetooth switched off; never without an argument, that opens the window.
 - The commands that reach a battery take a `Radio` (the scan and the link: `Bluetooth`, or a test's `Air`)
   and an `Out` (stdout, or a test's list): a new one takes them too, never `bt::` or `println!`. Its test types
   the whole line: `typed("set JK-TEST …", &[vectors("v19.30")])` gives what was printed, how it ended and each

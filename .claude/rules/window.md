@@ -29,6 +29,22 @@ paths:
   their ids whether it is there or not (`skip_ahead_auto_ids`): a field typed into keeps the focus.
 - A page with nothing to show yet says so by `waiting`, which knows a device that is off.
 
+## Alarms
+
+- `model::alarms` reads both alarm words (0x12A0 and 0x12C2, `user_alarms_2`), with the library's names
+  (`Field::word`), "bit 9" for a bit without one. A fault both words name alike, in either language, counts
+  once. "Fully charged" is a state, not a fault. No word sent (JK04) is `None`: no mark, «—».
+- `model::faults(d)`: what the marks count; none of a device that is off or of an unknown protocol. The
+  marks (`bar.rs`, `Faults`, `mark`): "⚠ N" beside the name of the battery shown, in the bar and in its
+  row on Devices; "⚠ name" for each other battery, on a line of its own in the bar (at 1152 pt the
+  Ukrainian tabs leave it no room). A click opens that battery's Status by `App::switch`, so a write that
+  waits holds it. Readings that are not live (`old_data`) make a mark grey, with «старі дані» beside it.
+- A mark is a live region (`Live::Assertive`), named by the battery and its faults without the age, with an
+  id of the battery's own: it is read out when a fault comes, not when a page or another battery is shown.
+- `App::raise`, in `logic` (a hidden window's too): a fault that the battery's readings before did not have
+  asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
+  and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.
+
 ## What the BMS does not send
 
 An older BMS and an older firmware send only a part of the field table; the rest is 0 in the frame.
@@ -125,8 +141,9 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
 - The mode itself: `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stale-…` old data (`stale-up-…` with the
-  link up, `stale-none-…` an off device that sent nothing), `stage-…` the edit's stages, `svc-…` the
-  Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
+  link up, `stale-none-…` an off device that sent nothing), `alarm-…` the marks of two batteries,
+  `stage-…` the edit's stages, `svc-…` the Service states, `show-…` the README's fault-free showcase,
+  `old24-…` a JK02_24S device,
   `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a
   balancer switched off, these also `min-…`). Clicks are ignored during a shot run.
 - After a change to a page, take its shots (`tools/shots.sh DIR NAME`) and look at them

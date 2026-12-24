@@ -19,6 +19,10 @@ the text of its GitHub release.
 - `jkpulse set NAME bt_passcode -` reads the new passcode from the standard input: typed as an argument it stays in the shell's history and shows in the list of processes.
 - `set` and `cmd` say that they are looking for the device, which takes 20 seconds.
 - `jkpulse keys | head -1` and an argument that is not UTF-8 no longer end in a crash.
+- An alarm is seen on every page: "⚠" and the number of alarms beside the battery's name in the top bar and on the Devices page, "⚠" and the name for another connected battery. A click in the bar opens the Status page of that battery.
+- A new alarm of any connected battery asks for attention, also while the window is minimized, and "⚠" stands in front of the window's title while there is one. A screen reader reads the alarm out.
+- The Overview counts the alarms of the BMS's second alarm word too, as the Status page does; an alarm that both words have counts once.
+- A MOSFET that is off reads "Charge off" or "Discharge off" on the Overview, no longer told by the colour alone.
 
 ## 0.2.0
 

@@ -1,5 +1,6 @@
 //! The top bar: the brand and the page tabs, the current device's name and signal, the
-//! language switch; on Linux also the title bar (`frame`).
+//! language switch, the marks of the batteries with a fault; on Linux also the title bar
+//! (`frame`).
 
 use super::*;
 
@@ -8,6 +9,11 @@ impl App {
     /// the bar's own sense is below its widgets, so they keep their clicks.
     pub(super) fn top_bar(&mut self, ui: &mut egui::Ui, p: Pal, maximized: bool) {
         let l = self.lang;
+        let names = devices::names(l, &self.hub);
+        let wait = switch_wait(&self.edit, l);
+        // The other batteries with a fault. On a line of their own: the tabs keep their row.
+        let other = |(i, d)| Some((i, Faults::of(l, d).filter(|_| self.cur != Some(i))?));
+        let others: Vec<_> = self.hub.devices.iter().enumerate().filter_map(other).collect();
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
         let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
         let row = |ui: &mut egui::Ui| {
@@ -25,12 +31,13 @@ impl App {
                         self.lang = x;
                     }
                 }
-                let fit = match self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) {
+                let (fit, open) = match self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?)))
+                {
                     Some((i, d)) => {
                         ui.add_space(10.0);
-                        link(ui, p, l, d, &devices::names(l, &self.hub)[i])
+                        link(ui, p, l, (i, d, &names[i]))
                     }
-                    None => tab_fit(ui, l, ui.available_width() - CHIP_GAP),
+                    None => (tab_fit(ui, l, ui.available_width() - CHIP_GAP), None),
                 };
                 ui.add_space(CHIP_GAP);
                 let left = Layout::left_to_right(Align::Center).with_main_wrap(true);
@@ -39,15 +46,122 @@ impl App {
                         self.page = pg;
                     }
                 });
-            });
+                open
+            })
+            .inner
         };
         let bar = ui.scope_builder(UiBuilder::new().sense(sense), |ui| {
-            Frame::new().inner_margin(margin).show(ui, |ui| ui.horizontal(row));
+            let all = |ui: &mut egui::Ui| {
+                let mut open = ui.horizontal(row).inner;
+                if !others.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, f) in &others {
+                            let text = f.or_old(l, format!("⚠ {}", names[*i]));
+                            if mark(ui, p, l, (*i, &names[*i], f), &text, wait) {
+                                open = Some(*i);
+                            }
+                        }
+                    });
+                }
+                open
+            };
+            Frame::new().inner_margin(margin).show(ui, all).inner
         });
         if frame::OWN {
             frame::title_bar(&bar.response, maximized);
         }
+        // As Show on the Devices page: refused while a write waits.
+        if let Some(i) = bar.inner
+            && self.switch(i)
+        {
+            self.page = Page::Status;
+        }
     }
+}
+
+/// The faults of a battery as its marks tell them: in the bar and in its row on Devices.
+pub(super) struct Faults {
+    names: Vec<String>,
+    /// How old the readings are and why, when they are not live.
+    old: Option<String>,
+}
+
+impl Faults {
+    /// `None`: no fault (`model::faults`), no mark.
+    pub(super) fn of(l: Lang, d: &Device) -> Option<Faults> {
+        let all = model::faults(d);
+        let names: Vec<_> = all.iter().map(|a| l.t(&a.en, &a.uk).to_string()).collect();
+        let old = old_data(l, Page::Status, d).map(|old| data_from(l, old));
+        (!names.is_empty()).then_some(Faults { names, old })
+    }
+
+    /// "⚠ 3".
+    pub(super) fn count(&self) -> String {
+        format!("⚠ {}", self.names.len())
+    }
+
+    pub(super) fn is_old(&self) -> bool {
+        self.old.is_some()
+    }
+
+    /// `mark`, "⚠ 3" or "⚠ JK-TEST"; old readings are told as old, not by the colour alone.
+    pub(super) fn or_old(&self, l: Lang, mark: String) -> String {
+        if self.is_old() { format!("{mark} · {}", old_words(l)) } else { mark }
+    }
+
+    /// The text's colour and the one behind it.
+    pub(super) fn colours(&self, p: Pal) -> (egui::Color32, egui::Color32) {
+        if self.is_old() { (p.muted, p.grey_bg) } else { (p.warn, p.warn_bg) }
+    }
+
+    /// The faults by name, a line each, then the readings' age.
+    pub(super) fn hover(&self) -> String {
+        self.names.iter().chain(&self.old).map(String::as_str).collect::<Vec<_>>().join("\n")
+    }
+}
+
+fn old_words(l: Lang) -> &'static str {
+    l.t("old data", "старі дані")
+}
+
+/// The mark of battery `i`, a small button; true when clicked (its Status page opens). `off`: why
+/// a click does nothing now. A live region, named by the battery and its faults without the age: a
+/// screen reader reads it out when a fault comes. Its id is the battery's, wherever in the bar it
+/// stands: nothing is read again when another battery is shown.
+fn mark(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    (i, name, f): (usize, &str, &Faults),
+    text: &str,
+    off: Option<&str>,
+) -> bool {
+    let (fg, bg) = f.colours(p);
+    let text = ui.painter().layout_no_wrap(text.into(), egui::FontId::new(13.0, bold()), fg);
+    let (_, rect) = ui.allocate_space(text.size() + vec2(18.0, 6.0));
+    let sense = if off.is_none() { frame::tab_sense() } else { Sense::hover() };
+    let r = ui.interact(rect, egui::Id::unique(("alarms", i)), sense);
+    let mut said = format!("{}, {name}: {}", l.t("Alarms", "Тривоги"), f.names.join(", "));
+    if f.is_old() {
+        said += &format!(", {}", old_words(l));
+    }
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &said));
+    let live = egui::accesskit::Live::Assertive;
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(live));
+    // The keyboard's focus, as a tab's (`theme::tab_sensed`).
+    let edge = match r.focused_via().is_some_and(|d| d != egui::FocusDirection::None) {
+        true => Stroke::new(2.0, p.accent),
+        false if r.hovered() && off.is_none() => Stroke::new(1.0, fg),
+        false => Stroke::NONE,
+    };
+    ui.painter().rect(rect, theme::R_SMALL, bg, edge, egui::StrokeKind::Inside);
+    ui.painter().galley(rect.min + vec2(9.0, 3.0), text, fg);
+    let mut hover = f.hover();
+    if let Some(why) = off {
+        hover += &format!("\n{why}");
+    }
+    r.on_hover_text(hover).clicked()
 }
 
 /// The top bar's tab row: the brand, then the pages. Its sizes and gaps are shared by the drawing
@@ -171,15 +285,29 @@ pub(super) fn signal(ui: &mut egui::Ui, p: Pal, l: Lang, r: i16) {
     ui.add(egui::Label::new(t).selectable(false)).on_hover_text(at);
 }
 
-/// The current device in the top bar, added right to left: RSSI (the search's), `name` (with a
-/// tail when another device has its name: `devices::names`), the link's dot (its state in words
-/// on hover); the tab row's size. The tabs are sized to fit beside the dot, the gap and the
-/// name's least (`tab_fit`); the name gets what is left of the row then, so the tabs keep their
-/// one row whatever the name.
-fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str) -> TabSize {
+/// The current device in the top bar, added right to left: RSSI (the search's), its mark when it
+/// has a fault, `name` (with a tail when another device has its name: `devices::names`), the
+/// link's dot (its state in words on hover); the tab row's size, and the device when its mark was
+/// clicked. The tabs are sized to fit beside the dot, the gap and the name's least (`tab_fit`);
+/// the name gets what is left of the row then, so the tabs keep their one row whatever the name.
+fn link(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    (i, d, name): (usize, &Device, &str),
+) -> (TabSize, Option<usize>) {
     if let Some(r) = d.found.rssi {
         signal(ui, p, l, r);
     }
+    let clicked = match Faults::of(l, d) {
+        // Short: that the readings are old is told by the page's notice, the row and the hover.
+        Some(f) => mark(ui, p, l, (i, name, &f), &f.count(), None),
+        None => {
+            // The tabs keep their ids, so the one with the keyboard's focus keeps it.
+            ui.skip_ahead_auto_ids(1);
+            false
+        }
+    };
     let spacing = ui.spacing().item_spacing.x;
     let room = ui.available_width() - (spacing + DOT + spacing + CHIP_GAP);
     let fit = tab_fit(ui, l, room - NAME_MIN);
@@ -188,7 +316,7 @@ fn link(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, name: &str) -> TabSize {
     let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
     resp.on_hover_text(words);
-    fit
+    (fit, clicked.then_some(i))
 }
 
 #[cfg(all(test, debug_assertions))]
@@ -368,6 +496,123 @@ mod tests {
             }
         }
         assert!(all.contains("at the search"), "{all}");
+    }
+
+    /// Two batteries, the second with these faults.
+    fn second_with(bits: u32) -> App {
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub2(), Some(0));
+        alarm(&mut app, 1, "alarms", bits);
+        app
+    }
+
+    /// The middle of the text `want` in the bar.
+    fn find(ctx: &egui::Context, app: &mut App, want: &str) -> egui::Pos2 {
+        let all = drawn_at(ctx, app, WHOLE, vec![]);
+        let found = all.iter().find(|(t, _)| t == want);
+        found.unwrap_or_else(|| panic!("no {want:?}: {all:?}")).1.center()
+    }
+
+    /// A click on a battery's mark opens its Status page, as Show does it: the open edit is
+    /// cancelled, and nothing changes while a write waits for its answer (the page of the battery
+    /// shown opens all the same).
+    #[test]
+    fn a_mark_opens_the_status_page_of_its_battery() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = second_with(1 << 5);
+        app.edit = Some(demo_edit("balance_trigger_delta", "0.011"));
+        let at = find(&ctx, &mut app, "⚠ JK-TEST-2");
+        click_at(&ctx, &mut app, at);
+        assert_eq!((app.cur, app.page), (Some(1), Page::Status));
+        assert!(app.edit.is_none(), "cancelled");
+        let mut app = second_with(1 << 5);
+        alarm(&mut app, 0, "alarms", 1 << 6);
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        e.sent(0x06, None);
+        app.edit = Some(e);
+        let at = find(&ctx, &mut app, "⚠ JK-TEST-2");
+        click_at(&ctx, &mut app, at);
+        assert_eq!((app.cur, app.page), (Some(0), Page::Overview), "refused");
+        let at = find(&ctx, &mut app, "⚠ 1");
+        click_at(&ctx, &mut app, at);
+        assert_eq!((app.cur, app.page), (Some(0), Page::Status), "the battery shown");
+        assert!(app.edit.is_some(), "its answer is still waited for");
+    }
+
+    /// Each mark is a live region, one node a battery, named by the battery and its faults: read
+    /// out when a fault comes, not when the battery is shown or another page is opened. Readings
+    /// that are not live are told as old.
+    #[test]
+    fn a_mark_is_a_live_region() {
+        use egui::accesskit::{Live, Role};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut live = |app: &mut App| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            let nodes = out.platform_output.accesskit_update.expect("a tree").nodes.into_iter();
+            let marks = nodes.filter(|(_, n)| n.live() == Some(Live::Assertive));
+            let told = |n: &egui::accesskit::Node| n.label().unwrap_or_default().to_string();
+            marks.map(|(id, n)| (id, n.role(), told(&n))).collect::<Vec<_>>()
+        };
+        assert_eq!(live(&mut second_with(1 << 4)), [], "no fault");
+        let mut app = second_with(1 << 5);
+        let one = live(&mut app);
+        let name = "Alarms, JK-TEST-2: Battery over-voltage";
+        assert_eq!(one.iter().map(|m| (m.1, m.2.as_str())).collect::<Vec<_>>(),
+            [(Role::Button, name)]);
+        (app.cur, app.page) = (Some(1), Page::Settings);
+        assert_eq!(live(&mut app), one, "shown, on another page: nothing new to read out");
+        alarm(&mut app, 1, "alarms", 1 << 5 | 1 << 6);
+        let two = live(&mut app);
+        assert_eq!((two.len(), two[0].0), (1, one[0].0), "the same node");
+        assert_eq!(two[0].2, format!("{name}, Charge over-current"));
+        app.cur = Some(0);
+        app.hub.devices[1].telemetry_at = Some(Came::ago(Duration::from_secs(60)));
+        assert_eq!(live(&mut app)[0].2, format!("{}, old data", two[0].2));
+    }
+
+    /// What has the focus keeps it when marks come and go, and grow old: a tab of the bar, a field
+    /// typed into, a button of the battery's row.
+    #[test]
+    fn a_mark_takes_no_focus() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let places =
+            [(Page::Overview, "Charts"), (Page::Settings, "0.011"), (Page::Devices, "Disconnect")];
+        for (page, text) in places {
+            let mut app = App::with(Lang::En, page, demo_hub2(), Some(0));
+            app.edit = Some(demo_edit("balance_trigger_delta", "0.011"));
+            app.group = app.edit.as_ref().and_then(group_of).expect("its group");
+            let draw = |app: &mut App, events| drawn_at(&ctx, app, 860.0, events);
+            draw(&mut app, vec![]); // the first frame lays the field out
+            let all = draw(&mut app, vec![]);
+            let at = all.iter().find(|(t, _)| t == text).expect(text).1.center();
+            let focus = |app: &mut App| {
+                (0..2).for_each(|_| drop(draw(app, vec![])));
+                ctx.memory(|m| m.focused())
+            };
+            // By the Tab key, up to the one that is there (the bar has the focus too, before them).
+            let (key, physical_key) = (egui::Key::Tab, None);
+            let (pressed, repeat, modifiers) = (true, false, Default::default());
+            let tab = egui::Event::Key { key, physical_key, pressed, repeat, modifiers };
+            let had = (0..60).find_map(|_| {
+                draw(&mut app, vec![tab.clone()]);
+                let id = ctx.memory(|m| m.focused())?;
+                let there = |r: &egui::Response| r.rect.contains(at) && r.rect.height() < 40.0;
+                ctx.read_response(id).filter(there).map(|r| r.id)
+            });
+            assert!(had.is_some(), "{text}: not reached");
+            for (i, bits) in [(0, 1 << 5), (1, 1 << 5), (0, 0), (1, 0)] {
+                alarm(&mut app, i, "alarms", bits);
+                assert_eq!(focus(&mut app), had, "{text}: battery {i}, {bits:#x}");
+            }
+            alarm(&mut app, 0, "alarms", 1 << 5);
+            app.hub.devices[0].telemetry_at = Some(Came::ago(Duration::from_secs(60)));
+            assert_eq!(focus(&mut app), had, "{text}: old");
+        }
     }
 
     /// The name's cap is the free room, never below its floor.

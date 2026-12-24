@@ -94,6 +94,13 @@ source.
 - **Linux:** works without root, with `bluetoothd` running, in a desktop session (X11 or Wayland)
   with OpenGL. The program talks ATT itself over its
   own socket, because BlueZ's D-Bus GATT client shows no services of these modules.
+- **Linux menu entry:** in the unpacked folder (`~/.local/bin` must be in the desktop's `PATH`):
+  ```sh
+  mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/256x256/apps
+  cp jkpulse ~/.local/bin/
+  cp jkpulse.desktop ~/.local/share/applications/
+  cp jkpulse.png ~/.local/share/icons/hicolor/256x256/apps/
+  ```
 - **macOS:** allow Bluetooth for the terminal you start it from (System Settings → Privacy &
   Security → Bluetooth). The binary is not signed or notarized: allow it once with
   `xattr -d com.apple.quarantine jkpulse`. The id `scan` shows is a CoreBluetooth UUID, not an
@@ -319,6 +326,13 @@ x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actio
 - **Linux:** працює без root, коли запущено `bluetoothd`, у сеансі робочого столу (X11 або Wayland)
   з OpenGL. Програма сама працює напряму через ATT на власному
   сокеті, бо клієнт GATT у BlueZ через D-Bus не бачить сервісів цих модулів.
+- **Пункт меню на Linux:** у розпакованій теці (`~/.local/bin` має бути в `PATH` робочого столу):
+  ```sh
+  mkdir -p ~/.local/bin ~/.local/share/applications ~/.local/share/icons/hicolor/256x256/apps
+  cp jkpulse ~/.local/bin/
+  cp jkpulse.desktop ~/.local/share/applications/
+  cp jkpulse.png ~/.local/share/icons/hicolor/256x256/apps/
+  ```
 - **macOS:** дозвольте Bluetooth терміналу, з якого запускаєте (Системні параметри → Приватність і
   безпека → Bluetooth). Програма не підписана й не нотаризована: дозвольте її один раз командою
   `xattr -d com.apple.quarantine jkpulse`. Ідентифікатор, який показує `scan`, — це UUID

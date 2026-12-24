@@ -267,13 +267,19 @@ pub(super) fn rssi(l: Lang, r: i16) -> String {
     format!("{r} {}", l.t("dBm", "дБм")).replace('-', "\u{2212}")
 }
 
-/// A link's state in words, and its colour.
-pub(super) fn link_words(p: Pal, l: Lang, s: &LinkState) -> (egui::Color32, &'static str) {
-    match s {
+/// The state of `d`'s link in words, and its colour. After a failed connect no link is lost: a
+/// battery of an earlier run may never have had one.
+pub(super) fn link_words(p: Pal, l: Lang, d: &Device) -> (egui::Color32, &'static str) {
+    match d.state {
         LinkState::Ready => (p.green, l.t("Connected", "Підключено")),
-        LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключаюся…")),
+        LinkState::Connecting | LinkState::Handshake => {
+            (p.warn, l.t("Connecting…", "Підключаюся…"))
+        }
+        LinkState::Lost { .. } if d.connect_error.is_some() => {
+            (p.muted, l.t("Not connected, trying again", "Не підключено, пробую знову"))
+        }
         LinkState::Lost { .. } => {
-            (p.muted, l.t("Link lost, reconnecting", "Зв'язок втрачено, перепідключення"))
+            (p.muted, l.t("Link lost, reconnecting", "Зв'язок втрачено, підключаюся знову"))
         }
         LinkState::Off => (p.muted, l.t("Disconnected", "Відключено")),
     }
@@ -317,7 +323,7 @@ fn link(
     let room = ui.available_width() - (spacing + DOT + spacing + CHIP_GAP);
     let fit = tab_fit(ui, l, room - NAME_MIN);
     name_chip(ui, p, name, name_cap(room - tabs_need(ui, l, fit)));
-    let (dot, words) = link_words(p, l, &d.state);
+    let (dot, words) = link_words(p, l, d);
     let (r, resp) = ui.allocate_exact_size(vec2(DOT, DOT), Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, dot);
     resp.on_hover_text(words);

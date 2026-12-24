@@ -12,7 +12,7 @@ use egui_plot::{
     AxisHints, GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints,
 };
 use std::sync::{Arc, OnceLock};
-use jkpulse::hub::{Device, HISTORY_KEYS, LinkState, Sample};
+use jkpulse::hub::{Device, HISTORY, HISTORY_KEYS, LinkState, Sample};
 use std::collections::VecDeque;
 use std::io;
 use std::path::PathBuf;
@@ -307,7 +307,15 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
         })
         .collect();
     if shown.is_empty() {
-        if d.state == LinkState::Off {
+        // The history has run empty: no reading for longer than it goes back.
+        if h.is_empty() && d.telemetry_age().is_some_and(|a| a >= HISTORY) {
+            let old = l.t(
+                "The last readings are older than the two hours that the charts show.",
+                "Останні дані старіші за дві години, які показують графіки.",
+            );
+            return note(ui, p, old, 14.5);
+        }
+        if d.state == LinkState::Off || d.connect_error.is_some() {
             return waiting(ui, p, l, d);
         }
         let none = l.t(
@@ -712,6 +720,43 @@ mod tests {
 mod demo_tests {
     use super::*;
     use crate::gui::testing::*;
+
+    /// A battery without a reading for longer than the two hours of the charts, its history run
+    /// empty: the page says that, whatever the link does, and not that readings are to come.
+    #[test]
+    fn a_history_run_empty_is_told_as_too_old() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let words = [
+            (Lang::En, "The last readings are older than the two hours that the charts show.",
+                "No readings yet"),
+            (Lang::Uk, "Останні дані старіші за дві години, які показують графіки.",
+                "Даних ще немає"),
+        ];
+        let night = Duration::from_secs(8 * 3600);
+        let retry_at = Instant::now();
+        let lost = LinkState::Lost { reason: "x".into(), retry_at };
+        for (lang, old, none) in words {
+            let mut app = App::with(lang, Page::Charts, demo_hub(), Some(0));
+            app.hub.devices[0].history = demo_history(Instant::now());
+            assert!(!drawn(&ctx, &mut app).contains(old), "there is a history");
+            app.hub.poll(Instant::now() + night);
+            let d = &mut app.hub.devices[0];
+            assert!(d.history.is_empty(), "run empty");
+            d.telemetry_at = Some(Came::ago(night));
+            for state in [lost.clone(), LinkState::Connecting, LinkState::Ready, LinkState::Off] {
+                app.hub.devices[0].state = state.clone();
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == old), "{state:?}: {all}");
+                assert!(!all.contains(none), "{state:?}: {all}");
+            }
+            // None came at all: they are to come.
+            let d = &mut app.hub.devices[0];
+            (d.state, d.telemetry, d.telemetry_at) = (LinkState::Ready, None, None);
+            let all = drawn(&ctx, &mut app);
+            assert!(all.contains(none) && !all.contains(old), "{all}");
+        }
+    }
 
     /// The Charts page has a plot only of what the device sends: the rest is NaN in the history
     /// (the hub's test `history_has_no_zero_for_what_is_not_sent`).

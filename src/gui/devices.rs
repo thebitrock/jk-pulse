@@ -9,7 +9,7 @@ use super::{Faults, link_words, rssi, signal};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use jkpulse::bt::{Found, SEPARATE_FFE1};
 use jkpulse::fields::{Value, field};
-use jkpulse::hub::{ConnectError, Hub, LinkState};
+use jkpulse::hub::{ConnectError, Device, Hub, LinkState};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -177,14 +177,14 @@ fn one_link(l: Lang, search: bool) -> &'static str {
         true => l.t(
             "A BMS takes one Bluetooth connection at a time: while the JK app (or another \
              client) is connected to it, it does not show up here, so close that first.",
-            "BMS приймає лише одне з'єднання Bluetooth: поки до неї під'єднаний застосунок JK \
+            "BMS приймає лише одне з'єднання Bluetooth: поки до неї підключений застосунок JK \
              (чи інший клієнт), її тут не видно, тож спершу закрийте його.",
         ),
         false => l.t(
             "A BMS takes one Bluetooth connection at a time: while JK Pulse is connected to it, \
              the JK app and other Bluetooth clients cannot connect.",
-            "BMS приймає лише одне з'єднання Bluetooth: поки JK Pulse під'єднаний до неї, \
-             застосунок JK та інші клієнти Bluetooth під'єднатися не можуть.",
+            "BMS приймає лише одне з'єднання Bluetooth: поки JK Pulse підключений до неї, \
+             застосунок JK та інші клієнти Bluetooth підключитися не можуть.",
         ),
     }
 }
@@ -309,17 +309,21 @@ fn device_row(
     });
 }
 
-/// A link's state as a pill; a lost one with the wait before the next connect (why: `dropped`).
-fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
-    let (fg, words) = link_words(p, l, s);
-    match s {
+/// The state of `d`'s link as a pill; without one, the wait before the next connect (why:
+/// `failure`, `dropped`).
+fn state(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+    let (fg, words) = link_words(p, l, d);
+    match d.state {
         LinkState::Ready => pill(ui, words, fg, p.green_bg),
         LinkState::Connecting | LinkState::Handshake => pill(ui, words, fg, p.warn_bg),
         LinkState::Off => pill(ui, words, fg, p.grey_bg),
         LinkState::Lost { retry_at, .. } => {
             let left = retry_at.saturating_duration_since(Instant::now()).as_secs();
-            let lost = l.t("Link lost, next try in", "Зв'язок втрачено, нова спроба за");
-            let t = format!("{lost} {left} {}", l.unit("s"));
+            let none = match d.connect_error {
+                Some(_) => l.t("Not connected, next try in", "Не підключено, нова спроба за"),
+                None => l.t("Link lost, next try in", "Зв'язок втрачено, нова спроба за"),
+            };
+            let t = format!("{none} {left} {}", l.unit("s"));
             pill(ui, &t, p.warn, p.warn_bg);
         }
     }
@@ -424,7 +428,7 @@ fn connected(
         if n > 0 {
             separator(ui, p);
         }
-        // A lost link's pill says already that the readings are old.
+        // The pill of a battery with no link says already that the readings are old.
         let lost = matches!(d.state, LinkState::Lost { .. });
         let faults = Faults::of(l, d).map(|x| {
             let text = if lost { x.count() } else { x.or_old(l, x.count()) };
@@ -455,7 +459,7 @@ fn connected(
             } else if press(ui, l.t("Show", "Показати"), wait) {
                 *act = Some(Act::Show(i));
             }
-            state(ui, p, l, &d.state);
+            state(ui, p, l, d);
             if d.recording().is_some() {
                 pill(ui, l.t("● Recording", "● Запис"), p.danger, p.grey_bg);
             }
@@ -545,7 +549,7 @@ fn nearby(
         device_row(ui, p, l, (f, &names[n], None, false), |ui| {
             let on = hub.devices.iter().find(|d| d.found.id == f.id);
             match on.filter(|d| d.state != LinkState::Off) {
-                Some(d) => state(ui, p, l, &d.state),
+                Some(d) => state(ui, p, l, d),
                 None => {
                     // The same battery may stand above, with a Connect of its own.
                     let from = l.t("Connect from the search", "Підключити з пошуку");
@@ -855,13 +859,23 @@ mod demo_tests {
     fn a_device_being_connected_reads_so() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
-        for (lang, want) in [(Lang::En, "Connecting"), (Lang::Uk, "Підключаюся…")] {
+        for (lang, want) in [(Lang::En, "Connecting…"), (Lang::Uk, "Підключаюся…")] {
             let mut app = App::with(lang, Page::Devices, demo_hub(), Some(0));
             for state in [LinkState::Connecting, LinkState::Handshake] {
                 app.hub.devices[0].state = state;
                 let all = drawn(&ctx, &mut app);
                 assert!(all.lines().any(|t| t == want), "{all}");
             }
+        }
+    }
+
+    /// One word for one state: a client is «підключений» to a BMS in the notes, as the pill says it
+    /// of ours.
+    #[test]
+    fn the_notes_say_connected_as_the_pill_does() {
+        for search in [true, false] {
+            let t = one_link(Lang::Uk, search);
+            assert!(t.contains("підключений") && !t.contains("під'єдна"), "{t}");
         }
     }
 

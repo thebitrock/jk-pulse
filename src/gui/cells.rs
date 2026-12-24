@@ -46,7 +46,7 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
              балансувального дроту."
         ),
     );
-    if c.balancing {
+    if c.cells.iter().any(|x| marked(c.balance, x).is_some()) {
         text += l.t(
             " The triangle by a number: the cell the balancer works on now.",
             " Трикутник біля номера: комірка, яку зараз балансують.",
@@ -159,20 +159,25 @@ fn cell(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, x: &Cell) {
     });
 }
 
+/// Whether `x` has the balancing triangle, and whether it points down (being discharged).
+fn marked(balance: Balance, x: &Cell) -> Option<bool> {
+    match balance {
+        Balance::MaxDischarging if x.is_max => Some(true),
+        Balance::MinCharging if x.is_min => Some(false),
+        _ => None,
+    }
+}
+
 /// A small triangle by the number of the cell the balancer works on: pointing down for the
 /// highest cell being discharged, up for the lowest being charged. Its slot is in every row,
 /// so the columns stay aligned.
 fn mark(ui: &mut egui::Ui, l: Lang, c: &Cells, x: &Cell, color: egui::Color32) {
     let (r, resp) = ui.allocate_exact_size(vec2(7.0, 20.0), Sense::hover());
-    let (down, hover) = match c.balance {
-        Balance::MaxDischarging if x.is_max => (true, l.t(
-            "The balancer is discharging this cell",
-            "Балансир розряджає цю комірку",
-        )),
-        Balance::MinCharging if x.is_min => {
-            (false, l.t("The balancer is charging this cell", "Балансир заряджає цю комірку"))
-        }
-        _ => return,
+    let Some(down) = marked(c.balance, x) else { return };
+    let hover = if down {
+        l.t("The balancer is discharging this cell", "Балансир розряджає цю комірку")
+    } else {
+        l.t("The balancer is charging this cell", "Балансир заряджає цю комірку")
     };
     let (cx, cy, w) = (r.center().x, r.center().y, 3.5);
     let pts = if down {

@@ -51,8 +51,11 @@ impl Lang {
     }
 
     /// A value `Field::show` gave ("53.229 V", "-5.0 °C") with this language's unit and a
-    /// typographic minus.
+    /// typographic minus, and an absent sensor's "NA" as «немає».
     pub fn shown(self, v: &str, unit: &str) -> String {
+        if v == "NA" {
+            return self.t("NA", "немає").into();
+        }
         let v = match v.strip_suffix(unit) {
             Some(n) if !unit.is_empty() => format!("{n}{}", self.unit(unit)),
             _ => v.to_string(),
@@ -113,7 +116,8 @@ mod tests {
         assert_eq!(Lang::Uk.shown("53.229 V", "V"), "53.229 В");
         assert_eq!(Lang::Uk.shown("-5.0 °C", "°C"), "\u{2212}5.0 °C");
         assert_eq!(Lang::En.shown("98 %", "%"), "98 %");
-        assert_eq!(Lang::Uk.shown("NA", "°C"), "NA");
+        let na = (Lang::Uk.shown("NA", "°C"), Lang::En.shown("NA", "°C"));
+        assert_eq!(na, ("немає".into(), "NA".into()));
     }
 
     #[test]

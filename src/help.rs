@@ -550,10 +550,10 @@ static TABLE: &[(&str, Help)] = &[
         "One of up to five battery temperature sensors (T1–T5), in °C. NA means the sensor is not \
          fitted or not reported. The battery temperature protections (too hot or too cold to \
          charge or discharge) and the heater use these readings; the MOS sensor is separate.",
-        "Один із щонайбільше п'яти датчиків температури батареї (T1–T5), у °C. NA — датчик не \
-         встановлено або він не передає даних. На ці показання спираються температурні захисти \
-         батареї (занадто гаряче чи холодно для заряду або розряду) і підігрів; датчик MOS \
-         окремий.")),
+        "Один із щонайбільше п'яти датчиків температури батареї (T1–T5), у °C. «немає» (у CSV і \
+         командному рядку — NA) — датчик не встановлено або він не передає даних. На ці \
+         показання спираються температурні захисти батареї (занадто гаряче чи холодно для \
+         заряду або розряду) і підігрів; датчик MOS окремий.")),
     ("temperature_sensors", h(V, "register-map 3 (0x12D0); capabilities tempSensorAbsent",
         "Which temperature sensors the BMS reports as present: bit 0 the MOS sensor, bits 1–5 the \
          battery sensors T1–T5. Bits 6 and 7 have no published meaning.",
@@ -598,7 +598,8 @@ static TABLE: &[(&str, Help)] = &[
         "While the discharge over-current protection holds the load off, the seconds until it \
          releases by itself; 0 otherwise. The wait is the discharge over-current recovery time.",
         "Поки захист від струму розряду тримає навантаження вимкненим — секунди до того, як він \
-         зніметься сам; інакше 0. Очікування задає «Час відновлення після струму розряду».")),
+         зніметься сам; інакше 0. Очікування задає «Час відновлення після перевищення струму \
+         розряду».")),
     ("discharge_scp_release", h(E,
         "register-map 3 (0x12C6); device-behaviour 1; app inventory 1.5",
         "While the discharge short-circuit protection holds the MOS off, the seconds until the \
@@ -608,8 +609,9 @@ static TABLE: &[(&str, Help)] = &[
     ("charge_ocp_release", h(E, "register-map 3 (0x12C8); device-behaviour 1; app inventory 1.5",
         "While the charge over-current protection holds charging off, the seconds until it \
          releases by itself; 0 otherwise. The wait is the charge over-current recovery time.",
-        "Поки захист від струму заряду тримає заряд вимкненим — секунди до того, як він зніметься \
-         сам; інакше 0. Очікування задає «Час відновлення після струму заряду».")),
+        "Поки захист від струму заряду тримає заряд вимкненим — секунди до того, як він \
+         зніметься сам; інакше 0. Очікування задає «Час відновлення після перевищення струму \
+         заряду».")),
     ("charge_scp_release", h(E, "register-map 3 (0x12CA); device-behaviour 1; app inventory 1.5",
         "While the charge short-circuit protection holds the MOS off, the seconds until the board \
          tries again; 0 otherwise. The wait is the short-circuit recovery time.",
@@ -650,26 +652,29 @@ static TABLE: &[(&str, Help)] = &[
         "Скільки секунд триває поточний етап заряду: у Bulk — 0, і відлік починається заново з \
          кожною зміною етапу. В Absorption він доходить до значення «Час на напрузі RCV».")),
     ("run_time", h(V, "register-map 3 (0x12BC)",
-        "The run time, in seconds, as the BMS counts it.",
-        "Час роботи в секундах, як його рахує BMS.")),
+        "The run time, as the BMS counts it, in seconds; the Status page shows it in days, \
+         hours and minutes.",
+        "Час роботи, як його рахує BMS, у секундах; сторінка «Стан» показує його в днях, \
+         годинах і хвилинах.")),
     ("sleep_time_left", h(V, "register-map 2.6, 3 (0x1308); device-behaviour 9",
-        "The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per \
-         second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A \
-         write of the delay restarts it.",
-        "Відлік розумного сну, у секундах. Коли розумний сон увімкнено, він зменшується на 1 \
-         щосекунди; коли вимкнено — стоїть на значенні «Затримка розумного сну» × 3600 (86400 для \
-         24 год). Запис затримки перезапускає його.")),
+        "The smart-sleep countdown, in seconds (the Status page shows days, hours and minutes). \
+         While smart sleep is on it counts down 1 per second; while it is off it rests at the \
+         smart sleep delay × 3600 (86400 for 24 h). A write of the delay restarts it.",
+        "Відлік розумного сну, у секундах (сторінка «Стан» показує дні, години й хвилини). Коли \
+         розумний сон увімкнено, він зменшується на 1 щосекунди; коли вимкнено — стоїть на \
+         значенні «Затримка розумного сну» × 3600 (86400 для 24 год). Запис затримки \
+         перезапускає його.")),
     ("rtc", h(V,
         "register-map 3 (0x1300); app inventory 2.2 (0x6C); bench 2026-12-21 (UTC+8 base)",
         "The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: \
          China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software \
-         can leave another zone. The Device page shows it in UTC, taking UTC+8 as the base, and \
-         can set it to this PC's time. It stamps the event log.",
+         can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as \
+         the base; the Device page can set it to this PC's time. It stamps the event log.",
         "Годинник BMS, у секундах від 2020-01-01 00:00 за часом того, хто виставляв його \
-         останнім: за часом Китаю (UTC+8), як його ставить застосунок JK на телефоні (так показав \
-         пристрій V19.30); інші програми можуть лишити інший пояс. Сторінка «Пристрій» показує \
-         його в UTC, беручи за основу UTC+8, і може виставити за часом цього ПК. Він позначає \
-         часом записи журналу подій.")),
+         останнім: за часом Китаю (UTC+8), як його ставить застосунок JK на телефоні (так \
+         показав пристрій V19.30); інші програми можуть лишити інший пояс. Сторінки «Стан» і \
+         «Пристрій» показують його в UTC, беручи за основу UTC+8; на сторінці «Пристрій» його \
+         можна виставити за часом цього ПК. Він позначає часом записи журналу подій.")),
     ("system_ticks", h(V, "register-map 3 (0x12F0)",
         "A tick counter of the BMS's controller, in seconds (it counts tenths of a second). A \
          service value.",
@@ -902,7 +907,7 @@ static TABLE: &[(&str, Help)] = &[
          only when it changes.",
         "Задана ємність батареї, в А·год: та, з якої BMS починає. За 100 % вона зараз вважає \
          ємність повного заряду, а та може бути меншою, якщо батарея втратила ємність; «Огляд» \
-         рахує з нею, а цю показує як ємність за паспортом. Обережно: кожен запис, навіть того \
+         рахує з нею, а цю показує як номінальну ємність. Обережно: кожен запис, навіть того \
          самого числа, відкидає порахований рівень заряду і ставить на його місце оцінку з \
          середньої напруги комірок, пряму між UVP і OVP (перевірено на пристрої); вона \
          виправляється на наступному повному заряді. Діапазон 2–2000 А·год; набір LiFePO4 \
@@ -967,12 +972,12 @@ static TABLE: &[(&str, Help)] = &[
          its charge voltage from the BMS. With float mode on, Absorption starts once the pack is \
          above RCV × cells and lasts the RCV time. It must stay between the SOC 100 % voltage and \
          Cell OVP. The LiFePO4 preset sets 3.450 V.",
-        "Напруга заряду на комірку, яку BMS просить в інвертора на етапах Bulk і Absorption: RCV \
-         × кількість комірок іде до інвертора через CAN або RS485, тож важить лише тоді, коли \
-         інвертор бере напругу заряду від BMS. З увімкненим режимом підтримки Absorption \
-         починається, щойно батарея перевищить RCV × кількість комірок, і триває «Час на напрузі \
-         RCV». Значення має лишатися між напругою SOC 100 % і OVP. Набір LiFePO4 ставить 3.450 \
-         В.")),
+        "Напруга заряду на комірку, яку BMS просить в інвертора на етапах Bulk і Absorption: \
+         RCV × кількість комірок іде до інвертора через CAN або RS485, тож це має значення лише \
+         тоді, коли інвертор бере напругу заряду від BMS. З увімкненим режимом підтримки \
+         Absorption починається, щойно батарея перевищить RCV × кількість комірок, і триває \
+         «Час на напрузі RCV». Значення має лишатися між напругою SOC 100 % і OVP. Набір \
+         LiFePO4 ставить 3.450 В.")),
     ("soc_100_voltage", h(V,
         "register-map 2.1; charging-and-soc 1.4, 2.1; device-behaviour 2.1; article soc100",
         "When the highest cell stays at or above this voltage for 4 seconds, the state of charge \
@@ -1063,8 +1068,9 @@ static TABLE: &[(&str, Help)] = &[
          by itself, in seconds. Range 2–600 s; the presets set 60 s. While it counts down, the \
          Status page shows the time left as \"Charge over-current protection ends in\".",
         "Скільки заряд лишається вимкненим після спрацювання за струмом заряду, перш ніж знову \
-         дозволиться сам, у секундах. Діапазон 2–600 с; набори ставлять 60 с. Поки триває відлік, \
-         сторінка «Стан» показує залишок як «Захист від струму заряду знімається через».")),
+         дозволиться сам, у секундах. Діапазон 2–600 с; набори ставлять 60 с. Поки триває \
+         відлік, сторінка «Стан» показує залишок як «Захист від перевищення струму заряду \
+         зніметься через».")),
     ("discharge_ocp", h(E,
         "register-map 2.2; device-behaviour 1, 4, 5; capabilities limits; article dsgCurr",
         "The discharge current above which the over-current protection starts counting: if the \
@@ -1095,8 +1101,8 @@ static TABLE: &[(&str, Help)] = &[
          by itself, in seconds. Range 2–600 s; the presets set 60 s. Too short a pause brings the \
          load straight back into the same overload. The Status page shows the countdown.",
         "Скільки розряд лишається вимкненим після спрацювання за струмом розряду, перш ніж \
-         повернеться сам, у секундах. Діапазон 2–600 с; набори ставлять 60 с. Закоротка пауза \
-         повертає навантаження просто в те саме перевантаження. Відлік видно на сторінці \
+         повернеться сам, у секундах. Діапазон 2–600 с; набори ставлять 60 с. Надто коротка \
+         пауза повертає навантаження просто в те саме перевантаження. Відлік видно на сторінці \
          «Стан».")),
     ("precharge_time", h(G,
         "register-map 2.6 (0x110C); capabilities dischrgPreChrgT; article preDsgTime",
@@ -1153,7 +1159,7 @@ static TABLE: &[(&str, Help)] = &[
          example, the EVE LF280K cell (55 °C). Keep it within the charging temperature in your \
          cells' datasheet.",
         "Перегрів під час заряду: вище цієї температури батареї MOS заряду вимикається. Заряд \
-         знову дозволено нижче за «Відновлення після перегріву заряду», яке має бути нижчим. \
+         знову дозволено нижче за «Відновлення заряду після перегріву», яке має бути нижчим. \
          Діапазон 30–100 °C; набори ставлять 70 °C — це вище за межу заряду, наприклад, комірки \
          EVE LF280K (55 °C). Тримайте значення в межах температури заряду з паспорта ваших \
          комірок.")),
@@ -1162,18 +1168,18 @@ static TABLE: &[(&str, Help)] = &[
          allowed again once the battery has cooled below this. It must stay below the charge \
          over-temperature and above the charge under-temperature recovery. Range 30–100 °C; the \
          presets set 60 °C.",
-        "Відновлення після перегріву заряду: після спрацювання захисту заряд знову дозволено, \
+        "Відновлення заряду після перегріву: після спрацювання захисту заряд знову дозволено, \
          коли батарея охолоне нижче за цю температуру. Значення має лишатися нижче за «Перегрів \
-         під час заряду» і вище за «Відновлення після холоду заряду». Діапазон 30–100 °C; набори \
-         ставлять 60 °C.")),
+         під час заряду» і вище за «Відновлення заряду після холоду». Діапазон 30–100 °C; \
+         набори ставлять 60 °C.")),
     ("charge_utp_recovery", h(E, "register-map 2.3; device-behaviour 1, 4; article chargeUtpr",
         "Charge under-temperature recovery: once the cold has blocked charging, it is allowed \
          again when the battery is warmer than this. It must stay above the charge \
          under-temperature and below the charge over-temperature recovery. Range −45…20 °C; the \
          presets set 0 °C.",
-        "Відновлення після холоду заряду: коли холод заблокував заряд, він знову дозволений, \
+        "Відновлення заряду після холоду: коли холод заблокував заряд, він знову дозволений, \
          щойно батарея стане теплішою за цю температуру. Значення має лишатися вище за поріг \
-         «Занизька температура для заряду» і нижче за «Відновлення після перегріву заряду». \
+         «Занизька температура для заряду» і нижче за «Відновлення заряду після перегріву». \
          Діапазон −45…20 °C; набори ставлять 0 °C.")),
     ("charge_utp", h(E, "register-map 2.3; device-behaviour 1, 4; article chargeUtp",
         "Charge under-temperature: below this battery temperature the BMS blocks charging. \
@@ -1192,27 +1198,27 @@ static TABLE: &[(&str, Help)] = &[
          recovery. Range 30–100 °C; the presets set 70 °C. Keep it within the discharge \
          temperature in your cells' datasheet (55 °C for the EVE LF280K, for example).",
         "Перегрів під час розряду: вище цієї температури батареї MOS розряду вимикається і \
-         навантаження лишається без живлення; розряд повертається нижче за «Відновлення після \
-         перегріву розряду». Діапазон 30–100 °C; набори ставлять 70 °C. Тримайте в межах \
+         навантаження лишається без живлення; розряд повертається нижче за «Відновлення розряду \
+         після перегріву». Діапазон 30–100 °C; набори ставлять 70 °C. Тримайте в межах \
          температури розряду з паспорта ваших комірок (для EVE LF280K, наприклад, 55 °C).")),
     ("discharge_otp_recovery", h(E,
         "register-map 2.3; device-behaviour 1, 4; article dischargeOtpr",
         "Discharge over-temperature recovery: after a discharge over-temperature trip, the load \
          comes back once the battery has cooled below this. It must stay below the discharge \
          over-temperature. Range 30–100 °C; the presets set 60 °C.",
-        "Відновлення після перегріву розряду: після спрацювання захисту навантаження \
-         повертається, коли батарея охолоне нижче за цю температуру. Значення має лишатися нижче \
-         за «Перегрів під час розряду». Діапазон 30–100 °C; набори ставлять 60 °C.")),
+        "Відновлення розряду після перегріву: після спрацювання захисту навантаження \
+         повертається, коли батарея охолоне нижче за цю температуру. Значення має лишатися \
+         нижче за «Перегрів під час розряду». Діапазон 30–100 °C; набори ставлять 60 °C.")),
     ("discharge_utp_recovery", h(G,
         "register-map 2.6 (0x1122, marked ?); device-behaviour 1, 4; article dischargeUtpr",
         "By its label, the discharge under-temperature recovery: once the cold has blocked \
          discharging, it is allowed again when the battery is warmer than this. The meaning is \
          not confirmed (the docs mark it as assumed). It must stay above the discharge \
          under-temperature. Range −40…100 °C; the presets set −30 °C.",
-        "За підписом — відновлення після холоду розряду: коли холод заблокував розряд, він знову \
-         дозволений, щойно батарея стане теплішою за цю температуру. Зміст не підтверджено \
-         (документація позначає його як припущення). Значення має лишатися вище за поріг \
-         «Занизька температура для розряду». Діапазон −40…100 °C; набори ставлять −30 °C.")),
+        "За підписом — відновлення розряду після холоду: коли холод заблокував розряд, він \
+         знову дозволений, щойно батарея стане теплішою за цю температуру. Зміст не \
+         підтверджено (документація позначає його як припущення). Значення має лишатися вище за \
+         поріг «Занизька температура для розряду». Діапазон −40…100 °C; набори ставлять −30 °C.")),
     ("discharge_utp", h(G,
         "register-map 2.6 (0x1122, marked ?); device-behaviour 1, 4; article dischargeUtp",
         "By its label, the discharge under-temperature: below this battery temperature the BMS \
@@ -1280,7 +1286,7 @@ static TABLE: &[(&str, Help)] = &[
          start temperature. Range −40…100 °C; the presets set 0 °C. It matters only with heating \
          enabled and a heater fitted.",
         "Вище цієї температури батареї підігрів вимикається. Значення має лишатися вище за \
-         температуру ввімкнення. Діапазон −40…100 °C; набори ставлять 0 °C. Важить лише з \
+         температуру ввімкнення. Діапазон −40…100 °C; набори ставлять 0 °C. Має значення лише з \
          дозволеним підігрівом і встановленим нагрівачем.")),
     ("heating_start", h(V,
         "register-map 2.6 (0x1116, the heating test); device-behaviour 4, 7; article heaterStart",
@@ -1290,8 +1296,8 @@ static TABLE: &[(&str, Help)] = &[
          under-temperature: compare the two when you set them. Its write was tried on a device.",
         "Нижче цієї температури батареї підігрів вмикається, якщо його дозволено. Значення має \
          лишатися нижче за температуру вимкнення. Діапазон −40…100 °C; набори ставлять −10 °C. \
-         Підігріву, як бачили, потрібен струм заряду, а заряд заблоковано нижче за поріг \
-         «Занизька температура для заряду»: звіряйте ці два пороги, коли їх ставите. Його запис \
+         Перевірено: підігріву потрібен струм заряду. А нижче за поріг «Занизька температура \
+         для заряду» заряд заблоковано: звіряйте ці два пороги, коли їх ставите. Його запис \
          випробувано на пристрої.")),
 
     // Alarm and Emergency
@@ -1349,7 +1355,7 @@ static TABLE: &[(&str, Help)] = &[
         "The level at which dry contact 1 opens again, in the same unit as its trigger value. The \
          firmware does no range check. It matters only with something wired to the contact.",
         "Рівень, на якому сухий контакт 1 знову розмикається, у тих самих одиницях, що й поріг \
-         замикання. Межі прошивка не перевіряє. Важить лише тоді, коли до контакту щось \
+         замикання. Межі прошивка не перевіряє. Має значення лише тоді, коли до контакту щось \
          під'єднано.")),
     ("dry2_source", h(E,
         "register-map 4 (0x14E6, the source table); device-behaviour 10; article dry2",
@@ -1369,7 +1375,7 @@ static TABLE: &[(&str, Help)] = &[
         "The level at which dry contact 2 opens again, in the same unit as its trigger value. The \
          firmware does no range check. It matters only with something wired to the contact.",
         "Рівень, на якому сухий контакт 2 знову розмикається, у тих самих одиницях, що й поріг \
-         замикання. Межі прошивка не перевіряє. Важить лише тоді, коли до контакту щось \
+         замикання. Межі прошивка не перевіряє. Має значення лише тоді, коли до контакту щось \
          під'єднано.")),
     ("button_emergency", h(G,
         "register-map 2.6 (0x1114 bit 10); capabilities switchStatus; bluetooth-jk02 6.3",
@@ -1422,16 +1428,20 @@ static TABLE: &[(&str, Help)] = &[
     ("device_address", h(V,
         "register-map 2.6 (0x1108); serial-ports 4; bluetooth-jk02 6.2; article deviceAddress",
         "The pack's address, set by the four DIP switches on the board (all off = 0); the two \
-         digits at the end of the Bluetooth name are the same number. By summaries of the vendor \
-         manual and owners' reports, 0 is a single battery or the host of a parallel set and 1–15 \
-         the others, the host being the one wired to the inverter. This BMS does not take the \
-         address over Bluetooth: V19.30 answered \"not supported\" to the write. Change it with \
-         the DIP switches.",
-        "Адреса батареї, яку задають чотири DIP-перемикачі на платі (усі вимкнені — 0); дві цифри \
-         в кінці назви Bluetooth — те саме число. За переказами інструкції виробника і звітами \
-         власників, 0 — одна батарея або головна в паралельному наборі, 1–15 — решта, а головна — \
-         та, що під'єднана до інвертора. Через Bluetooth ця BMS адреси не приймає: V19.30 на \
-         запис відповіла «не підтримується». Змінюйте її DIP-перемикачами.")),
+         digits at the end of the Bluetooth name are the same number. By summaries of the \
+         vendor manual and owners' reports, 0 is a single battery or the host of a parallel set \
+         and 1–15 the others, the host being the one wired to the inverter. This BMS does not \
+         take the address over Bluetooth: V19.30 answered \"not supported\" to the write. \
+         Change it with the DIP switches. On another installation, with two packs at the \
+         addresses 0 and 1 on one inverter, the inverter showed the mean charge level of both \
+         (51 % with packs at 55 % and 47 %).",
+        "Адреса батареї, яку задають чотири DIP-перемикачі на платі (усі вимкнені — 0); дві \
+         цифри в кінці назви Bluetooth — те саме число. За переказами інструкції виробника і \
+         звітами власників, 0 — одна батарея або головна в паралельному наборі, 1–15 — решта, а \
+         головна — та, що під'єднана до інвертора. Через Bluetooth ця BMS адреси не приймає: \
+         V19.30 на запис відповіла «не підтримується». Змінюйте її DIP-перемикачами. На іншій \
+         установці з двома батареями з адресами 0 і 1 інвертор показував середній рівень заряду \
+         обох (51 % при 55 % і 47 %).")),
     ("timed_logging", h(E,
         "register-map 2.6 (0x1114 bit 8); device-behaviour 12; article timedData",
         "With it On, the board stores a record every data logging period, on top of the events it \
@@ -1512,14 +1522,16 @@ static TABLE: &[(&str, Help)] = &[
          JK: зміна може вимкнути дисплей. Прошивка приймає номер, менший за 32, дозволений \
          бітовою маскою порту.")),
     ("uart4_protocol", h(G, "app inventory 1.6, 2.2 (0xB8); register-map 4 (0x1510)",
-        "The protocol of a fourth serial port, as the JK app reads and writes it (code 0xB8). The \
-         register map sees this byte as part of a RAM copy of the settings instead, so what it is \
+        "The protocol of a fourth serial port, as the JK app reads and writes it (code 0xB8). \
+         The register map sees this byte as a copy of a settings byte instead: 0 after a start, \
+         it takes a value when a setting next changes (161 on the test device). So what it is \
          on this board is not confirmed. V19.30 does not list the code: a write may be answered \
          \"not supported\".",
         "Протокол четвертого послідовного порту, як його читає і записує застосунок JK (код \
-         0xB8). Карта регістрів натомість вважає цей байт частиною копії налаштувань в \
-         оперативній пам'яті, тож що це на цій платі, не підтверджено. V19.30 не має цього коду в \
-         списку: на запис може відповісти «не підтримується».")),
+         0xB8). Карта регістрів натомість вважає цей байт копією байта налаштувань: після \
+         увімкнення там 0, а значення з'являється з наступною зміною будь-якого налаштування \
+         (на тестовому пристрої — 161). Тож що це на цій платі, не підтверджено. V19.30 не має \
+         цього коду в списку: на запис може відповісти «не підтримується».")),
     ("uart1_protocols", h(V, "register-map 4 (0x14B4); serial-ports 1",
         "The protocols this BMS allows on its first serial port: bit n set means protocol n can \
          be chosen. The JK app and this window build the list of \"UART1 protocol\" from it. Read \
@@ -1570,8 +1582,8 @@ static TABLE: &[(&str, Help)] = &[
         "Вмикає три етапи заряду. На Bulk і Absorption BMS просить в інвертора RCV × кількість \
          комірок, на Float — RFV × кількість комірок (з прошивки); Float закінчується, коли \
          рівень заряду впаде на «Падіння SOC до нового заряду» (перевірено на пристрої). \
-         «Вимкнено»: BMS завжди просить RCV. Важить, коли інвертор бере напругу заряду від BMS \
-         через CAN або RS485. Набори лишають «Вимкнено».")),
+         «Вимкнено»: BMS завжди просить RCV. Має значення, коли інвертор бере напругу заряду \
+         від BMS через CAN або RS485. Набори лишають «Вимкнено».")),
     ("rcv_time", h(V, "charging-and-soc 1.1, 2.1; register-map 4 (0x1504); article rcvTime",
         "How long Absorption lasts once the pack has passed RCV × cells, in hours (stored in \
          tenths of an hour). The BMS ends Absorption on this timer, not when the current has died \
@@ -1784,10 +1796,13 @@ static TABLE: &[(&str, Help)] = &[
          випробовували.")),
     ("shutdown", h(E, "register-map 5 (0x1604); bluetooth-jk02 6.6, 6.7",
         "Turns the BMS off about a second after the command (from the firmware): the load loses \
-         power. Over Bluetooth the code is not in V19.30's command list and has not been tried.",
-        "Вимикає BMS приблизно за секунду після команди (з прошивки): навантаження лишається без \
-         живлення. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
-         випробовували.")),
+         power. Over Bluetooth the code is not in V19.30's command list and has not been tried. \
+         A BMS that switched itself off at the power-off voltage wakes with its button or a \
+         charger; after this command the same is expected, not tried.",
+        "Вимикає BMS приблизно за секунду після команди (з прошивки): навантаження лишається \
+         без живлення. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
+         випробовували. BMS, яка вимкнулася сама на напрузі вимкнення, прокидається від кнопки \
+         або зарядного пристрою; після цієї команди очікується те саме, але не випробувано.")),
     ("factory_reset", h(E, "register-map 5 (0x1618); bluetooth-jk02 6.6, 6.7",
         "Returns every setting to the factory defaults while keeping the voltage and current \
          calibration (from the firmware, not tried). Every value you set has to be entered again. \
@@ -1921,9 +1936,10 @@ static TABLE: &[(&str, Help)] = &[
          harm. Seen over Modbus; over Bluetooth not tried.",
         "Виставляє годинник BMS. Значення — час Unix; вікно надсилає його як секунди від \
          2020-01-01 00:00 за часом Китаю (UTC+8), як і застосунок JK на телефоні (таку основу \
-         показав пристрій V19.30 на стенді); інші програми могли вживати інший пояс. Порожнє поле \
-         надсилає час цього ПК у мить надсилання. Годинник лише позначає часом записи журналу, \
-         тож розбіжність не шкодить. Через Modbus перевірено; через Bluetooth не випробовували.")),
+         показав пристрій V19.30 на стенді); інші програми могли вживати інший пояс. Порожнє \
+         поле надсилає час цього ПК на момент надсилання. Годинник лише позначає часом записи \
+         журналу, тож розбіжність не шкодить. Через Modbus перевірено; через Bluetooth не \
+         випробовували.")),
 ];
 
 #[cfg(test)]

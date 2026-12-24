@@ -15,7 +15,8 @@ impl App {
         let other = |(i, d)| Some((i, Faults::of(l, d).filter(|_| self.cur != Some(i))?));
         let others: Vec<_> = self.hub.devices.iter().enumerate().filter_map(other).collect();
         let margin = Margin { left: 24, right: 24, top: 12, bottom: 12 };
-        let sense = if frame::OWN { Sense::click_and_drag() } else { Sense::hover() };
+        // Not `click_and_drag()`: the empty bar would be a stop of the keyboard's focus.
+        let sense = if frame::OWN { Sense::CLICK | Sense::DRAG } else { Sense::hover() };
         let row = |ui: &mut egui::Ui| {
             // The row's height first, so the right side centres on the tabs.
             ui.set_min_height(34.0);
@@ -153,12 +154,7 @@ fn mark(
     use egui::accesskit::Live;
     let live = if f.is_old() { Live::Off } else { Live::Assertive };
     ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(live));
-    // The keyboard's focus, as a tab's (`theme::tab_sensed`).
-    let edge = match r.focused_via().is_some_and(|d| d != egui::FocusDirection::None) {
-        true => Stroke::new(2.0, p.accent),
-        false if r.hovered() && off.is_none() => Stroke::new(1.0, fg),
-        false => Stroke::NONE,
-    };
+    let edge = theme::edge(&r, p.accent, fg, Stroke::NONE);
     ui.painter().rect(rect, theme::R_SMALL, bg, edge, egui::StrokeKind::Inside);
     let mut hover = f.hover();
     if text.elided {
@@ -329,6 +325,16 @@ fn link(
 mod tests {
     use super::*;
     use crate::gui::testing::*;
+
+    /// The mark of an alarm shows the mouse and the keyboard's focus.
+    #[test]
+    fn a_mark_shows_mouse_and_focus() {
+        let f = Faults { names: vec!["Cell over-voltage".into()], old: None };
+        let n = each_shows_mouse_and_focus("a mark", |ui, p| {
+            mark(ui, p, Lang::En, (0, "JK-TEST", &f), "⚠ 1", None);
+        });
+        assert_eq!(n, 1);
+    }
 
     /// The top bar is the title bar on Linux (`frame::OWN`), nowhere else: a drag on its empty
     /// area or its title moves the window, a double-click there maximizes it, a press in an

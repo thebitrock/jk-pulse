@@ -4,7 +4,7 @@
 //! bands along the edges and a 1 px border. Windows and macOS keep the system frame.
 
 use super::i18n::Lang;
-use super::theme::Pal;
+use super::theme::{self, Pal};
 use eframe::egui::{
     self, CursorIcon, Id, LayerId, Order, PointerButton, Pos2, Rect, ResizeDirection, Sense,
     Stroke, StrokeKind, ViewportCommand, pos2, vec2,
@@ -82,8 +82,8 @@ type Glyph = fn(&egui::Painter, Pos2, Stroke);
 
 /// Minimize, maximize (restore while maximized) and close, as the top bar's last widgets (its
 /// layout right to left): GNOME's round 24 px buttons 6 px apart, a shade of the text colour
-/// behind the glyph (deeper on hover, deeper again while pressed). A drag on a button is its
-/// own, not the window's.
+/// behind the glyph (deeper on hover, deeper again while pressed), `theme::edge` round it. A drag
+/// on a button is its own, not the window's.
 pub fn buttons(ui: &mut egui::Ui, p: Pal, l: Lang, maximized: bool) {
     let close: Glyph = |g, c, s| {
         g.line_segment([c + vec2(-4.0, -4.0), c + vec2(4.0, 4.0)], s);
@@ -127,6 +127,8 @@ pub fn buttons(ui: &mut egui::Ui, p: Pal, l: Lang, maximized: bool) {
         };
         let g = ui.painter();
         g.circle_filled(r.center(), size / 2.0, p.text.gamma_multiply(shade));
+        let edge = theme::edge(&resp, p.accent, p.muted, Stroke::NONE);
+        g.circle_stroke(r.center(), (size - edge.width) / 2.0, edge);
         glyph(g, r.center(), Stroke::new(1.5, p.text));
         if resp.clicked() {
             ui.ctx().send_viewport_cmd(cmd);
@@ -155,7 +157,8 @@ pub fn edges(ui: &mut egui::Ui, p: Pal, maximized: bool) {
     // egui also gives a band a press that only comes near it: the direction is the judge.
     let at = |pos: Option<Pos2>| pos.and_then(|pos| resize_direction(pos, w, BAND));
     for (k, r) in bands.into_iter().enumerate() {
-        let resp = ui.interact(r, Id::unique(("resize band", k)), Sense::drag());
+        // Not `Sense::drag()`: that takes the keyboard's focus too.
+        let resp = ui.interact(r, Id::unique(("resize band", k)), Sense::DRAG);
         if let Some(d) = at(ctx.input(|i| i.pointer.hover_pos())).filter(|_| resp.hovered()) {
             ctx.set_cursor_icon(cursor(d));
         }
@@ -171,6 +174,17 @@ pub fn edges(ui: &mut egui::Ui, p: Pal, maximized: bool) {
 mod tests {
     use super::*;
     use ResizeDirection::*;
+
+    /// The window buttons show the mouse and the keyboard's focus; the resize bands take none.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn window_buttons_show_mouse_and_focus() {
+        let n = crate::gui::testing::each_shows_mouse_and_focus("a window button", |ui, p| {
+            buttons(ui, p, Lang::En, false);
+            edges(ui, p, false);
+        });
+        assert_eq!(n, 3);
+    }
 
     #[test]
     fn resize_bands() {

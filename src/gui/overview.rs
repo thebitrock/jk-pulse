@@ -200,14 +200,22 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     });
 }
 
-/// The cells row: the bars, the difference, the way to the Cells page; true when clicked.
+/// The cells row: the bars, the difference, «›», one button to the Cells page; true when clicked.
 fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool) -> bool {
     let mut go = false;
     help::row(ui, p, l, l.t("Cells", "Комірки"), "cell_delta", last, |ui| {
-        let more = Label::new(RichText::new("›").size(18.0).color(p.muted)).sense(Sense::click());
-        go |= ui.add(more).on_hover_cursor(CursorIcon::PointingHand).clicked();
-        value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
-        go |= mini_cells(ui, p, c).on_hover_cursor(CursorIcon::PointingHand).clicked();
+        let parts = ui.scope(|ui| {
+            ui.add(Label::new(RichText::new("›").size(18.0).color(p.muted)).selectable(false));
+            value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
+            mini_cells(ui, p, c);
+        });
+        // Over its parts, a little wider than they are: the line round it touches none.
+        let rect = parts.response.rect.expand2(vec2(6.0, 1.0));
+        let r = ui.interact(rect, ui.unique_id().with("to cells"), Sense::click());
+        let name = l.t("Open the Cells page", "Відкрити сторінку «Комірки»");
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+        theme::outline(ui, p, &r, theme::R_SMALL);
+        go = r.on_hover_cursor(CursorIcon::PointingHand).clicked();
     });
     go
 }
@@ -351,9 +359,9 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
 }
 
 /// The cells as small bars: up for above the average (orange), down for below (blue).
-fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) -> egui::Response {
+fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) {
     let w = c.cells.len() as f32 * 4.0;
-    let (r, resp) = ui.allocate_exact_size(vec2(w, 16.0), Sense::click());
+    let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
     for (i, x) in c.cells.iter().enumerate() {
         let h = 6.0 + (x.dev_mv as f32 * 4.0).clamp(-5.0, 9.0);
         let col = match x.dev_mv {
@@ -365,7 +373,6 @@ fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) -> egui::Response {
         let bar = Rect::from_min_max(pos2(left, r.bottom() - h), pos2(left + 2.5, r.bottom()));
         ui.painter().rect_filled(bar, 0, col);
     }
-    resp
 }
 
 /// The model and versions (once the device info is read), an older protocol by its name; the
@@ -391,6 +398,17 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>)
 mod tests {
     use super::*;
     use crate::gui::testing::*;
+
+    /// The cells row's chart, difference and «›» are one button, which shows the mouse and the
+    /// keyboard's focus; the row's other stop is its «i».
+    #[test]
+    fn the_small_cell_chart_is_one_button() {
+        let c = model::cells(&(*TELEMETRY).into(), None);
+        let n = each_shows_mouse_and_focus("the cells row", |ui, p| {
+            cells_row(ui, p, Lang::En, &c, true);
+        });
+        assert_eq!(n, 2);
+    }
 
     /// The Overview has «—» for a reading that is not sent, and says nothing of it elsewhere:
     /// no "none" for alarms, no "likely" LFP, no 0 of a capacity.

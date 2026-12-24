@@ -73,3 +73,51 @@ pub(super) fn alarm(app: &mut App, i: usize, key: &str, bits: u32) {
     poke(&mut t, key, &bits.to_le_bytes()[..size]);
     d.telemetry = Some(t.into());
 }
+
+/// A key pressed.
+pub(super) fn key(key: egui::Key) -> egui::Event {
+    let modifiers = Default::default();
+    egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+}
+
+/// The stops of the keyboard's focus among the widgets of the last frame, in no order.
+pub(super) fn stops(ctx: &egui::Context) -> Vec<egui::WidgetRect> {
+    let stop = |w: &&egui::WidgetRect| w.enabled && w.sense.is_focusable();
+    ctx.viewport(|v| {
+        let all = &v.prev_pass.widgets;
+        all.layers().flat_map(|(_, w)| w.iter().filter(stop).copied()).collect()
+    })
+}
+
+/// Draws `add` alone in a small window and checks each thing to press in it: at rest, under the
+/// mouse and with the keyboard's focus it looks different. How many there are.
+pub(super) fn each_shows_mouse_and_focus(name: &str, add: impl Fn(&mut egui::Ui, Pal)) -> usize {
+    let looks = |events: Vec<egui::Event>| {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        theme::setup_style(&ctx);
+        ctx.set_theme(egui::Theme::Light);
+        let screen = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 200.0)));
+        let mut shapes = String::new();
+        // An event a frame, then two for the hover, which follows a frame later.
+        let none = [None, None, None];
+        for e in none.into_iter().chain(events.into_iter().map(Some)).chain([None, None]) {
+            let events = e.into_iter().collect();
+            let input = egui::RawInput { screen_rect: screen, events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| add(ui, theme::light()));
+            out.textures_delta.clear(); // no painter takes them
+            shapes = format!("{:?}", out.shapes);
+        }
+        (shapes, stops(&ctx), ctx.memory(|m| m.focused()))
+    };
+    let (rest, all, _) = looks(vec![]);
+    for n in 0..all.len() {
+        let (focus, _, id) = looks(vec![key(egui::Key::Tab); n + 1]);
+        let w = all.iter().find(|w| Some(w.id) == id).expect("a stop of the focus");
+        let (mouse, ..) = looks(vec![egui::Event::PointerMoved(w.rect.center())]);
+        assert!(rest != focus, "{name}, {n}: the focus does not show");
+        assert!(rest != mouse, "{name}, {n}: the mouse does not show");
+        assert!(mouse != focus, "{name}, {n}: the focus looks like the mouse");
+    }
+    all.len()
+}

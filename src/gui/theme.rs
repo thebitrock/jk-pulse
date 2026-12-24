@@ -383,15 +383,36 @@ pub fn big_value(
     });
 }
 
+/// The line round something to press whose colours are its own (egui draws no focus and no hover
+/// on such a button): 2 px of `ring` with the keyboard's focus, 1 px of `mouse` under the mouse,
+/// `rest` otherwise. A click's focus has no ring.
+pub fn edge(r: &egui::Response, ring: Color32, mouse: Color32, rest: Stroke) -> Stroke {
+    let keyboard = r.focused_via().is_some_and(|d| d != egui::FocusDirection::None);
+    match r.hovered() || r.is_pointer_button_down_on() {
+        _ if keyboard => Stroke::new(2.0, ring),
+        true if r.sense.interactive() && r.enabled() => Stroke::new(1.0, mouse),
+        _ => rest,
+    }
+}
+
+/// `edge` round the button `r` on the page or a card, drawn over its border.
+pub fn outline(ui: &egui::Ui, p: Pal, r: &egui::Response, radius: u8) {
+    let s = edge(r, p.accent, p.muted, Stroke::NONE);
+    ui.painter().rect_stroke(r.rect, radius, s, StrokeKind::Inside);
+}
+
 /// The page's main button (Write, Search…): the accent fill, bold `on_accent` text; off unless
 /// `on`, `why` on hover then; true when clicked.
 pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
     // Off, egui fades the button: a dark theme's dark text would all but vanish, white stays.
     let fg = if on { p.on_accent } else { Color32::WHITE };
     let t = RichText::new(text).size(14.5).family(bold()).color(fg);
-    let b = egui::Button::new(t).fill(p.accent).corner_radius(R_BUTTON);
+    let b = egui::Button::new(t).fill(p.accent).stroke(Stroke::NONE).corner_radius(R_BUTTON);
     let b = b.min_size(vec2(110.0, 32.0));
     let r = ui.add_enabled(on, b);
+    // Inside the fill: a ring of the accent would not show on it.
+    let line = edge(&r, p.on_accent, p.on_accent, Stroke::NONE);
+    ui.painter().rect_stroke(r.rect.shrink(2.0), R_SMALL, line, StrokeKind::Inside);
     match why {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
@@ -451,12 +472,9 @@ pub fn tab_sensed(
         (false, true) => p.text.gamma_multiply(0.06),
         (false, false) => Color32::TRANSPARENT,
     };
-    let keyboard = r.focused_via().is_some_and(|d| d != egui::FocusDirection::None);
-    let stroke = match (keyboard, selected) {
-        (true, _) => Stroke::new(2.0, p.accent),
-        (false, true) => Stroke::new(1.0, p.border),
-        (false, false) => Stroke::new(1.0, Color32::TRANSPARENT),
-    };
+    // Under the mouse the fill tells it.
+    let line = if selected { p.border } else { Color32::TRANSPARENT };
+    let stroke = edge(&r, p.accent, line, Stroke::new(1.0, line));
     let g = ui.painter();
     g.rect(rect, radius, fill, stroke, StrokeKind::Inside);
     let family = if selected { bold() } else { FontFamily::Proportional };
@@ -631,15 +649,40 @@ mod tests {
                 ("selected text", v.selection.stroke.color, v.selection.bg_fill),
                 ("a hover's text", v.text_color(), v.window_fill),
             ];
-            for (name, fg, bg) in pairs {
+            // The lines of the focus and the mouse (`edge`), where no text has their pair: 3 is
+            // enough for them. A window button's shade is the text colour over the page.
+            let shade = |k| p.bg.blend(p.text.gamma_multiply(k));
+            let lines = [
+                ("the focus on a window button", p.accent, shade(0.10)),
+                ("the focus on a window button, hovered", p.accent, shade(0.15)),
+                ("the mouse on a window button", p.muted, shade(0.15)),
+                ("the focus on an alarm's mark", p.accent, p.warn_bg),
+            ];
+            let all = pairs.map(|x| (x, 4.5)).into_iter().chain(lines.map(|x| (x, 3.0)));
+            for ((name, fg, bg), least) in all {
                 let (a, b) = (luminance(fg), luminance(bg));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
-                if ratio < 4.5 {
+                if ratio < least {
                     bad.push(format!("{theme:?}, {name}: {ratio:.2}"));
                 }
             }
         }
         assert!(bad.is_empty(), "too pale:\n{}", bad.join("\n"));
+    }
+
+    /// A tab and the main button show the mouse and the keyboard's focus.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_tab_and_the_main_button_show_mouse_and_focus() {
+        use crate::gui::testing::each_shows_mouse_and_focus as each;
+        let n = each("a tab", |ui, p| {
+            tab(ui, p, "Огляд", false, 14.0, 30.0);
+        });
+        assert_eq!(n, 1);
+        let n = each("the main button", |ui, p| {
+            primary(ui, p, "Write", true, None);
+        });
+        assert_eq!(n, 1);
     }
 
     #[cfg(target_os = "linux")]

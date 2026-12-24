@@ -244,8 +244,9 @@ pub struct Device {
     /// after the answer, a read-back (one `poll` may take in both, in either order).
     pub frame_no: [u64; 3],
     pub answer_no: u64,
-    /// Why the CSV recording stopped by itself (a failed write).
-    pub csv_error: Option<String>,
+    /// Why the CSV recording stopped by itself (a failed write): its kind, which the window
+    /// words, and the system's own text.
+    pub csv_error: Option<(io::ErrorKind, String)>,
     /// The last request `send` took (the screenshots' demo device answers none).
     #[cfg(any(test, debug_assertions))]
     pub last_sent: Option<Request>,
@@ -447,7 +448,7 @@ impl Device {
         // One write per row: a crash leaves no half line.
         let line = format!("{}\n", csv::row(unix, t));
         if let Err(e) = file.write_all(line.as_bytes()) {
-            self.csv_error = Some(e.to_string());
+            self.csv_error = Some((e.kind(), e.to_string()));
             self.csv = None;
         }
     }

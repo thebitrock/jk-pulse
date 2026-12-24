@@ -106,7 +106,7 @@ pub fn show(
         let why = l.t(
             "The discharge MOSFET turns on even while a protection is active, for the time set \
              on the Settings page (Alarm and Emergency).",
-            "Розрядний ключ відкривається навіть під час захисту, на час, заданий на сторінці \
+            "MOS розряду вмикається навіть під час захисту, на час, заданий на сторінці \
              «Налаштування» (Тривоги, аварійний пуск).",
         );
         // It points to the duration's setting: only where there is one.
@@ -330,9 +330,9 @@ pub(super) fn command(
             let when = match reading {
                 Some(_) => l.t(
                     "empty: this PC's time when sent",
-                    "порожньо: час цього ПК у мить надсилання",
+                    "порожньо: час цього ПК на момент надсилання",
                 ),
-                None => l.t("this PC's time when sent", "час цього ПК у мить надсилання"),
+                None => l.t("this PC's time when sent", "час цього ПК на момент надсилання"),
             };
             line += &format!("{dot}{when}");
         }

@@ -138,7 +138,10 @@ fn message(r: &io::Result<Vec<Found>>, l: Lang, linux: bool) -> Option<String> {
         Err(e) => {
             let why = match e.get_ref().is_some_and(|x| x.is::<Gone>()) {
                 true => l.t("it ended without a result", "він завершився без результату").into(),
-                false => e.to_string(),
+                false => {
+                    let e = e.to_string();
+                    system(l, &e).map_or(e, String::from)
+                }
             };
             let failed = l.t("The search failed:", "Пошук не вдався:");
             format!("{failed} {}.", why.trim_end_matches('.'))
@@ -322,6 +325,31 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
     }
 }
 
+/// The usual failures of Bluetooth in Ukrainian, by the transports' words and the system's own
+/// (`att.rs`, `bt.rs`, `win.rs`): `None` for one not known, and in English, where they are words
+/// already. The row keeps the system's on the hover.
+fn system(l: Lang, e: &str) -> Option<&'static str> {
+    // Our transports' words first: the system's text follows them.
+    const KNOWN: [(&str, &str); 14] = [
+        ("the BMS is out of range", "BMS поза зоною досяжності або її тримає інша програма"),
+        ("adapter is off or gone", "Bluetooth-адаптер вимкнений або від'єднаний"),
+        ("refused the connection", "Bluetooth-адаптер або BMS відхилили з'єднання"),
+        ("busy with another connection", "Bluetooth-адаптер або BMS зайняті іншим з'єднанням"),
+        ("no Bluetooth adapter", "Bluetooth-адаптера не знайдено"),
+        ("Bluetooth is switched off", "Bluetooth вимкнено"),
+        ("did not answer in time", "Bluetooth системи не відповів вчасно"),
+        ("no answer to ATT request", "BMS не відповіла вчасно"),
+        ("link lost", "зв'язок обірвався"),
+        ("link closed", "зв'язок обірвався"),
+        ("the link dropped while opening", "зв'язок обірвався під час підключення"),
+        ("Connection reset by peer", "зв'язок обірвався"),
+        ("Connection timed out", "час очікування з'єднання минув"),
+        ("Permission denied", "немає дозволу на Bluetooth"),
+    ];
+    let found = KNOWN.iter().find(|k| e.contains(k.0));
+    found.map(|k| k.1).filter(|_| l == Lang::Uk)
+}
+
 /// Why a link is lost, in words.
 fn dropped(l: Lang, reason: &str) -> String {
     match reason {
@@ -329,7 +357,7 @@ fn dropped(l: Lang, reason: &str) -> String {
             "The link dropped, or the BMS was silent for 20 s.",
             "Зв'язок обірвався, або BMS мовчала 20 с.",
         ),
-        os => os,
+        os => system(l, os).unwrap_or(os),
     }
     .into()
 }
@@ -342,7 +370,8 @@ fn dropped(l: Lang, reason: &str) -> String {
 fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String>) {
     let head = l.t("Could not connect:", "Не вдалося підключитися:");
     if !e.lasting {
-        return (p.muted, format!("{head} {}", e.reason), None);
+        let why = system(l, &e.reason).unwrap_or(&e.reason);
+        return (p.muted, format!("{head} {why}"), None);
     }
     // The one case known by heart (`bt::no_ffe1_pair`, btleplug on macOS, matched as `LOST` is);
     // any other lasting failure is the module's or the adapter's (a raw OS error of that kind
@@ -432,10 +461,20 @@ fn connected(
             (None, LinkState::Lost { reason, .. }) => Some((p.muted, dropped(l, reason), None)),
             _ => None,
         };
+        // The system's own words, where the line says them in the window's.
+        let reason = match (&d.connect_error, &d.state) {
+            (Some(e), _) => Some(&e.reason).filter(|_| !e.lasting),
+            (None, LinkState::Lost { reason, .. }) => Some(reason),
+            _ => None,
+        };
+        let hover = reason.filter(|r| system(l, r).is_some());
         // The rows below keep their ids, and so the focus, with two lines, one or none.
         let mut left = 2;
         if let Some((colour, text, details)) = line {
-            ui.label(RichText::new(text).size(13.0).color(colour));
+            let r = ui.label(RichText::new(text).size(13.0).color(colour));
+            if let Some(h) = hover {
+                r.on_hover_text(h);
+            }
             left -= 1;
             if let Some(t) = details {
                 note(ui, p, t, 13.0);
@@ -487,7 +526,12 @@ fn nearby(
         && let Some(m) = scan_message(r, l)
     {
         ui.add_space(6.0);
-        boxed(ui, format!("⚠ {m}"), p.warn, p.warn_bg);
+        let box_ = ui.scope(|ui| boxed(ui, format!("⚠ {m}"), p.warn, p.warn_bg)).response;
+        if let Err(e) = r
+            && system(l, &e.to_string()).is_some()
+        {
+            box_.on_hover_text(e.to_string());
+        }
     }
     let found = search.found();
     let items: Vec<_> = found.iter().map(|f| (named(l, f), f.id.as_str(), None)).collect();
@@ -551,6 +595,18 @@ mod tests {
 
     /// Review Focus 4: nothing found, or Bluetooth off, is said with the hint, never an empty
     /// list.
+    /// Bluetooth's usual errors read in Ukrainian; another stays in the system's words.
+    #[test]
+    fn usual_bluetooth_errors_in_ukrainian() {
+        let att = "the BMS is out of range, or another app holds it: Host is down (os error 112)";
+        assert_eq!(dropped(Lang::En, att), att);
+        assert!(dropped(Lang::Uk, att).starts_with("BMS поза зоною"));
+        assert_eq!(dropped(Lang::Uk, "something else"), "something else");
+        let off = Err(io::Error::other("Bluetooth is switched off"));
+        let said = scan_message(&off, Lang::Uk).unwrap();
+        assert!(said.starts_with("Пошук не вдався: Bluetooth вимкнено."), "{said}");
+    }
+
     #[test]
     fn scan_message_explains_empty_and_errors() {
         let one = Found { name: "JK-TEST".into(), id: "t".into(), rssi: Some(-60), random: false };
@@ -558,9 +614,10 @@ mod tests {
             assert_eq!(scan_message(&Ok(vec![one.clone()]), l), None, "found: nothing to say");
             for linux in [true, false] {
                 let empty = message(&Ok(vec![]), l, linux).expect("none found: a sentence");
-                let err = io::Error::other("no Bluetooth adapter");
+                // One `system` does not know: the system's own words.
+                let err = io::Error::other("adapter lost its way");
                 let err = message(&Err(err), l, linux).expect("an error: a sentence");
-                assert!(err.contains("no Bluetooth adapter."), "the error's text: {err}");
+                assert!(err.contains("adapter lost its way."), "the error's text: {err}");
                 let dot = io::Error::other("Operation not permitted.");
                 let dot = message(&Err(dot), l, linux).unwrap();
                 assert!(dot.contains("not permitted. ") && !dot.contains(".."), "{dot}");

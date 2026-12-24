@@ -174,7 +174,8 @@ fn recording(
     let what = l.t(
         "One row per telemetry frame: the time and every reading; no settings, names or \
          passcodes.",
-        "Рядок на кожен кадр телеметрії: час і всі показники; без налаштувань, назв і паролів.",
+        "Один рядок на кожен кадр телеметрії: час і всі показники; без налаштувань, назв \
+         і паролів.",
     );
     note(ui, p, what, 13.0);
     if let Some(path) = d.recording() {
@@ -184,8 +185,13 @@ fn recording(
         let open = l.t("Choose the file in the dialog.", "Виберіть файл у діалозі.");
         note(ui, p, open, 13.0);
     }
-    let danger = |ui: &mut egui::Ui, t: String| {
-        ui.label(RichText::new(t).size(13.5).color(p.danger));
+    // A known failure in the window's words, the system's on the hover; else the system's.
+    let danger = |ui: &mut egui::Ui, head: &str, kind, system: &str| {
+        let t = |t: String| RichText::new(t).size(13.5).color(p.danger);
+        match refused(l, kind) {
+            Some(why) => ui.label(t(format!("{head} {why}"))).on_hover_text(system),
+            None => ui.label(t(format!("{head} {system}"))),
+        };
     };
     if d.recording().is_some() && d.state != LinkState::Ready {
         let t = match d.state {
@@ -200,36 +206,48 @@ fn recording(
         };
         ui.label(RichText::new(t).size(13.5).color(p.warn));
     }
-    if let Some(e) = &d.csv_error {
-        danger(ui, format!("{} {e}", l.t("The recording stopped:", "Запис зупинився:")));
+    if let Some((kind, e)) = &d.csv_error {
+        danger(ui, l.t("The recording stopped:", "Запис зупинився:"), *kind, e);
     }
     if let Some(e) = error {
-        let t = match e.kind() {
-            io::ErrorKind::AlreadyExists => l
-                .t(
+        let say = |ui: &mut egui::Ui, t: &str| {
+            ui.label(RichText::new(t).size(13.5).color(p.danger));
+        };
+        match e.kind() {
+            io::ErrorKind::AlreadyExists => say(ui, l.t(
                     "That file exists: an earlier capture is never overwritten. Choose a new \
                      name.",
                     "Такий файл уже є: попередній запис ніколи не перезаписується. Виберіть нову \
                      назву.",
-                )
-                .into(),
+                )),
             // `App::saved`: rfd answered at once, so no dialog appeared.
-            io::ErrorKind::Unsupported => l
-                .t(
+            io::ErrorKind::Unsupported => say(ui, l.t(
                     "No save dialog appeared. On Linux it needs the desktop portal \
                      (xdg-desktop-portal) or zenity.",
                     "Діалог збереження не з'явився. У Linux для нього потрібен портал робочого \
                      столу (xdg-desktop-portal) або zenity.",
-                )
-                .into(),
-            _ => {
+                )),
+            kind => {
                 let no = l.t("Cannot record into that file:", "Не вдається писати в цей файл:");
-                format!("{no} {e}")
+                danger(ui, no, kind, &e.to_string());
             }
-        };
-        danger(ui, t);
+        }
     }
     act
+}
+
+/// The usual failures of writing a file, in words.
+fn refused(l: Lang, kind: io::ErrorKind) -> Option<&'static str> {
+    use io::ErrorKind as K;
+    Some(match kind {
+        K::StorageFull | K::QuotaExceeded => {
+            l.t("there is no space left on the disk.", "на диску немає місця.")
+        }
+        K::PermissionDenied => l.t("no permission to write there.", "немає прав на запис туди."),
+        K::ReadOnlyFilesystem => l.t("the disk is read only.", "диск лише для читання."),
+        K::NotFound => l.t("there is no such folder.", "такої теки немає."),
+        _ => return None,
+    })
 }
 
 /// rfd's save dialog for a new CSV file, `window` its parent (in front of it, never behind).

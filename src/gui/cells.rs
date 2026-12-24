@@ -82,7 +82,7 @@ fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     } else if c.balancer_off {
         l.t("off", "вимкнено").into()
     } else {
-        l.t("idle", "чекає").into()
+        l.t("idle", "у спокої").into()
     };
     let min_max = format!("{} / {}", no(|x| x.is_min), no(|x| x.is_max));
     // Each with the «i» of the field it shows.

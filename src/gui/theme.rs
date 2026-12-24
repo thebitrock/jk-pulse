@@ -386,7 +386,9 @@ pub fn big_value(
 /// The page's main button (Write, Search…): the accent fill, bold `on_accent` text; off unless
 /// `on`, `why` on hover then; true when clicked.
 pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
-    let t = RichText::new(text).size(14.5).family(bold()).color(p.on_accent);
+    // Off, egui fades the button: a dark theme's dark text would all but vanish, white stays.
+    let fg = if on { p.on_accent } else { Color32::WHITE };
+    let t = RichText::new(text).size(14.5).family(bold()).color(fg);
     let b = egui::Button::new(t).fill(p.accent).corner_radius(R_BUTTON);
     let b = b.min_size(vec2(110.0, 32.0));
     let r = ui.add_enabled(on, b);

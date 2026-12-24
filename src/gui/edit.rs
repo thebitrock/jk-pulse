@@ -7,8 +7,9 @@ use super::model::sent;
 use jkpulse::fields::{Command, Field, Value, Warning, command_request};
 use jkpulse::frame::{AckStatus, Frame, Request};
 use jkpulse::guard::{Missing, command_ok, guard_ok};
-use jkpulse::hub::WriteState;
+use jkpulse::hub::{Came, WriteState};
 use std::fmt;
+use std::time::Duration;
 
 /// Its `Debug` masks every text value: one may be a passcode (`Stage::Sent::before`,
 /// `Stage::Done::read_back`).
@@ -59,9 +60,20 @@ pub struct Edit {
     pub stage: Stage,
     /// The hub's answer this edit took (the `Done` row words it too).
     pub answer: Option<WriteState>,
+    /// The user typed or chose the value: a newer frame leaves it as it is (`renew`).
+    pub touched: bool,
+    /// Its device has no link now: nothing is read back.
+    pub down: bool,
+    /// The settings were old when it was opened: the count of the field's frame then, and when
+    /// the settings had come. Fresh ones: `None`.
+    pub since: Option<(u64, Came)>,
+    /// How old the settings are, when the read asked for at the opening brought none (`renew`).
+    old: Option<Duration>,
+    /// The field's value now, the row's "Was"; none for a command.
+    was: Option<Value>,
     t: Target,
-    /// The warnings shown when the tick was given.
-    ticked: Vec<Warning>,
+    /// The warnings shown when the tick was given, and whether the settings were `old`.
+    ticked: (Vec<Warning>, bool),
 }
 
 /// A value in a `Debug`: a number as it is, a text masked (it may be a passcode).
@@ -121,6 +133,8 @@ pub struct Check {
     /// A field's always; a command's when it takes one (the clock's empty value: now).
     pub value: Result<Option<Value>, String>,
     pub warnings: Vec<Warning>,
+    /// The settings are this old, and the BMS did not send them again: a warning too.
+    pub old: Option<Duration>,
     /// The tick "I understand": a Careful field, or any warning.
     pub need_understood: bool,
     /// The tick is given, and for these warnings (`Edit::understand`).
@@ -130,6 +144,11 @@ pub struct Check {
     pub can_write: bool,
     /// What the guards miss with what is ticked and typed now.
     pub missing: Option<Missing>,
+}
+
+/// What the input of `f` starts with: its value now (a passcode: empty).
+fn start(f: &Field, now: &Value) -> String {
+    if f.secret { String::new() } else { plain(f, now) }
 }
 
 /// `v` as the input holds it: a number with the field's decimals and no unit, or the text.
@@ -146,8 +165,8 @@ pub fn plain(f: &Field, v: &Value) -> String {
 impl Edit {
     /// An edit of `f` on device `device`, the input holding `current` (a passcode: empty).
     pub fn new(device: usize, f: &'static Field, current: &Value) -> Edit {
-        let text = if f.secret { String::new() } else { plain(f, current) };
-        Edit::of(device, f.key, text, Target::Field(f))
+        let e = Edit::of(device, f.key, start(f, current), Target::Field(f));
+        Edit { was: Some(current.clone()), ..e }
     }
 
     /// A command of device `device`, its value (if it takes one) empty.
@@ -156,9 +175,22 @@ impl Edit {
     }
 
     fn of(device: usize, key: &'static str, text: String, t: Target) -> Edit {
-        let (understood, typed_name, stage) = (false, String::new(), Stage::Editing);
-        let (answer, ticked) = (None, vec![]);
-        Edit { device, key, text, understood, typed_name, stage, answer, t, ticked }
+        Edit {
+            device,
+            key,
+            text,
+            understood: false,
+            typed_name: String::new(),
+            stage: Stage::Editing,
+            answer: None,
+            touched: false,
+            down: false,
+            since: None,
+            old: None,
+            was: None,
+            t,
+            ticked: (vec![], false),
+        }
     }
 
     /// The field edited; `None` for a command.
@@ -209,18 +241,22 @@ impl Edit {
         // A value the request cannot carry is no value: never rounded, never cut to fit.
         let value = f.parse(&self.text).and_then(|v| f.request(&v).map(|_| v));
         let warnings = value.as_ref().map_or_else(|_| vec![], |v| f.warnings(v, settings, info));
-        let guard = |confirm: Option<&str>, service: Option<&str>| {
-            guard_ok(f, &warnings, confirm, service, device_name).err()
+        // Old settings are a warning of the window's own: the tick, as for the library's.
+        let old = self.old;
+        let guard = |confirm: Option<&str>, service: Option<&str>| match old {
+            Some(_) if confirm.is_none() => Some(Missing::Confirm { careful: false }),
+            _ => guard_ok(f, &warnings, confirm, service, device_name).err(),
         };
         let need_understood =
             matches!(guard(None, Some(device_name)), Some(Missing::Confirm { .. }));
         let need_name = matches!(guard(Some(f.key), None), Some(Missing::Name | Missing::NoName));
         // A tick given under other warnings (the frames changed since) is no tick.
-        let understood = self.understood && self.ticked == warnings;
+        let understood = self.understood && self.ticked.0 == warnings
+            && self.ticked.1 == old.is_some();
         let missing = guard(understood.then_some(f.key), Some(&self.typed_name));
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
         let value = value.map(Some);
-        Check { value, warnings, need_understood, understood, need_name, can_write, missing }
+        Check { value, warnings, old, need_understood, understood, need_name, can_write, missing }
     }
 
     /// A command (`command_ok`, the CLI's rule): the emergency start's direction by its time left,
@@ -245,22 +281,23 @@ impl Edit {
         let warnings = c.warnings(typed, info, telemetry);
         let left = telemetry.and_then(|t| sent(t, "emergency_time_left"));
         let need_understood = !warnings.is_empty();
-        let understood = self.understood && self.ticked == warnings;
+        let understood = self.understood && self.ticked.0 == warnings;
         let confirm = understood.then_some(c.key);
         let missing = command_ok(c, &warnings, left, confirm, Some(&self.typed_name), device_name);
         let missing = missing.err();
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
-        let need_name = true;
-        Check { value, warnings, need_understood, understood, need_name, can_write, missing }
+        let (need_name, old) = (true, None);
+        Check { value, warnings, old, need_understood, understood, need_name, can_write, missing }
     }
 
-    /// Whether what became of the write is known, or will not be learnt here: the user closes
-    /// it then, never while it is awaited. A command reads nothing back: its answer is its
-    /// result.
+    /// Whether what became of the write is known, or will not be learnt here (an answered one
+    /// without a link: nobody reads it back): the user closes it then, never while it is awaited.
+    /// A command reads nothing back: its answer is its result.
     pub fn result(&self) -> bool {
         match (&self.stage, self.t) {
             (Stage::Editing | Stage::Sent { .. }, _) => false,
             (_, Target::Command(_)) => true,
+            (Stage::Accepted { .. } | Stage::Unsure { .. }, _) => self.down,
             (s, Target::Field(_)) => matches!(
                 s,
                 Stage::Done { .. } | Stage::Refused(_) | Stage::NoAnswer | Stage::Unknown
@@ -271,7 +308,28 @@ impl Edit {
     /// Ticks (or unticks) "I understand" for `warnings`, the ones shown now.
     pub fn understand(&mut self, on: bool, warnings: &[Warning]) {
         self.understood = on;
-        self.ticked = warnings.to_vec();
+        self.ticked = (warnings.to_vec(), self.old.is_some());
+    }
+
+    /// The user typed or chose `text`: a tick is for what it was given to, the new value is judged
+    /// again.
+    pub fn typed(&mut self) {
+        self.touched = true;
+        self.understand(false, &[]);
+    }
+
+    /// Before Write: the field's value is `now`, the settings `old` (see there). Another value than
+    /// the one shown so far takes the tick back, and an input nobody has touched follows it.
+    pub fn renew(&mut self, now: Value, old: Option<Duration>) {
+        let (Stage::Editing, Target::Field(f)) = (&self.stage, self.t) else { return };
+        self.old = old;
+        if self.was.as_ref() != Some(&now) {
+            if !self.touched {
+                self.text = start(f, &now);
+            }
+            self.understand(false, &[]);
+            self.was = Some(now);
+        }
     }
 
     /// `Hub::send` took the write (code `code`); `before` is the field's value read before it.
@@ -386,6 +444,79 @@ mod tests {
         assert_eq!(check(&edit("cell_rcv", "3.450")).value, Ok(Some(Value::Num(3.45))));
         let pass = field("bt_passcode").unwrap();
         assert_eq!(Edit::new(0, pass, &pass.read(INFO)).text, "", "a passcode is never shown");
+    }
+
+    /// Another value read before Write takes the tick back; the same one does not. An input nobody
+    /// has touched follows it, a typed one stays; a passcode's stays empty; a sent one is locked.
+    #[test]
+    fn a_newer_value_takes_the_tick_back() {
+        let (rcv, v) = (field("cell_rcv").unwrap(), Value::Num);
+        let mut e = Edit::new(0, rcv, &v(3.45));
+        e.understand(true, &[]);
+        e.renew(v(3.45), None);
+        assert!(can(&e), "the same value");
+        e.renew(v(3.44), None);
+        assert_eq!((e.text.as_str(), check(&e).understood, can(&e)), ("3.440", false, false));
+        e.text = "3.5".into();
+        e.typed();
+        e.understand(true, &[]);
+        e.renew(v(3.45), None);
+        assert_eq!((e.text.as_str(), can(&e)), ("3.5", false));
+        e.understand(true, &[]);
+        e.sent(0x09, None);
+        e.renew(v(3.4), None);
+        assert_eq!((e.text.as_str(), e.understood), ("3.5", true), "what was sent");
+        let mut e = Edit::new(0, field("bt_passcode").unwrap(), &Value::Text("1111".into()));
+        e.renew(Value::Text("2222".into()), None);
+        assert_eq!(e.text, "");
+    }
+
+    /// Old settings need the tick of any field, given while they are told as old; it holds while
+    /// they only get older.
+    #[test]
+    fn old_settings_need_the_tick() {
+        let old = |s| Some(Duration::from_secs(s));
+        let mut e = edit(DELTA, "0.011");
+        assert!(can(&e));
+        e.renew(Value::Num(0.010), old(300));
+        let c = check(&e);
+        assert_eq!((c.old, c.need_understood, c.need_name), (old(300), true, false));
+        assert_eq!((c.can_write, c.missing), (false, Some(Missing::Confirm { careful: false })));
+        e.understand(true, &c.warnings);
+        assert!(can(&e));
+        e.renew(Value::Num(0.010), old(301));
+        assert!(can(&e), "only older");
+        e.renew(Value::Num(0.010), None);
+        assert!(can(&e) && !check(&e).need_understood, "read after all: nothing to tick");
+        // A tick given before they were told as old is not for that.
+        let mut e = edit("cell_count", "17");
+        e.understand(true, &check(&e).warnings);
+        assert!(can(&e));
+        e.renew(Value::Num(16.0), old(300));
+        assert!(!can(&e) && !check(&e).understood);
+        // A Service field needs both.
+        let mut e = edit("emergency_duration", "10");
+        e.renew(field(e.key).unwrap().read(INFO), old(300));
+        e.typed_name = NAME.into();
+        let c = check(&e);
+        assert_eq!((c.need_understood, c.need_name, c.can_write), (true, true, false));
+        e.understand(true, &c.warnings);
+        assert!(can(&e));
+    }
+
+    /// An answered write is closed while there is no link to read it back over; one that waits for
+    /// its answer never is.
+    #[test]
+    fn closed_without_a_link_once_answered() {
+        for certain in [true, false] {
+            let (mut e, code) = written("0.011");
+            e.down = true;
+            assert!(!e.result(), "awaited");
+            e.on_write(&WriteState::Answered { code, status: Accepted, certain });
+            assert!(e.result(), "certain: {certain}");
+            e.down = false;
+            assert!(!e.result(), "read back soon");
+        }
     }
 
     #[test]

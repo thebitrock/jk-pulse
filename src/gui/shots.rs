@@ -243,8 +243,11 @@ enum Data {
     Nothing,
     /// Two batteries of an earlier run (`remembered-…`), as the hub has them after a start.
     Remembered,
-    /// The telemetry vector with the emergency start running, 754 s left.
+    /// The telemetry vector with the emergency start running, 754 s left; it came after the last
+    /// answer.
     Emergency,
+    /// The telemetry vector; the last request that ended is a read-back.
+    Unread,
     /// An older BMS (`old24-…`): every frame of the JK02_24S 10.07 vectors.
     Older,
     /// A BMS of an unknown protocol (`unknown-…`, `unknown_hub`).
@@ -552,6 +555,9 @@ fn shot_list() -> Vec<Shot> {
         for (name, w, back) in stages() {
             v.push(settings(&format!("stage-{name}-"), Light, lang, written(w, back)));
         }
+        let ok = stages().into_iter().find(|s| s.0 == "accepted").and_then(|s| s.1);
+        let s = settings("stage-unread-", Light, lang, written(ok, None));
+        v.push(Shot { data: Data::Unread, ..s });
     }
     // Every Settings group, its values in words (`group-<group>-…`); a switch's edit (On / Off
     // to choose: `switch-…`, a Careful one ticked: `switch-ticked-…`) and lists' (`list-…`: the
@@ -611,6 +617,15 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { at: Align::Max, ..value });
         for (stage, w) in cmd_stages() {
             v.push(on(&format!("svc-{stage}-"), svc, Light, lang, cmd_written(w), false));
+            // Its link still lost; a fresh reading since.
+            let after = |name, data| {
+                Shot { data, ..on(name, svc, Light, lang, cmd_written(w), false) }
+            };
+            match stage {
+                "unknown" => v.push(after("svc-lost-", Data::Stale)),
+                "accepted" => v.push(after("svc-told-", Data::Emergency)),
+                _ => {}
+            }
         }
     }
     v.push(on("svc-right-", Page::Service, Dark, Lang::En, demo_cmd("restart", "", &name), false));
@@ -890,7 +905,7 @@ impl App {
             self.hub.devices = demo_hub().devices;
             let tel = match s.data {
                 Data::Vector | Data::Older | Data::Unknown | Data::Nothing => *TELEMETRY,
-                Data::Remembered => *TELEMETRY,
+                Data::Remembered | Data::Unread => *TELEMETRY,
                 Data::Balancer | Data::Off | Data::BalancerOff => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
@@ -940,6 +955,8 @@ impl App {
                 }
                 Data::Off => self.hub.devices = balancer_off_hub().devices,
                 Data::BalancerOff => self.hub.devices = balancer_doing(0, false).devices,
+                Data::Emergency => d.frame_no[1] = d.frames_seen,
+                Data::Unread => d.ended = Some(0x96),
                 Data::Nothing => {
                     let d = &mut self.hub.devices[0];
                     (d.settings, d.telemetry, d.info) = (None, None, None);

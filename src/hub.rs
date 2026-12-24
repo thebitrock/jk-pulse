@@ -244,6 +244,9 @@ pub struct Device {
     /// after the answer, a read-back (one `poll` may take in both, in either order).
     pub frame_no: [u64; 3],
     pub answer_no: u64,
+    /// The code of the request that ended last, answered or not, the session's own too: 0x96 after
+    /// a write's answer says that its read-back is over, whether it brought the value or not.
+    pub ended: Option<u8>,
     /// Why the CSV recording stopped by itself (a failed write): its kind, which the window
     /// words, and the system's own text.
     pub csv_error: Option<(io::ErrorKind, String)>,
@@ -280,6 +283,7 @@ impl Device {
             frames_seen: 0,
             frame_no: [0; 3],
             answer_no: 0,
+            ended: None,
             csv_error: None,
             #[cfg(any(test, debug_assertions))]
             last_sent: None,
@@ -347,9 +351,13 @@ impl Device {
                 Event::Frame(f) => self.frame(f, at, wall),
                 Event::Ready => self.state = LinkState::Ready,
                 Event::Ack { code, status, certain } => {
+                    self.ended = Some(code);
                     self.answer(code, WriteState::Answered { code, status, certain })
                 }
-                Event::NoAnswer { code } => self.answer(code, WriteState::NoAnswer { code }),
+                Event::NoAnswer { code } => {
+                    self.ended = Some(code);
+                    self.answer(code, WriteState::NoAnswer { code })
+                }
                 // `drive` ends the session on it; the thread's Lost follows.
                 Event::Silent => {}
             },
@@ -1662,6 +1670,29 @@ mod tests {
         give(Event::Ack { code, status: ok, certain: true }); // nothing waits for it now
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].write, Some(WriteState::NoAnswer { code }));
+    }
+
+    /// The request that ended last, answered or not, the session's own too: a 0x96 after a
+    /// write's answer is the end of its read-back.
+    #[test]
+    fn the_end_of_a_read_back_is_told() {
+        let (mut hub, tx) = fed();
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        let ack = |code| Event::Ack { code, status: AckStatus::Accepted, certain: true };
+        let no_answer = |code| Event::NoAnswer { code };
+        for (e, ended) in [
+            (ack(0x96), 0x96),
+            (ack(code), code),
+            (no_answer(0x96), 0x96),
+            (no_answer(code), code),
+            (ack(0x96), 0x96),
+        ] {
+            let m = DeviceEvent::Session(e);
+            tx.send(Msg::Event(m, Instant::now(), SystemTime::now())).unwrap();
+            hub.poll(Instant::now());
+            assert_eq!(hub.devices[0].ended, Some(ended));
+        }
     }
 
     /// W-5: after the Bluetooth name is written the module advertises the new one, so the name

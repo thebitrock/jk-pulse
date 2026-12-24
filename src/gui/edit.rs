@@ -64,6 +64,9 @@ pub struct Edit {
     pub touched: bool,
     /// Its device has no link now: nothing is read back.
     pub down: bool,
+    /// The read-back is over and brought no value: the BMS did not answer it, or the frame was
+    /// lost. (Before the write's answer it says nothing.)
+    pub unread: bool,
     /// The field's frame was old when this was opened: its count then, and when it had come. A
     /// fresh one: `None`.
     pub since: Option<(u64, Came)>,
@@ -185,6 +188,7 @@ impl Edit {
             answer: None,
             touched: false,
             down: false,
+            unread: false,
             since: None,
             old: None,
             was: None,
@@ -291,13 +295,14 @@ impl Edit {
     }
 
     /// Whether what became of the write is known, or will not be learnt here (an answered one
-    /// without a link: nobody reads it back): the user closes it then, never while it is awaited.
+    /// without a link, or whose read-back was lost): the user closes it then, never while it is
+    /// awaited.
     /// A command reads nothing back: its answer is its result.
     pub fn result(&self) -> bool {
         match (&self.stage, self.t) {
             (Stage::Editing | Stage::Sent { .. }, _) => false,
             (_, Target::Command(_)) => true,
-            (Stage::Accepted { .. } | Stage::Unsure { .. }, _) => self.down,
+            (Stage::Accepted { .. } | Stage::Unsure { .. }, _) => self.down || self.unread,
             (s, Target::Field(_)) => matches!(
                 s,
                 Stage::Done { .. } | Stage::Refused(_) | Stage::NoAnswer | Stage::Unknown

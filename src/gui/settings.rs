@@ -62,13 +62,15 @@ pub fn groups() -> impl Iterator<Item = &'static str> {
     jkpulse::fields::settings_groups()
 }
 
-/// What came since for the open edit: whether its device has a link, the field's value now, and,
+/// What came since for the open edit: whether its device has a link, whether the read-back is over
+/// (a value it brought has ended the wait for it: `App::feed`), the field's value now, and,
 /// while Write waits for nothing else, how old the settings are if they were old when it was
 /// opened (`apply`) and the read asked for then brought no newer ones. Before the edit is drawn
 /// and before it is sent.
 pub(super) fn renew(hub: &Hub, e: &mut Edit) {
     let Some(d) = hub.devices.get(e.device) else { return };
     e.down = d.state != LinkState::Ready;
+    e.unread = d.ended == Some(read_settings().code());
     let (Some(f), Some(s), Some(info)) = (e.field(), d.settings.as_ref(), d.info.as_ref()) else {
         return;
     };
@@ -229,11 +231,26 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
     }
 }
 
-/// `d`'s telemetry while it is fresh (the link up, `Device::fresh`): what a command is judged by
-/// (`Edit::check`) and the present readings a calibration replaces.
+/// `d`'s telemetry while it is fresh (the link up, `Device::fresh`) and not from before an
+/// emergency command: what a command is judged by (`Edit::check`) and the present readings a
+/// calibration replaces.
 pub(super) fn fresh(d: &Device) -> Option<&frame::Frame> {
-    let fresh = d.state == LinkState::Ready && d.fresh();
+    let fresh = d.state == LinkState::Ready && d.fresh() && !before_emergency(d);
     d.telemetry.as_ref().filter(|_| fresh)
+}
+
+/// Whether the last request to `d` was a 0x6B and no telemetry has come since its answer (or since
+/// the link dropped): the time left is from before it, and tells neither what it did nor which way
+/// the next one goes.
+pub(super) fn before_emergency(d: &Device) -> bool {
+    use WriteState::{Answered, Lost, NoAnswer, Sent};
+    match d.write {
+        Some(Sent { code: 0x6B }) => true,
+        Some(Answered { code: 0x6B, .. } | NoAnswer { code: 0x6B } | Lost { code: 0x6B }) => {
+            d.frame_no[1] <= d.answer_no
+        }
+        _ => false,
+    }
 }
 
 /// The emergency start's time left from `fresh` telemetry, if the BMS sends it; `None` otherwise:
@@ -789,13 +806,15 @@ fn outcome(
         "but the answer may belong to an earlier request",
         "але ця відповідь може бути на попередній запит",
     );
-    // How a stage that waits for the read-back ends: without a link nothing is read.
-    let back = |up: (&'static str, &'static str)| match e.down {
-        true => l.t(
+    // How a stage that waits for the read-back ends: without a link nothing is read, and with one
+    // the read may bring nothing.
+    let back = |up: (&'static str, &'static str)| match (e.down, e.unread) {
+        (true, _) => l.t(
             ". No link: the value was not read back.",
             ". Зв'язку немає: значення не прочитано.",
         ),
-        false => l.t(up.0, up.1),
+        (_, true) => l.t(". The value was not read back.", ". Значення не прочитано."),
+        _ => l.t(up.0, up.1),
     };
     let reads = (": reading the value back…", ": читаю значення…");
     let check = (": check the value read back", ": перевірте прочитане значення");
@@ -811,7 +830,7 @@ fn outcome(
         Stage::Accepted { .. } => {
             let t = format!("{}{}", l.t("The BMS accepted", "BMS прийняла"), back(reads));
             // Not seen in the battery: no green.
-            if e.down { (t, p.warn, p.warn_bg) } else { (t, p.green, p.green_bg) }
+            if e.result() { (t, p.warn, p.warn_bg) } else { (t, p.green, p.green_bg) }
         }
         Stage::Unsure { status: AckStatus::Other(..), .. } => {
             let t = l.t("The BMS gave an unknown answer", "BMS дала невідому відповідь");
@@ -1609,6 +1628,67 @@ mod demo_tests {
             assert!(app.edit.is_none(), "{w:?}: closed");
             app.hub.devices[0].state = LinkState::Ready;
             sends(&mut app, 0, (*SETTINGS).into());
+            click(&ctx, &mut app, "Edit", 0);
+            assert!(app.edit.is_some_and(|e| e.stage == Stage::Editing), "another one starts");
+        }
+    }
+
+    /// With the link up: an answered write whose read-back ended without its value (the BMS did not
+    /// answer the 0x96, or the frame was lost) can be closed, and says that nothing was read back.
+    /// One that waits for its answer, or whose read-back is still to come, cannot.
+    #[test]
+    fn a_write_whose_read_back_was_lost_can_be_closed() {
+        use jkpulse::frame::AckStatus::{Accepted, OutOfRange, Other};
+        use jkpulse::hub::WriteState::{Answered, NoAnswer};
+        let (ctx, code) = (fonts(), 0x06);
+        let has = |app: &mut App, want: &str| drawn(&ctx, app).lines().any(|t| t == want);
+        for (w, en, uk) in [
+            (
+                Answered { code, status: Accepted, certain: true },
+                "The BMS accepted",
+                "BMS прийняла",
+            ),
+            (
+                Answered { code, status: Other(3, 7), certain: false },
+                "The BMS gave an unknown answer",
+                "BMS дала невідому відповідь",
+            ),
+            (
+                Answered { code, status: OutOfRange, certain: true },
+                "Not written: the BMS answered «out of range»",
+                "Не записано: BMS відповіла «поза межами»",
+            ),
+            (NoAnswer { code }, "The BMS did not answer", "BMS не відповіла"),
+        ] {
+            let mut app = aged(9);
+            app.edit = Some(written(None, None));
+            // The page's own read ended before the write went: it is no read-back.
+            let d = &mut app.hub.devices[0];
+            (d.write, d.ended) = (Some(WriteState::Sent { code }), Some(0x96));
+            app.feed();
+            assert!(!has(&mut app, "Close"), "{w:?}: waits for its answer");
+            let d = &mut app.hub.devices[0];
+            (d.write, d.answer_no, d.ended) = (Some(w), d.frames_seen, Some(code));
+            app.feed();
+            let closes = matches!(w, Answered { status: OutOfRange, .. } | NoAnswer { .. });
+            assert_eq!(has(&mut app, "Close"), closes, "{w:?}: the read-back is on its way");
+            app.hub.devices[0].ended = Some(0x96);
+            app.feed();
+            app.lang = Lang::Uk;
+            let says = format!("{uk}. Значення не прочитано.");
+            assert!(has(&mut app, &says), "{says}: {}", drawn(&ctx, &mut app));
+            app.lang = Lang::En;
+            let says = format!("{en}. The value was not read back.");
+            assert!(has(&mut app, &says), "{says}: {}", drawn(&ctx, &mut app));
+            assert!(has(&mut app, "Read back"), "{w:?}: it can still be asked for");
+            // A value that comes after all is the read-back.
+            let open = app.edit.clone();
+            sends(&mut app, 0, (*SETTINGS).into());
+            assert!(matches!(app.edit.as_ref().unwrap().stage, Stage::Done { .. }), "{w:?}");
+            app.edit = open;
+            app.hub.devices[0].frame_no = [0; 3];
+            click(&ctx, &mut app, "Close", 0);
+            assert!(app.edit.is_none(), "{w:?}: closed");
             click(&ctx, &mut app, "Edit", 0);
             assert!(app.edit.is_some_and(|e| e.stage == Stage::Editing), "another one starts");
         }

@@ -36,8 +36,9 @@ that pin them.
   it, a typed or chosen value stays. What sets the value for the user calls `Edit::typed`.
 - The lock: while the edit is past Editing, no other row can start one, and Close appears only at a result
   (Done, Refused, NoAnswer, Unknown). An Accepted / Unsure edit waits for its read-back; without a link
-  (`Edit::down`) it has Close too, and the row says that the value was not read back. Nothing is remembered
-  after Close. The page says in a line that the rest waits (`window.md`, "For a screen reader").
+  (`Edit::down`), or once that read is over and brought no value (`Edit::unread`, by `Device::ended`), it has
+  Close too, and the row says that the value was not read back. Nothing is remembered after Close. The page
+  says in a line that the rest waits (`window.md`, "For a screen reader").
 - A BMS that is not written to (`guard::speaks_ours`: older, unknown or not told yet): `settings::closed` asks
   the library with a write that is never sent, and Edit, Run, the emergency buttons and Sync are all off. The
   reason, `Closed::text`, stands above the page once (`closed_note`) and on each button's hover
@@ -79,12 +80,16 @@ that pin them.
   own `clock` row takes a chosen time. The drift is shown against the PC's clock on the UTC+8 base
   (`fields.md`).
 - The emergency start: On and Off side by side with the time left from telemetry; each enabled only in
-  its direction (`toggle_ok`), both off without fresh telemetry, the reason on hover; after any answer the
-  outcome says to check «Залишилось».
+  its direction (`toggle_ok`), both off without fresh telemetry, the reason on hover.
+- After a 0x6B a reading from before its answer (or from before the link dropped) tells nothing of what it
+  did: `settings::before_emergency`, which `settings::fresh` asks, so neither button nor the send gate goes
+  by it, also after Close. «Залишилось» is «—» then; while the command is open it shows only a fresh reading
+  that came after the answer, and the outcome says to wait for one before it says to check «Залишилось».
 - Every command shows "not verified" until verified on a device, and "not listed by this BMS" when the
   command map lacks it (a warning, never a refusal). 0x6D and 0x70 stay offered (the user's decision,
   2026-12-21), behind the name and the tick; V19.30 answered "not supported" to both.
 - Calibration rows show the present reading beside the input (pack voltage mV, current mA, SOC, SOH,
   cycle capacity mAh), «—» when it is not fresh, and under it, before Run, what goes in the large unit too:
   "Will be sent: 5 mA = 0.005 A, now 5.020 A" (`Command::compared`, the CLI's line). A value out of its range
-  and a zero point set under load need the tick (`fields.md`).
+  and a zero point set under load need the tick (`fields.md`). A value the command does not take is told with
+  the unit and the range of its table row (`hint`).

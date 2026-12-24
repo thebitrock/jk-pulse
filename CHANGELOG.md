@@ -5,6 +5,7 @@ the text of its GitHub release.
 
 ## Unreleased
 
+- The pale small texts are readable: greys, green, red and the blue of both themes have more contrast, and the main buttons of the dark theme have dark text.
 - Windows: the program no longer needs Microsoft's Visual C++ runtime to be installed.
 - Old readings are told as old on every page of a battery, also while it stays connected but has sent nothing for 5 seconds, and after a reconnect until a fresh reading is there.
 - The notice about old data stays in sight while the page is scrolled, and a screen reader reads it out.

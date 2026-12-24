@@ -15,7 +15,10 @@ paths:
   transport can never use) ends at once, printing the reason (`Failed`, `with_retries`), unless a link
   opened in an earlier try of the same command (`connect_with_ready`, as the hub's `Device::opened`); in
   `watch` only the first connect: after a session that worked every failure is retried
-  (`reconnect_with`).
+  (`reconnect_with`), and the device is looked for by its id alone (`find_again`), never by NAME: another
+  battery of that name is passed by.
+- `watch --csv FILE`: a FILE that exists or cannot be made is refused before the search; it is made with its
+  first row, so a `watch` that ends without one leaves none.
 - Without a flag it needs, `set` or `cmd` shows what it would do and sends nothing. The guards are the
   window's, from `guard.rs`: `--confirm KEY` for Careful and for any warning (incl. an unlisted command code
   and a protocol the port does not offer), `--service NAME` for Service fields and every command;
@@ -45,7 +48,8 @@ paths:
   command that has ended stops at the next frame, so a second copy of a command reached the battery only in
   some runs. What must stay held: a refused write is not sent, one let through goes once, no passcode is
   printed unasked, two of one name are refused, the emergency start goes by its time left, `watch` writes a row
-  per frame.
+  per frame and stays with the battery it began with. What is in the air changes from scan to scan in
+  `InTurn`, a list of `Air`s.
 - Windows: started with no arguments by a double click (the console belongs only to this process), the
   program lets go of the console (`FreeConsole`); from a terminal the CLI keeps its output. Not yet seen on
   Windows.

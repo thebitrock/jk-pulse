@@ -136,7 +136,8 @@ jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04),
                                       info and settings, a line each: `key = value`,
                                       a code with its name: `port_switch = 0 (CAN)`; the
                                       value is the first word after `= `
-jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects until Ctrl-C
+jkpulse watch NAME [--csv FILE]       a line per telemetry frame; reconnects to the same
+                                      device until Ctrl-C
 jkpulse get NAME KEY...               the fields named, as `info` shows them
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       write one setting, then read it back
@@ -190,7 +191,7 @@ and end with the reason. `jkpulse --help` has the rest.
 
 The window records from the **Charts** page (CSV recording), the command line with
 `jkpulse watch NAME --csv FILE`. The file must be new: an existing one is refused, never
-overwritten.
+overwritten. `watch` makes it with the first row, so one that found no battery leaves no file.
 
 - **One row for each telemetry frame.** Nothing of the settings, the names, the serial number or the
   passcodes goes in.
@@ -353,7 +354,8 @@ jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (або JK02_24S, JK
                                       пристрою й налаштування, по рядку `ключ = значення`,
                                       код із назвою: `port_switch = 0 (CAN)`; значення —
                                       перше слово після `= `
-jkpulse watch NAME [--csv FILE]       рядок на кадр телеметрії; з'єднується знову до Ctrl-C
+jkpulse watch NAME [--csv FILE]       рядок на кадр телеметрії; після обриву з'єднується
+                                      з тим самим пристроєм, до Ctrl-C
 jkpulse get NAME KEY...               названі поля, як їх показує `info`
 jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                       записати одне налаштування й перечитати його
@@ -411,7 +413,8 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 
 У вікні запис вмикається на сторінці **«Графіки»** («Запис у CSV»), у командному рядку — командою
 `jkpulse watch NAME --csv FILE`. Файл має бути новим: наявний відхиляється, ніколи не
-перезаписується.
+перезаписується. `watch` створює його разом із першим рядком, тож якщо батареї не знайдено, файлу
+не лишається.
 
 - **Один рядок на кожен кадр телеметрії.** Налаштування, назви, серійний номер і паролі туди не
   потрапляють.

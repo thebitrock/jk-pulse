@@ -20,6 +20,7 @@ use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::session::Event;
 use jkpulse::values::extremes;
 use std::collections::{HashMap, HashSet};
+use std::fs::File;
 use std::io::{ErrorKind, Write as _};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -35,8 +36,8 @@ const USAGE: &str = "usage:
                                         info and settings, a line each: `key = value`,
                                         a code with its name: `port_switch = 0 (CAN)`; the
                                         value is the first word after `= `
-  jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects and reconnects until
-                                        Ctrl-C
+  jkpulse watch NAME [--csv FILE]       a line per telemetry frame; connects, and reconnects to
+                                        the same device, until Ctrl-C
   jkpulse get NAME KEY...               the fields named, as `info` shows them
   jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]
                                         write one setting, then read it back
@@ -49,8 +50,9 @@ NAME: the device's advertised name or its id, as `scan` shows them; exactly one 
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
 VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
---csv FILE      a new file: an existing one is refused, never overwritten. An empty cell: the BMS
-                does not send that value; NA: a temperature sensor that is not connected
+--csv FILE      a new file, made with its first row: an existing one is refused, never overwritten.
+                An empty cell: the BMS does not send that value; NA: a temperature sensor that is
+                not connected
 --confirm KEY   needed by a Careful field, by any write with a warning and by a command this
                 BMS does not list
 --service NAME  the device's advertised name: needed by a Service field and by every command
@@ -346,9 +348,12 @@ fn start(radio: &dyn Radio, f: &Found) -> Result<Dev, Failed> {
     Ok(Dev { found: f.clone(), tx, rx, frames: Default::default(), ready: false })
 }
 
-/// One attempt: the scan, the device `name` names, the link. `watch` repeats it until it works.
-fn connect(radio: &dyn Radio, name: &str) -> Result<Dev, Failed> {
-    start(radio, &find(radio, name, false)?)
+/// Scans until the device `to` is heard again. By its id alone: another may have its name.
+fn find_again(radio: &dyn Radio, to: &Found) -> Result<Found, String> {
+    let same = |f: &&Found| f.id == to.id;
+    let found = radio.scan(&|f| f.iter().any(|f| same(&f)));
+    let found = found.map_err(|e| format!("scan failed: {e}"))?;
+    found.iter().find(same).cloned().ok_or_else(|| format!("{} ({}) not heard", to.name, to.id))
 }
 
 /// `find` once, then `attempt` on what it found, up to `n` times (`with_retries`). Only the
@@ -853,39 +858,41 @@ fn before_cmd(
 }
 
 /// `watch_on` with the links to `name`. A failed first link is a drop like any other: keep
-/// trying. A NAME that matches none or several ends the command at once (once it has worked, a
-/// drop that finds none is retried).
+/// trying. A NAME that matches none or several ends the command at once. Once a link has opened
+/// it is that device's `watch`: after a drop only its id counts, however long it is not heard.
 fn watch(radio: &dyn Radio, out: Out, name: &str, csv: Option<&str>) -> Result<(), String> {
-    let mut worked = false;
+    let mut began: Option<Found> = None;
     watch_on(out, csv, || {
-        if worked {
-            return reconnect(radio, name);
+        if let Some(f) = &began {
+            return reconnect(radio, f);
         }
         let first = |f: &Found| start(radio, f);
         let d = connect_with(|| find(radio, name, false), FOREVER, RETRY, first)?;
-        worked = true;
+        began = Some(d.found.clone());
         Ok(d)
     })
 }
 
 /// A line to `out` and a row to the file `csv` for each telemetry frame, over the links `link`
 /// gives: the first, then one for each that was lost. It ends when `link` fails, which in `watch`
-/// only the first can.
+/// only the first can. The file is made for its first row, so a `watch` without one leaves none;
+/// a path it could not be made at is refused before the first link.
 fn watch_on(
     out: Out,
     csv: Option<&str>,
     mut link: impl FnMut() -> Result<Dev, String>,
 ) -> Result<(), String> {
-    let mut file = match csv {
-        Some(p) => match csv::open_new(Path::new(p)) {
-            Ok(file) => Some((p, file)),
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                return Err(format!("{p} already exists: pick another name or remove it"));
-            }
-            Err(e) => return Err(format!("{p}: {e}")),
-        },
-        None => None,
+    let refused = |p: &str, e: std::io::Error| match e.kind() {
+        ErrorKind::AlreadyExists => format!("{p} already exists: pick another name or remove it"),
+        _ => format!("{p}: {e}"),
     };
+    if let Some(p) = csv {
+        // Made and taken away again: a folder that is missing or closed to us shows only so. What
+        // is removed is the empty file made here, never one that was there (`create_new`).
+        let made = File::create_new(p).map(drop);
+        made.and_then(|()| std::fs::remove_file(p)).map_err(|e| refused(p, e))?;
+    }
+    let mut file = None;
     let mut d = link()?;
     let t0 = Instant::now();
     loop {
@@ -898,7 +905,12 @@ fn watch_on(
             Some(DeviceEvent::Session(Event::Frame(t))) if t[4] == Block::Telemetry as u8 => {
                 out(format!("{:8.1} s  {}", t0.elapsed().as_secs_f64(), watch_line(&t)));
                 // Straight to the file, a row at a time: Ctrl-C loses nothing written.
-                if let Some((p, file)) = &mut file {
+                if let Some(p) = csv {
+                    let new = || csv::open_new(Path::new(p)).map_err(|e| refused(p, e));
+                    let file = match &mut file {
+                        Some(file) => file,
+                        none => none.insert(new()?),
+                    };
                     let row = format!("{}\n", csv::row(unix_now(), &t));
                     file.write_all(row.as_bytes()).map_err(|e| format!("{p}: {e}"))?;
                 }
@@ -912,10 +924,10 @@ fn watch_on(
     }
 }
 
-/// Connects to `name` again after a session that worked, however many attempts it takes (Ctrl-C
-/// ends it).
-fn reconnect(radio: &dyn Radio, name: &str) -> Result<Dev, String> {
-    reconnect_with(RETRY, || connect(radio, name))
+/// Connects to the device `to` again after a session that worked, however many attempts it takes
+/// (Ctrl-C ends it).
+fn reconnect(radio: &dyn Radio, to: &Found) -> Result<Dev, String> {
+    reconnect_with(RETRY, || start(radio, &find_again(radio, to)?))
 }
 
 /// `reconnect` over any attempt: the module worked, so no failure is lasting any more (a lasting
@@ -960,7 +972,9 @@ mod tests {
     use jkpulse::frame::{AckStatus, sum8};
     use jkpulse::link::Link;
     use jkpulse::session::Event;
+    use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
+    use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
     fn dev(name: &str, id: &str) -> Found {
@@ -1685,11 +1699,8 @@ mod tests {
     /// ends when there is none.
     #[test]
     fn watch_writes_a_row_for_each_frame() {
-        let dir = std::env::temp_dir().join(format!("jkpulse-watch-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = |name: &str| dir.join(name).to_str().unwrap().to_string();
-        let file = path("two-links.csv");
+        let dir = folder("rows");
+        let file = path(&dir, "two-links.csv");
         let (mut air, ..) = air(&[vectors("v19.30")]);
         air.telemetry = 3;
         let (mut said, mut links) = (vec![], 0);
@@ -1711,12 +1722,109 @@ mod tests {
         let values = |row: &str| row.split_once(',').unwrap().1.to_string();
         let want = values(&csv::row(0.0, &t));
         assert_eq!(rows.lines().map(values).collect::<Vec<_>>(), vec![want; 6]);
-        // The command itself, with a BMS that ends it: the file `--csv` names is there.
-        let file = path("command.csv");
-        air.batteries[0].1 = no_protocol();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// An empty folder for the files of the test `name`.
+    fn folder(name: &str) -> PathBuf {
+        let name = format!("jkpulse-watch-{name}-{}", std::process::id());
+        let dir = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&dir); // left by a failed run whose pid came back
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn path(dir: &Path, name: &str) -> String {
+        dir.join(name).to_str().unwrap().to_string()
+    }
+
+    /// What is in the air changes: each scan hears the next of `airs`, and a link after it goes
+    /// there. A scan too many is a panic, so a `watch` that goes on ends too.
+    #[derive(Default)]
+    struct InTurn {
+        airs: Vec<Air>,
+        scans: Cell<usize>,
+        /// The id each link was opened to.
+        opened: RefCell<Vec<String>>,
+    }
+
+    impl Radio for InTurn {
+        fn scan(&self, done: &dyn Fn(&[Found]) -> bool) -> std::io::Result<Vec<Found>> {
+            let n = self.scans.replace(self.scans.get() + 1);
+            self.airs.get(n).expect("a scan too many").scan(done)
+        }
+
+        fn open(
+            &self,
+            f: &Found,
+            requests: Receiver<Request>,
+            events: Sender<DeviceEvent>,
+        ) -> std::io::Result<()> {
+            self.opened.borrow_mut().push(f.id.clone());
+            self.airs[self.scans.get() - 1].open(f, requests, events)
+        }
+    }
+
+    /// Two batteries of one name, and the link to the first is lost: `watch` waits while only the
+    /// other is in the air, passes it by when it is heard first, and goes on with the first. No
+    /// line, no row and no link of the other.
+    #[test]
+    fn watch_stays_with_the_battery_it_began_with() {
+        let other = vectors("jk02_24s-10.07");
+        let both = air(&[vectors("v19.30"), other]).0;
+        let mut alone = air(&[vectors("v19.30"), other]).0;
+        alone.batteries.remove(0);
+        // The first again, as a BMS that ends the command.
+        let mut back = air(&[no_protocol(), other]).0;
+        back.batteries.reverse();
+        let mut airs = vec![both, alone, back];
+        airs.iter_mut().for_each(|a| a.telemetry = 3);
+        let radio = InTurn { airs, ..Default::default() };
+        let dir = folder("same");
+        let file = path(&dir, "one.csv");
         let args = ["watch", "JK-TEST", "--csv", &file].map(String::from);
-        assert!(run(args, &air, &mut drop).unwrap_err().contains(ISSUES));
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), format!("{}\n", csv::header()));
+        let mut said = vec![];
+        let ended = run(args, &radio, &mut |l| said.push(l));
+        assert!(ended.unwrap_err().contains(ISSUES));
+        assert_eq!(*radio.opened.borrow(), ["id-1", "id-1"]);
+        let line = watch_line(&Frame::from(telemetry()));
+        assert!(said.len() == 3 && said.iter().all(|l| l.ends_with(&line)), "{said:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), 1 + 3);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The file `--csv` names is made for its first row: a `watch` that ends without one leaves
+    /// none, and the corrected command may name it again.
+    #[test]
+    fn watch_without_a_row_leaves_no_file() {
+        let dir = folder("none");
+        let file = path(&dir, "new.csv");
+        let watch = |batteries: &[Frames]| {
+            let args = ["watch", "JK-TEST", "--csv", &file].map(String::from);
+            run(args, &air(batteries).0, &mut drop).unwrap_err()
+        };
+        for (e, why) in [(watch(&[]), "no device named"), (watch(&[no_protocol()]), ISSUES)] {
+            assert!(e.contains(why), "{e}");
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "{why}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A file that is there (an earlier capture) and a folder that is not are refused before the
+    /// search, and the file stays as it was.
+    #[test]
+    fn watch_refuses_its_file_before_the_search() {
+        let dir = folder("refused");
+        let old = path(&dir, "old.csv");
+        std::fs::write(&old, "time,soc\n").unwrap();
+        let watch = |file: &str| {
+            let args = ["watch", "JK-TEST", "--csv", file].map(String::from);
+            run(args, &InTurn::default(), &mut drop).unwrap_err()
+        };
+        assert_eq!(watch(&old), format!("{old} already exists: pick another name or remove it"));
+        let lost = path(&dir.join("no-such-folder"), "new.csv");
+        assert!(watch(&lost).starts_with(&format!("{lost}: ")));
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "time,soc\n");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

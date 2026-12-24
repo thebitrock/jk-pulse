@@ -87,9 +87,15 @@ An older BMS and an older firmware send only a part of the field table; the rest
 ## The look
 
 - The approved mock-up (`~/Projects/rea/docs/jkble-mockup/`, FlatJack's style): the light and dark palettes
-  of `theme.rs` (exact RGB), page content 48 px from the sides and at most 1180 px wide, two columns 58 / 42
+  of `theme.rs` (exact RGB; some shades moved from the mock-up's for contrast), page content 48 px from the sides and at most 1180 px wide, two columns 58 / 42
   with a 14 px gap, rows 34 px with a 1 px separator, the SOC numeral 86 px. Window 1280 × 860, minimum
   900 × 600 (tabs may wrap there).
+- Contrast (#41): every text has 4.5 on what is behind it, buttons that are off apart.
+  `every_text_has_enough_contrast` (`theme.rs`) holds the list of pairs in use, egui's own included (field,
+  hint, selected text, hover): a new pair of colours goes into it. A main button's text is `Pal::on_accent`
+  (white; dark in the dark theme). egui's selection fill stays its own: the accent was unreadable behind
+  selected text. The chart axes' `label_spacing` is one number, not egui_plot's range: it
+  fades the numbers inside the range (`no_text_of_the_charts_is_faded`).
 - Corner radii, nested (the user, 2026-12-21): cards 12, tabs and buttons 8, pills / chips / small buttons
   6; the own frame's window buttons stay round.
 - A tab never changes size or text position when selected, hovered, pressed or focused: every tab reserves

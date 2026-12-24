@@ -17,7 +17,8 @@ the text of its GitHub release.
 - It opens in the language and the size it was left with, and has its own icon, in the Linux menu too.
 - Small texts, buttons and both themes have more contrast, and a MOSFET that is off is said in words, no longer by the colour alone.
 - Reasons and details stand in a line, no longer only under the mouse: why a link was lost, why a connect failed for good, where a recording is saved.
-- A battery that is not connected says so and where to connect it, instead of waiting for readings.
+- A battery that is not connected or cannot be reached says so on every page and points to the Devices page, where the reason stands, instead of "Waiting for the first readings…".
+- The charts say when the last readings are older than the two hours they show.
 - The Overview counts the alarms of the BMS's second alarm word too. The time to full and "x of y Ah" go by the capacity the BMS measured, not by the one that was set.
 - The Status page shows the uptime and the time to sleep in days, hours and minutes, and the BMS's clock as a date and time.
 - Esc closes a help or cancels an edit that was not sent; Page Up, Page Down, Home and End scroll the page.
@@ -27,12 +28,13 @@ the text of its GitHub release.
 
 ### Settings and commands
 
+- After an emergency start, or a new duration of it, the window shows "Time left" only from a reading that came after the BMS's answer, and says to wait until then. Before, it could still say "not running" from an older reading.
 - A value can be typed as the program shows it, in the window and on the command line: `−10`, `3,6 В`, a calibration with its unit (`53200 mV`). Another unit is refused, never converted.
 - A calibration is shown before it is sent in the large unit too, beside the reading it replaces: `5 mA = 0.005 A, now 5.020 A`.
 - An edit starts from fresh settings. When the setting changes elsewhere meanwhile, the edit shows the new value and asks for the tick again.
 - A setting the BMS refused is read back too, and an answer the program does not know is told as unknown, no longer as a refusal.
 - A Bluetooth name changed to a shorter one stays as it was typed.
-- A write that was answered no longer locks the other settings when the link drops before its value is read back.
+- A write that was answered no longer locks the other settings when its value could not be read back.
 
 ### The command line
 

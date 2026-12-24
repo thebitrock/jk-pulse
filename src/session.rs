@@ -12,7 +12,9 @@ pub enum Event {
     Frame(Frame),
     /// The BMS answered the request in flight (the ack carries no code: it is taken as that
     /// request's). `certain` is false when an ack of an earlier request (one that got no answer,
-    /// or one sent twice) may still have been on its way: this may be that request's ack.
+    /// or one sent twice) may still have been on its way: this may be that request's ack. It is
+    /// false too for a write or a command answered with a code the program does not know
+    /// (`AckStatus::Other`): nobody knows whether it was done.
     Ack { code: u8, status: AckStatus, certain: bool },
     /// The handshake is done: settings were read, user requests may go.
     Ready,
@@ -62,6 +64,7 @@ fn answer_of(code: u8) -> Option<u8> {
 
 struct Sent {
     req: Request,
+    /// The time for the answer runs from here: the send's end (`Session::sent`).
     at: Instant,
     resent: bool,
     /// For a read: its answer frame has come, so the next ack is its own.
@@ -146,7 +149,8 @@ impl Session {
                 }
                 Some(s) => {
                     let code = s.req.code();
-                    let certain = self.owed.is_empty();
+                    let known = is_read(code) || !matches!(status, AckStatus::Other(..));
+                    let certain = known && self.owed.is_empty();
                     out.push(Action::Emit(Event::Ack { code, status, certain }));
                     if is_read(code) {
                         if !certain {
@@ -167,8 +171,9 @@ impl Session {
                         self.silent = false;
                         out.push(Action::Emit(Event::Ready));
                     }
-                    // Read back an accepted write, and one whose answer may be another's.
-                    if (status == AckStatus::Accepted || !certain) && !is_read(code) {
+                    // Read back every write, a refused one too: an ack later than the hold allows
+                    // for (see `pump`) is taken as this write's, and nothing here can tell.
+                    if !is_read(code) {
                         self.reread();
                     }
                 }
@@ -214,6 +219,14 @@ impl Session {
         }
         self.pump(now, &mut out);
         out
+    }
+
+    /// The send of the request just returned (`Action::Send`) has ended: its time for the answer
+    /// starts now. A send may take seconds (`win.rs`: up to 5).
+    pub fn sent(&mut self, now: Instant) {
+        if let Some(s) = &mut self.cur {
+            s.at = now;
+        }
     }
 
     /// A request for the BMS; it goes after the ones queued before it, once the handshake is done.
@@ -386,8 +399,7 @@ mod tests {
 
     /// A read sent twice, answered once so far: the other copy's ack may still come. The next
     /// write waits ACK_TIMEOUT so that ack finds nothing in flight. If it came, the write's ack
-    /// is its own; if not, the write's ack may be that one, and says so. An answer that may be
-    /// another's decides nothing, so even a refusal is then read back.
+    /// is its own; if not, the write's ack may be that one, and says so.
     #[test]
     fn write_after_a_resent_read_waits() {
         let refused = AckStatus::OutOfRange;
@@ -435,19 +447,26 @@ mod tests {
 
     /// A BMS that answers in order, from 500 ms (after `ready_session`) to `end` ms: the n-th
     /// request sent here `lags[n]` ms after it went (100 if the list is shorter), never before
-    /// the one sent before it. A read gets its frames, then its ack; a write its ack. Each ack
-    /// carries the index of its request in its status. Returns the codes sent, in order, and
-    /// every Ack the session told.
-    fn in_order_bms(s: &mut Session, t0: Instant, lags: &[u64], end: u64) -> (Vec<u8>, Vec<Event>) {
+    /// the one sent before it. A read gets its frames, then its ack; a write its ack. Returns the
+    /// codes sent, in order, and every Ack the session told, each with the index of the request
+    /// it really was of.
+    fn in_order_bms(
+        s: &mut Session,
+        t0: Instant,
+        lags: &[u64],
+        end: u64,
+    ) -> (Vec<u8>, Vec<(usize, Event)>) {
         let (mut sent, mut acks, mut free) = (Vec::new(), Vec::new(), 0);
-        let mut due: VecDeque<(u64, Rx)> = VecDeque::new();
+        let mut due: VecDeque<(u64, Rx, usize)> = VecDeque::new();
         for n in (500..=end).step_by(50) {
             let mut out = Vec::new();
             while due.front().is_some_and(|d| d.0 <= n) {
-                out.extend(s.on_rx(due.pop_front().unwrap().1, ms(t0, n)));
+                let (_, rx, whose) = due.pop_front().unwrap();
+                out.extend(s.on_rx(rx, ms(t0, n)).into_iter().map(|a| (whose, a)));
             }
-            out.extend(s.tick(ms(t0, n)));
-            for a in out {
+            // A tick tells no ack.
+            out.extend(s.tick(ms(t0, n)).into_iter().map(|a| (usize::MAX, a)));
+            for (whose, a) in out {
                 match a {
                     Action::Send(r) => {
                         let at = (n + lags.get(sent.len()).copied().unwrap_or(100)).max(free);
@@ -456,12 +475,12 @@ mod tests {
                             0x97 => &[0x03],
                             _ => &[],
                         };
-                        due.extend(kinds.iter().map(|&k| (at, frame(k))));
-                        due.push_back((at + 50, ack(AckStatus::Other(0xEE, sent.len() as u8))));
+                        due.extend(kinds.iter().map(|&k| (at, frame(k), sent.len())));
+                        due.push_back((at + 50, ack(OK), sent.len()));
                         free = at + 100;
                         sent.push(r.code());
                     }
-                    Action::Emit(e @ Event::Ack { .. }) => acks.push(e),
+                    Action::Emit(e @ Event::Ack { .. }) => acks.push((whose, e)),
                     Action::Emit(_) => {}
                 }
             }
@@ -482,11 +501,11 @@ mod tests {
             s.queue(read_settings());
             s.queue(write_0x6b());
             let (sent, acks) = in_order_bms(&mut s, t0, &lags, 20_000);
-            let writes = acks.iter().filter(|e| matches!(e, Event::Ack { code: 0x6B, .. }));
+            let writes = acks.iter().filter(|e| matches!(e.1, Event::Ack { code: 0x6B, .. }));
             assert_eq!(writes.count(), 1, "{lags:?}: {acks:?}");
             for e in &acks {
-                if let &Event::Ack { code, status: AckStatus::Other(_, i), certain: true } = e {
-                    let whose = sent[i as usize];
+                if let &(i, Event::Ack { code, certain: true, .. }) = e {
+                    let whose = sent[i];
                     assert_eq!(whose, code, "{lags:?}: request {i}'s ack taken as {code:#x}'s");
                 }
             }
@@ -637,6 +656,26 @@ mod tests {
         assert!(!rest.contains(&Action::Send(write_0x6b())));
     }
 
+    /// The 3 s run from the send's end, of a resend too.
+    #[test]
+    fn the_answers_time_starts_when_the_send_has_ended() {
+        let t0 = Instant::now();
+        let mut s = ready_session(t0);
+        s.on_rx(frame(0x02), ms(t0, 400)); // telemetry runs: no 0x96 asks for it
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(write_0x6b())]);
+        s.sent(ms(t0, 4_000));
+        assert_eq!(s.tick(ms(t0, 6_999)), vec![]);
+        let no_answer = |code| Action::Emit(Event::NoAnswer { code });
+        let read = Action::Send(read_settings());
+        assert_eq!(s.tick(ms(t0, 7_000)), vec![no_answer(0x6B), read.clone()]);
+        s.sent(ms(t0, 7_000));
+        assert_eq!(s.tick(ms(t0, 10_000)), vec![read]);
+        s.sent(ms(t0, 12_000));
+        assert_eq!(s.tick(ms(t0, 14_999)), vec![]);
+        assert_eq!(s.tick(ms(t0, 15_000)), vec![no_answer(0x96)]);
+    }
+
     #[test]
     fn read_back_goes_first_after_no_answer() {
         let t0 = Instant::now();
@@ -661,30 +700,47 @@ mod tests {
         assert_eq!(a, vec![acked(0x6C, OK, true), Action::Send(read_settings())]);
     }
 
+    /// Whatever the answer to a write, the settings are read back, once: a refusal may be an
+    /// earlier request's that came late, and then the write may have been done. The write itself
+    /// never goes again.
     #[test]
-    fn accepted_write_rereads_settings() {
-        let t0 = Instant::now();
-        let mut s = ready_session(t0);
-        s.queue(write_0x6b());
-        s.tick(ms(t0, 500));
-        let a = s.on_rx(ack(OK), ms(t0, 600));
-        assert_eq!(a, vec![acked(0x6B, OK, true), Action::Send(read_settings())]);
-        // The re-read's own ack queues nothing more.
-        s.on_rx(frame(0x01), ms(t0, 650));
-        assert_eq!(s.on_rx(ack(OK), ms(t0, 700)), vec![acked(0x96, OK, true)]);
-        assert_eq!(s.tick(ms(t0, 800)), vec![]);
+    fn every_answered_write_is_read_back_once() {
+        let answers = [OK, AckStatus::OutOfRange, AckStatus::Unsupported, AckStatus::Other(3, 7)];
+        for st in answers {
+            let t0 = Instant::now();
+            let mut s = ready_session(t0);
+            s.on_rx(frame(0x02), ms(t0, 400)); // telemetry runs: no 0x96 asks for it
+            s.queue(write_0x6b());
+            assert_eq!(s.tick(ms(t0, 500)), vec![Action::Send(write_0x6b())]);
+            let a = s.on_rx(ack(st), ms(t0, 600));
+            assert!(matches!(a[0], Action::Emit(Event::Ack { code: 0x6B, .. })), "{a:?}");
+            assert_eq!(a[1..], [Action::Send(read_settings())], "{st:?}");
+            // The read-back's own ack queues nothing more.
+            s.on_rx(frame(0x01), ms(t0, 650));
+            assert_eq!(s.on_rx(ack(OK), ms(t0, 700)), vec![acked(0x96, OK, true)]);
+            for n in (800..=20_000).step_by(100) {
+                assert_eq!(s.tick(ms(t0, n)), vec![], "{st:?}, {n} ms");
+            }
+        }
     }
 
+    /// An answer code the program does not know is never sure of a write: nobody knows whether
+    /// it was done. After a read it changes nothing: the read's frames are its answer.
     #[test]
-    fn refused_write_does_not_reread() {
-        let t0 = Instant::now();
-        let mut s = ready_session(t0);
+    fn an_unknown_answer_is_never_sure_of_a_write() {
+        let (t0, unknown) = (Instant::now(), AckStatus::Other(3, 7));
+        let mut s = Session::new(t0);
         s.queue(write_0x6b());
-        s.tick(ms(t0, 500));
-        let a = s.on_rx(ack(AckStatus::OutOfRange), ms(t0, 600));
-        assert_eq!(a, vec![acked(0x6B, AckStatus::OutOfRange, true)]);
-        assert_eq!(s.in_flight(), None);
-        assert_eq!(s.tick(ms(t0, 700)), vec![]);
+        s.tick(ms(t0, 300));
+        s.on_rx(frame(0x03), ms(t0, 310));
+        let a = s.on_rx(ack(unknown), ms(t0, 310));
+        assert_eq!(a, vec![acked(0x97, unknown, true), Action::Send(read_settings())]);
+        s.on_rx(frame(0x01), ms(t0, 400));
+        let a = s.on_rx(ack(unknown), ms(t0, 400));
+        let ready = Action::Emit(Event::Ready);
+        assert_eq!(a, vec![acked(0x96, unknown, true), ready, Action::Send(write_0x6b())]);
+        let a = s.on_rx(ack(unknown), ms(t0, 500));
+        assert_eq!(a, vec![acked(0x6B, unknown, false), Action::Send(read_settings())]);
     }
 
     #[test]
@@ -813,12 +869,16 @@ mod tests {
         assert_eq!(asked(&mut s, t0, 500, 20_300), vec![]);
     }
 
-    /// The ask waits for the request in flight and goes behind a queued write, whose read-back
-    /// then does its work: the next ask is 10 s after that.
+    /// The ask goes behind a queued write and waits for the request in flight; a write's
+    /// read-back then does its work: the next ask is 10 s after that.
     #[test]
     fn asking_for_telemetry_never_passes_a_write() {
         let t0 = Instant::now();
         let mut s = ready_session(t0); // the ask is due at 5400 ms
+        s.queue(write_0x6b());
+        assert_eq!(s.tick(ms(t0, 5_400)), vec![Action::Send(write_0x6b())]);
+
+        let mut s = ready_session(t0);
         let write_0x6c = build(0x6C, 4, &[1, 0, 0, 0]).unwrap();
         s.queue(write_0x6b());
         assert_eq!(s.tick(ms(t0, 5_300)), vec![Action::Send(write_0x6b())]);
@@ -826,7 +886,10 @@ mod tests {
         assert_eq!(s.tick(ms(t0, 5_400)), vec![]);
         let refused = AckStatus::OutOfRange;
         let a = s.on_rx(ack(refused), ms(t0, 5_500));
-        assert_eq!(a, vec![acked(0x6B, refused, true), Action::Send(write_0x6c)]);
+        assert_eq!(a, vec![acked(0x6B, refused, true), Action::Send(read_settings())]);
+        s.on_rx(frame(0x01), ms(t0, 5_550));
+        let a = s.on_rx(ack(OK), ms(t0, 5_550));
+        assert_eq!(a, vec![acked(0x96, OK, true), Action::Send(write_0x6c)]);
         let a = s.on_rx(ack(OK), ms(t0, 5_600));
         assert_eq!(a, vec![acked(0x6C, OK, true), Action::Send(read_settings())]);
         s.on_rx(frame(0x01), ms(t0, 5_700));

@@ -10,6 +10,8 @@ paths:
   - "LICENSE"
   - "CHANGELOG.md"
   - ".gitignore"
+  - "assets/**"
+  - "build.rs"
 ---
 
 # CI, releases, notices, the README
@@ -25,7 +27,10 @@ paths:
   2.35 floor; libdbus built from the vendored source, nothing from apt), Windows x86_64, and one macOS job
   for arm64 and x86_64 (a second macOS job was repeatedly dropped by the hosted pool). Each archive holds the
   binary, README, LICENSE, `docs/` (the pages and pictures the README links to) and
-  `THIRD-PARTY-NOTICES.txt`.
+  `THIRD-PARTY-NOTICES.txt`; the Linux ones also `jkpulse.desktop` and `jkpulse.png`.
+- `assets/icon.png` (256 px) and `icon.ico` are the battery sign of `tools/readme/hero.html`. `build.rs`
+  puts the icon, name and version into the .exe (`winresource`, only when the build runs on Windows).
+  The desktop entry's name is the window's app id (`jkpulse`): Wayland takes the icon from it.
 - `.cargo/config.toml` links the C runtime into the Windows .exe (`+crt-static`): it must start without
   Microsoft's Visual C++ redistributable. A `RUSTFLAGS` variable would replace that line, so set none.
   To check: `objdump -p jkpulse.exe | grep 'DLL Name'` names no `VCRUNTIME140.dll`.

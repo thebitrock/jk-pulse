@@ -4,6 +4,7 @@
 pub(super) use super::shots::*;
 pub(super) use super::*;
 pub(super) use eframe::App as _;
+pub(super) use jkpulse::hub::Came;
 
 /// Every text a frame of `app` draws, one line each (the shapes' galleys).
 pub(super) fn drawn(ctx: &egui::Context, app: &mut App) -> String {

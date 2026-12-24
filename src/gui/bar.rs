@@ -151,7 +151,7 @@ pub(super) fn rssi(l: Lang, r: i16) -> String {
 pub(super) fn link_words(p: Pal, l: Lang, s: &LinkState) -> (egui::Color32, &'static str) {
     match s {
         LinkState::Ready => (p.green, l.t("Connected", "Підключено")),
-        LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключення")),
+        LinkState::Connecting | LinkState::Handshake => (p.warn, l.t("Connecting", "Підключаюся…")),
         LinkState::Lost { .. } => {
             (p.muted, l.t("Link lost, reconnecting", "Зв'язок втрачено, перепідключення"))
         }

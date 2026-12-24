@@ -6,6 +6,7 @@
 use super::i18n::Lang;
 use super::settings::button;
 use super::theme::{GAP, Pal, bold, card, note, pill, primary};
+use super::waiting;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, pos2, vec2};
 use egui_plot::{GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints};
 use std::sync::{Arc, OnceLock};
@@ -130,7 +131,7 @@ pub fn show(
     let mut act = None;
     card(ui, p, |ui| act = recording(ui, p, l, d, saving, error));
     ui.add_space(GAP);
-    card(ui, p, |ui| plots(ui, p, l, &d.history, Instant::now()));
+    card(ui, p, |ui| plots(ui, p, l, d, Instant::now()));
     act
 }
 
@@ -251,8 +252,9 @@ fn file_name(unix: i64) -> String {
     format!("jkpulse-{}.csv", t.replace(' ', "-").replace(':', ""))
 }
 
-/// The plots of history `h`, `now` the right edge.
-fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, h: &VecDeque<Sample>, now: Instant) {
+/// The plots of `d`'s history, `now` the right edge.
+fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
+    let h = &d.history;
     // From the oldest sample (a minute at least) to now.
     let age = |s: &Sample| now.saturating_duration_since(s.t).as_secs_f64() / 60.0;
     let span = h.front().map_or(1.0, age).max(1.0);
@@ -276,6 +278,9 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, h: &VecDeque<Sample>, now: Instant)
         })
         .collect();
     if shown.is_empty() {
+        if d.state == LinkState::Off {
+            return waiting(ui, p, l, d);
+        }
         let none = l.t(
             "No readings yet: the charts fill in as the telemetry comes.",
             "Даних ще немає: графіки заповнюються, щойно надходить телеметрія.",

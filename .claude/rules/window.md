@@ -21,6 +21,13 @@ paths:
 - The window never waits on Bluetooth: the search runs on its own thread, connections on the hub's; the
   window repaints at least every 250 ms while a device is connected. It starts on Devices when nothing is
   connected. A stale frame is shown as stale, never as live.
+- Old data (`old_data`, `stale` in `mod.rs`): one notice, drawn by `App::ui` above the page's scroll area, so
+  it stays while the page scrolls. It stands on every page of a device while its link is not up, and with the
+  link up while the telemetry is not `fresh`. Settings, Device and Service tell the older of the settings and
+  the telemetry; an unknown protocol has no age. It is a live region (`Role::Status`) named without the age,
+  the text with the age not live: else a screen reader would read it out every second. The page's widgets keep
+  their ids whether it is there or not (`skip_ahead_auto_ids`): a field typed into keeps the focus.
+- A page with nothing to show yet says so by `waiting`, which knows a device that is off.
 
 ## What the BMS does not send
 
@@ -99,7 +106,8 @@ the scroll bar. Windows and macOS keep the system frame. The user tried it: "eve
 
 The search lasts up to 12 s; Connect or Reconnect stops it. An empty search explains, first, that the module
 takes one connection at a time (close the JK phone app), then distance and `bluetoothd` (`scan_message`).
-Several devices can be connected; Show makes one current. Two devices with the same name get a
+Several devices can be connected; Show makes one current, and so does Connect when the one shown is off
+(`App::connected`; a write that waits holds the page). Two devices with the same name get a
 distinguishing tail (their `device_name`, else the end of the id). The RSSI shown is the search's, greyed
 with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
 підключитися: …»): a passing failure muted with the transport's own English text; a lasting one (the hub
@@ -116,7 +124,8 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
   into four counts on it. Without `mutter`: `JKPULSE_SHOTS=DIR` by hand, in a window on the desktop.
 - The mode itself: `JKPULSE_SHOTS=DIR ./target/debug/jkpulse` walks `shot_list()` with a demo hub built from the vectors
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
-  theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stage-…` the edit's stages, `svc-…` the
+  theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stale-…` old data (`stale-up-…` with the
+  link up, `stale-none-…` an off device that sent nothing), `stage-…` the edit's stages, `svc-…` the
   Service states, `show-…` the README's fault-free showcase, `old24-…` a JK02_24S device,
   `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a
   balancer switched off, these also `min-…`). Clicks are ignored during a shot run.

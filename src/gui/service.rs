@@ -83,7 +83,7 @@ pub fn show(
 ) {
     let d = &hub.devices[i];
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
-        return waiting(ui, p, l);
+        return waiting(ui, p, l, d);
     };
     let fresh = settings::time_left(d);
     let frames = (s, info, d.found.name.as_str(), fresh);
@@ -494,8 +494,15 @@ mod demo_tests {
         hub.devices[0].telemetry = Some(running.into());
         assert_eq!(go("emergency_on", &mut hub), None, "running: On may cancel it");
         let off = go("emergency_off", &mut hub).unwrap();
-        hub.devices[0].telemetry_at = Instant::now().checked_sub(Duration::from_secs(6));
-        assert_eq!(go("emergency_off", &mut hub), None, "stale telemetry");
+        // 6 s old; or 8 hours asleep, in which only the wall clock moved.
+        let slept = Came { wall: Came::ago(Duration::from_secs(8 * 3600)).wall, ..Came::now() };
+        for old in [Came::ago(Duration::from_secs(6)), slept] {
+            hub.devices[0].telemetry_at = Some(old);
+            assert_eq!(settings::time_left(&hub.devices[0]), None, "the direction is not known");
+            for key in EMERGENCY {
+                assert_eq!(go(key, &mut hub), None, "{key}, stale telemetry");
+            }
+        }
         assert_eq!((on.code(), off.code()), (0x6B, 0x6B));
         assert_eq!(Some(on), command_request(command("emergency_on"), None).ok());
         assert_eq!(Some(off), command_request(command("emergency_off"), None).ok());

@@ -146,14 +146,14 @@ pub fn show(
     let unknown = unknown(d);
     let s = d.settings.as_ref().filter(|_| !unknown);
     let Some(info) = d.info.as_ref().filter(|_| unknown || s.is_some()) else {
-        return waiting(ui, p, l);
+        return waiting(ui, p, l, d);
     };
     // The clock as last read, and when; `None`: this BMS does not send it.
     let f = field("rtc").expect("in the table");
-    let rtc = match (d.telemetry.as_ref(), d.telemetry_at) {
+    let rtc = match (d.telemetry.as_ref(), d.telemetry_age()) {
         (Some(t), _) if !t.reports(f) => None,
-        (Some(t), Some(at)) => match f.read(t) {
-            Value::Num(raw) => Some(Some((raw as u32, at.elapsed()))),
+        (Some(t), Some(age)) => match f.read(t) {
+            Value::Num(raw) => Some(Some((raw as u32, age))),
             Value::Text(_) => Some(None),
         },
         _ => Some(None),
@@ -535,6 +535,26 @@ mod demo_tests {
         let raw = u32::from_le_bytes(sent.bytes()[6..10].try_into().unwrap()) as f64;
         let now = crate::unix_now() - jkpulse::fields::CLOCK_EPOCH;
         assert!((raw - now).abs() < 2.0, "{raw} for {now}");
+    }
+
+    /// The drift is counted from when the telemetry came, a night asleep included, in which only
+    /// the wall clock moved.
+    #[test]
+    fn the_drift_counts_a_night_asleep() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Device, demo_hub(), Some(0));
+        let night = Duration::from_secs(8 * 3600);
+        let came = crate::unix_now() - night.as_secs_f64();
+        let mut t = *TELEMETRY;
+        let rtc = (came - CLOCK_EPOCH + 42.5) as u32;
+        poke(&mut t, "rtc", &rtc.to_le_bytes());
+        let d = &mut app.hub.devices[0];
+        d.telemetry = Some(t.into());
+        d.telemetry_at = Some(Came { wall: Came::ago(night).wall, ..Came::now() });
+        let all = drawn(&ctx, &mut app);
+        let ahead = |s: u32| all.contains(&format!("the BMS is ahead by {s} s"));
+        assert!((41..=43).any(ahead), "{all}");
     }
 
     /// `logic` (it also runs while the window is hidden) masks a shown passcode when the link

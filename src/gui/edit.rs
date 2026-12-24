@@ -3,6 +3,7 @@
 //! value read back. No I/O: the window feeds it the hub's write state and the frames that came
 //! after the answer. The window has one: a write or a command at a time.
 
+use super::model::sent;
 use jkpulse::fields::{Command, Field, Value, Warning, command_request};
 use jkpulse::frame::{AckStatus, Frame, Request};
 use jkpulse::guard::{Missing, command_ok, guard_ok};
@@ -191,9 +192,9 @@ impl Edit {
         }
     }
 
-    /// The typed value judged against the frames last read, the device's advertised name and
-    /// the emergency start's time left from fresh telemetry (`left`; `None`: none fresh; only
-    /// the 0x6B commands read it). The needs are the library's guard rules (`guard_ok`), asked
+    /// The typed value judged against the frames last read, the device's advertised name and the
+    /// `telemetry` while it is fresh (`None`: it is not; only a command reads it: the emergency
+    /// start's time left, the current under a calibration). The needs are the library's guard rules (`guard_ok`), asked
     /// once with the name given (does it want the tick?) and once with the tick given (does it
     /// want the name?); a command's are `command_ok`.
     pub fn check(
@@ -201,11 +202,11 @@ impl Edit {
         settings: &Frame,
         info: &Frame,
         device_name: &str,
-        left: Option<f64>,
+        telemetry: Option<&Frame>,
     ) -> Check {
         let f = match self.t {
             Target::Field(f) => f,
-            Target::Command(c) => return self.check_command(c, info, device_name, left),
+            Target::Command(c) => return self.check_command(c, info, device_name, telemetry),
         };
         // A value the request cannot carry is no value: never rounded, never cut to fit.
         let value = f.parse(&self.text).and_then(|v| f.request(&v).map(|_| v));
@@ -224,15 +225,15 @@ impl Edit {
         Check { value, warnings, need_understood, understood, need_name, can_write, missing }
     }
 
-    /// A command (`command_ok`, the CLI's rule): the emergency start's direction by `left`, the
-    /// tick when this BMS does not list its code (a warning, not a refusal: the map is what the
-    /// app shows), Service level (the name typed).
+    /// A command (`command_ok`, the CLI's rule): the emergency start's direction by its time left,
+    /// the tick for any warning (`Command::warnings`: a code this BMS does not list, a calibration
+    /// that cannot be right), Service level (the name typed).
     fn check_command(
         &self,
         c: &'static Command,
         info: &Frame,
         device_name: &str,
-        left: Option<f64>,
+        telemetry: Option<&Frame>,
     ) -> Check {
         let typed = self.text.trim();
         let value = match c.enc {
@@ -243,7 +244,8 @@ impl Edit {
         // Never rounded, never cut to fit: the request must carry it as typed.
         let value = value.and_then(|v| self.request(v.as_ref()).map(|_| v));
         let typed = value.as_ref().ok().and_then(Option::as_ref);
-        let warnings = c.warnings(typed, info, None);
+        let warnings = c.warnings(typed, info, telemetry);
+        let left = telemetry.and_then(|t| sent(t, "emergency_time_left"));
         let need_understood = !warnings.is_empty();
         let understood = self.understood && self.ticked == warnings;
         let confirm = understood.then_some(c.key);
@@ -337,6 +339,8 @@ mod tests {
 
     const INFO: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-info.bin");
     const SETTINGS: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-settings.bin");
+    /// No current flows, the emergency start does not run (0 s left).
+    const TELEMETRY: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
     /// The vectors' Bluetooth name (a dummy).
     const NAME: &str = "JK-TEST";
     const DELTA: &str = "balance_trigger_delta";
@@ -350,9 +354,15 @@ mod tests {
         e
     }
 
-    /// Judged with the vectors and the emergency start not running (0 s left).
+    /// Judged with the vectors, the telemetry fresh.
     fn check(e: &Edit) -> Check {
-        e.check(&(*SETTINGS).into(), &(*INFO).into(), NAME, Some(0.0))
+        named(e, NAME)
+    }
+
+    /// `check` on a device that advertises `name`.
+    fn named(e: &Edit, name: &str) -> Check {
+        let t = (*TELEMETRY).into();
+        e.check(&(*SETTINGS).into(), &(*INFO).into(), name, Some(&t))
     }
 
     fn can(e: &Edit) -> bool {
@@ -446,7 +456,7 @@ mod tests {
         e.typed_name = NAME.into();
         assert!(can(&e));
         // A device that advertises no name cannot confirm a Service write.
-        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "", Some(0.0));
+        let c = named(&e, "");
         assert_eq!((c.can_write, c.missing), (false, Some(Missing::NoName)));
     }
 
@@ -517,11 +527,17 @@ mod tests {
             e
         };
         let (on, off) = (named("emergency_on"), named("emergency_off"));
-        let go = |e: &Edit, left| e.check(&(*SETTINGS).into(), &(*INFO).into(), NAME, left);
-        assert!(go(&on, Some(0.0)).can_write && go(&off, Some(754.0)).can_write);
+        let go = |e: &Edit, left: Option<u16>| {
+            let (f, mut t) = (field("emergency_time_left").unwrap(), *TELEMETRY);
+            let at = byte(f.block, f.addr);
+            t[at..at + 2].copy_from_slice(&left.unwrap_or(0).to_le_bytes());
+            let t = left.map(|_| Frame::from(t));
+            e.check(&(*SETTINGS).into(), &(*INFO).into(), NAME, t.as_ref())
+        };
+        assert!(go(&on, Some(0)).can_write && go(&off, Some(754)).can_write);
         for (e, left, why) in [
-            (&on, Some(754.0), Toggle::Running),
-            (&off, Some(0.0), Toggle::Stopped),
+            (&on, Some(754), Toggle::Running),
+            (&off, Some(0), Toggle::Stopped),
             (&on, None, Toggle::Unknown),
             (&off, None, Toggle::Unknown),
         ] {
@@ -619,7 +635,7 @@ mod tests {
         }
         e.typed_name = NAME.into();
         assert!(can(&e));
-        let c = e.check(&(*SETTINGS).into(), &(*INFO).into(), "", Some(0.0));
+        let c = named(&e, "");
         assert_eq!(c.missing, Some(Missing::NoName));
         let mut e = cmd("restart"); // 0x66: not listed
         e.typed_name = NAME.into();

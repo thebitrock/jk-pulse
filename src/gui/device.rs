@@ -119,6 +119,8 @@ struct Cx<'a> {
     i: usize,
     s: Option<&'a Frame>,
     info: &'a Frame,
+    /// The telemetry while it is fresh (`settings::fresh`).
+    fresh: Option<&'a Frame>,
     name: &'a str,
     /// Why the open edit cannot go now (`settings::off`).
     off: Option<String>,
@@ -177,6 +179,7 @@ pub fn show(
         i,
         s,
         info,
+        fresh: settings::fresh(d),
         name: d.found.name.as_str(),
         off,
         lock,
@@ -347,8 +350,7 @@ fn clock(ui: &mut egui::Ui, cx: &mut Cx, s: &Frame, rtc: Option<Option<(u32, Dur
     let sync = command("clock").expect("in the table");
     match cx.edit.as_mut().filter(|e| e.key == sync.key && e.device == i) {
         Some(e) => {
-            // The clock reads no time left.
-            let (frames, off) = ((s, cx.info, cx.name, None), cx.off.as_deref());
+            let (frames, off) = ((s, cx.info, cx.name, cx.fresh), cx.off.as_deref());
             service::command(ui, p, l, e, frames, off, service::Input::Now, &mut cx.act)
         }
         None => {

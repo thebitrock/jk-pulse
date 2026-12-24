@@ -77,6 +77,9 @@ A write or a command that reaches a battery without its guard, or with another v
   tools/shots.sh <dir> <part of a name> <another>
   ```
 
+- **A window started by hand** writes `jkpulse/remembered.txt` into the user's configuration folder: set
+  `XDG_CONFIG_HOME` to a folder of your own first. `cargo test` and `tools/shots.sh` need nothing.
+
 - **Windows and macOS:** only the build is seen. Say «not run» for how it behaves there.
 
 Pictures for a pull request go into a commit under `refs/pictures/<issue>`, dummies only: no branch, no build.

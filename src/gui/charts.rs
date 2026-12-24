@@ -578,6 +578,23 @@ fn y_range(v: &[f64], span: f64, zero: bool, (floor, cap): (f64, f64)) -> Option
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The recording's usual failures in both languages; any other stays in the system's words.
+    #[test]
+    fn a_recording_error_in_words() {
+        use io::ErrorKind as K;
+        for (kind, en, uk) in [
+            (K::StorageFull, "there is no space left on the disk.", "на диску немає місця."),
+            (K::QuotaExceeded, "there is no space left on the disk.", "на диску немає місця."),
+            (K::PermissionDenied, "no permission to write there.", "немає прав на запис туди."),
+            (K::ReadOnlyFilesystem, "the disk is read only.", "диск лише для читання."),
+            (K::NotFound, "there is no such folder.", "такої теки немає."),
+        ] {
+            let said = (refused(Lang::En, kind), refused(Lang::Uk, kind));
+            assert_eq!(said, (Some(en), Some(uk)), "{kind:?}");
+        }
+        assert_eq!(refused(Lang::Uk, K::Other), None);
+    }
     use std::time::Duration;
 
     /// Samples whose column 0 is `v[n]`, `at[n]` seconds before `now`.

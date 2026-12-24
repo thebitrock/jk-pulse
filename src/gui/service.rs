@@ -686,8 +686,15 @@ mod demo_tests {
             assert!(!told(&mut app), "it waits for its answer");
             answers(&mut app, Lost { code: 0xB5 });
             assert!(!told(&mut app), "the link dropped");
-            app.edit = None;
+            let open = app.edit.take();
             assert!(!told(&mut app) && !on(&mut app), "closed, the old reading a moment old");
+            // While it is open a new reading tells only as long as it is fresh.
+            app.edit = open;
+            sends_left(&mut app, 0);
+            assert!(told(&mut app), "a new reading, the edit open");
+            app.hub.devices[0].telemetry_at = Some(Came::ago(Duration::from_secs(6)));
+            assert!(!told(&mut app), "it went old, the edit open");
+            app.edit = None;
             sends_left(&mut app, 0);
             assert!(told(&mut app) && on(&mut app), "a new reading");
             assert_eq!(app.hub.devices[0].state, LinkState::Ready);

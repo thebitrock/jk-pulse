@@ -27,6 +27,8 @@ the text of its GitHub release.
 - A new alarm of any connected battery asks for attention, also while the window is minimized, and "⚠" stands in front of the window's title while there is one. A screen reader reads the alarm out.
 - The Overview counts the alarms of the BMS's second alarm word too, as the Status page does; an alarm that both words have counts once.
 - A MOSFET that is off reads "Charge off" or "Discharge off" on the Overview, no longer told by the colour alone.
+- The window opens in the language and the size it was left with.
+- The batteries used before are listed on the Devices page after a restart: Connect needs no search, Forget takes one off the list. Nothing connects by itself. The README says which file keeps this and what is in it.
 - An answer the program does not know is told as unknown, no longer as a refusal: the value read back decides, and of a command it says that nobody knows whether it was done.
 - A setting the BMS refused is read back by itself, in the window and by `set`, and its value stands beside the refusal.
 - On a weak link on Windows a write that the BMS accepted is no longer told as not answered.

@@ -229,6 +229,11 @@ pub struct Device {
     /// A link has opened for this device once (kept across Disconnect and Connect): from then on
     /// a lasting kind is no verdict (the module worked), and the thread goes on trying.
     opened: bool,
+    /// A link has opened for this battery, in this run or in an earlier one (`Hub::remember`):
+    /// the window keeps it for the next start.
+    pub known: bool,
+    /// The window does not show it (`Hub::forget`); a Connect brings it back.
+    pub forgotten: bool,
     /// Frames stored so far.
     pub frames_seen: u64,
     /// When the last frame of each type (0x01, 0x02, 0x03) came and when the window's write was
@@ -265,6 +270,8 @@ impl Device {
             write: None,
             connect_error: None,
             opened: false,
+            known: false,
+            forgotten: false,
             frames_seen: 0,
             frame_no: [0; 3],
             answer_no: 0,
@@ -326,7 +333,7 @@ impl Device {
             }
             Msg::Opened(tx) => {
                 self.requests = Some(tx);
-                (self.connect_error, self.opened) = (None, true);
+                (self.connect_error, self.opened, self.known) = (None, true, true);
                 // `drive` tells it anew on every link, and writes nothing before.
                 self.protocol = None;
                 self.state = LinkState::Handshake;
@@ -559,7 +566,27 @@ impl Hub {
     /// Starts device `i` again if it is `Off` (the back-off count from the start).
     pub fn reconnect(&mut self, i: usize) {
         if let Some(d) = self.devices.get_mut(i).filter(|d| d.state == LinkState::Off) {
+            d.forgotten = false;
             start(d, &self.opener, self.backoff);
+        }
+    }
+
+    /// Adds `f`, a battery of an earlier run, as a device that is `Off`: nothing connects until
+    /// `reconnect` or `connect`. One that is in the list already stays as it is.
+    pub fn remember(&mut self, f: Found) {
+        if self.devices.iter().all(|d| d.found.id != f.id) {
+            let mut d = Device::new(f, LinkState::Off);
+            d.known = true;
+            self.devices.push(d);
+        }
+    }
+
+    /// Disconnects device `i`, ends its recording and hides it until it is connected again. Its
+    /// slot stays: no other device's index moves.
+    pub fn forget(&mut self, i: usize) {
+        self.disconnect(i);
+        if let Some(d) = self.devices.get_mut(i) {
+            (d.known, d.forgotten, d.csv) = (false, true, None);
         }
     }
 
@@ -862,6 +889,73 @@ mod tests {
             drop(feed); // an open waiting for its link fails
             assert!(wait(|| Arc::strong_count(&opener) == 1), "a device thread still runs");
         }
+    }
+
+    /// A battery of an earlier run is there, off, and no link is opened for it until Connect,
+    /// by its row or from a search; a second one with its id is not added.
+    #[test]
+    fn a_remembered_battery_is_off_until_connected() {
+        for by_row in [true, false] {
+            let rig = rig();
+            let mut hub = rig.hub([1, 1, 1]);
+            hub.remember(found());
+            hub.remember(Found { name: "another".into(), ..found() });
+            assert_eq!(hub.devices.len(), 1);
+            let d = &hub.devices[0];
+            assert!(d.known && !d.forgotten && d.state == LinkState::Off && d.worker.is_none());
+            assert_eq!((&d.found, rig.opens.load(Relaxed)), (&found(), 0));
+            rig.link(Bms::Accepts);
+            match by_row {
+                true => hub.reconnect(0),
+                false => assert_eq!(hub.connect(found()), 0, "its own slot"),
+            }
+            assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+            rig.shut(hub);
+        }
+    }
+
+    /// Only a battery a link has opened for is kept for the next start.
+    #[test]
+    fn a_battery_is_known_once_its_link_opened() {
+        let rig = rig();
+        let mut hub = rig.hub([1, 1, 1]);
+        rig.refuse("not seen");
+        hub.connect(found());
+        assert!(until(&mut hub, |d| d.connect_error.is_some()) && !hub.devices[0].known);
+        rig.link(Bms::Accepts);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready) && hub.devices[0].known);
+        hub.disconnect(0);
+        assert!(hub.devices[0].known, "also when it is off");
+        rig.shut(hub);
+    }
+
+    /// Forget turns the battery off and hides it; the others keep their indices, and Connect
+    /// brings it back into its own slot.
+    #[test]
+    fn a_forgotten_battery_keeps_its_slot() {
+        let rig = rig();
+        let mut hub = rig.hub([1, 1, 1]);
+        let second = Found { id: "second".into(), ..found() };
+        hub.remember(found());
+        hub.remember(second.clone());
+        rig.link(Bms::Accepts);
+        hub.reconnect(0);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready));
+        let csv = std::env::temp_dir().join(format!("jkpulse-forget-{}.csv", std::process::id()));
+        let _ = std::fs::remove_file(&csv); // left by a failed run whose pid came back
+        hub.record(0, Some(&csv)).unwrap();
+        hub.forget(0);
+        std::fs::remove_file(&csv).unwrap();
+        let d = &hub.devices[0];
+        assert!(d.forgotten && !d.known && d.state == LinkState::Off);
+        assert!(d.recording().is_none(), "nobody could stop it");
+        assert_eq!((hub.devices.len(), &hub.devices[1].found), (2, &second));
+        assert!(!hub.devices[1].forgotten);
+        rig.link(Bms::Accepts);
+        assert_eq!(hub.connect(found()), 0);
+        assert!(!hub.devices[0].forgotten);
+        assert!(until(&mut hub, |d| d.state == LinkState::Ready) && hub.devices[0].known);
+        rig.shut(hub);
     }
 
     /// Calls `done` every 2 ms until it holds, for 5 s at most; whether it held.

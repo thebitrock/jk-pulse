@@ -718,7 +718,7 @@ mod tests {
             ("bit 9", "біт 9"),
         ];
         assert_eq!(names, want.map(|(en, uk)| (en.to_string(), uk.to_string())));
-        assert!(a.iter().all(|a| a.fault && a.release_s.is_none()));
+        assert!(a.iter().all(|a| a.fault && a.release_s.is_none() && a.addr == 0x12C2));
         assert_eq!(overview(&t, S).alarms, Some(a), "the Overview has what Status has");
     }
 

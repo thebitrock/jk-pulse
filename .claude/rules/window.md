@@ -41,6 +41,8 @@ paths:
   waits holds it. Readings that are not live (`old_data`) make a mark grey, with «старі дані» beside it.
 - A mark is a live region (`Live::Assertive`), named by the battery and its faults without the age, with an
   id of the battery's own: it is read out when a fault comes, not when a page or another battery is shown.
+  From old readings it is not live, so a weak link does not repeat an old alarm; back to fresh ones, it is
+  read out once.
 - `App::raise`, in `logic` (a hidden window's too): a fault that the battery's readings before did not have
   asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
   and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.

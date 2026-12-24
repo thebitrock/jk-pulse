@@ -127,8 +127,8 @@ fn old_words(l: Lang) -> &'static str {
 
 /// The mark of battery `i`, a small button; true when clicked (its Status page opens). `off`: why
 /// a click does nothing now. A live region, named by the battery and its faults without the age: a
-/// screen reader reads it out when a fault comes. Its id is the battery's, wherever in the bar it
-/// stands: nothing is read again when another battery is shown.
+/// screen reader reads it out when a fault comes, not from old readings. Its id is the battery's,
+/// wherever in the bar it stands: nothing is read again when another battery is shown.
 fn mark(
     ui: &mut egui::Ui,
     p: Pal,
@@ -138,7 +138,10 @@ fn mark(
     off: Option<&str>,
 ) -> bool {
     let (fg, bg) = f.colours(p);
-    let text = ui.painter().layout_no_wrap(text.into(), egui::FontId::new(13.0, bold()), fg);
+    // One line of the bar at most, "…" at the end of a longer one.
+    let (font, room) = (egui::FontId::new(13.0, bold()), ui.max_rect().width() - 18.0);
+    let text = egui::WidgetText::from(text);
+    let text = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), room, font);
     let (_, rect) = ui.allocate_space(text.size() + vec2(18.0, 6.0));
     let sense = if off.is_none() { frame::tab_sense() } else { Sense::hover() };
     let r = ui.interact(rect, egui::Id::unique(("alarms", i)), sense);
@@ -147,7 +150,8 @@ fn mark(
         said += &format!(", {}", old_words(l));
     }
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, off.is_none(), &said));
-    let live = egui::accesskit::Live::Assertive;
+    use egui::accesskit::Live;
+    let live = if f.is_old() { Live::Off } else { Live::Assertive };
     ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(live));
     // The keyboard's focus, as a tab's (`theme::tab_sensed`).
     let edge = match r.focused_via().is_some_and(|d| d != egui::FocusDirection::None) {
@@ -156,8 +160,11 @@ fn mark(
         false => Stroke::NONE,
     };
     ui.painter().rect(rect, theme::R_SMALL, bg, edge, egui::StrokeKind::Inside);
-    ui.painter().galley(rect.min + vec2(9.0, 3.0), text, fg);
     let mut hover = f.hover();
+    if text.elided {
+        hover = format!("{name}\n{hover}");
+    }
+    ui.painter().galley(rect.min + vec2(9.0, 3.0), text, fg);
     if let Some(why) = off {
         hover += &format!("\n{why}");
     }
@@ -541,7 +548,7 @@ mod tests {
 
     /// Each mark is a live region, one node a battery, named by the battery and its faults: read
     /// out when a fault comes, not when the battery is shown or another page is opened. Readings
-    /// that are not live are told as old.
+    /// that are not live are told as old, and nothing of them is read out.
     #[test]
     fn a_mark_is_a_live_region() {
         use egui::accesskit::{Live, Role};
@@ -549,14 +556,15 @@ mod tests {
         theme::setup_fonts(&ctx);
         ctx.enable_accesskit();
         let mut frame = eframe::Frame::_new_kittest();
-        let mut live = |app: &mut App| {
+        let mut with = |app: &mut App, live| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui, &mut frame));
             out.textures_delta.clear(); // no painter takes them
             let nodes = out.platform_output.accesskit_update.expect("a tree").nodes.into_iter();
-            let marks = nodes.filter(|(_, n)| n.live() == Some(Live::Assertive));
+            let marks = nodes.filter(|(_, n)| n.live() == Some(live) && n.label().is_some());
             let told = |n: &egui::accesskit::Node| n.label().unwrap_or_default().to_string();
             marks.map(|(id, n)| (id, n.role(), told(&n))).collect::<Vec<_>>()
         };
+        let mut live = |app: &mut App| with(app, Live::Assertive);
         assert_eq!(live(&mut second_with(1 << 4)), [], "no fault");
         let mut app = second_with(1 << 5);
         let one = live(&mut app);
@@ -571,7 +579,34 @@ mod tests {
         assert_eq!(two[0].2, format!("{name}, Charge over-current"));
         app.cur = Some(0);
         app.hub.devices[1].telemetry_at = Some(Came::ago(Duration::from_secs(60)));
-        assert_eq!(live(&mut app)[0].2, format!("{}, old data", two[0].2));
+        assert_eq!(live(&mut app), [], "old: nothing is read out");
+        let old = with(&mut app, Live::Off);
+        assert_eq!((old.len(), old[0].0), (1, two[0].0), "the same node");
+        assert_eq!(old[0].2, format!("{}, old data", two[0].2));
+    }
+
+    /// A long name, or one of several lines, is cut to one line of the bar, with "…"; the hover
+    /// has the whole of it.
+    #[test]
+    fn a_long_name_is_cut_in_its_mark() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        for name in ["JK-TEST-LONGNAME".repeat(12), "JK\nTEST".into()] {
+            let mut app = second_with(1 << 5);
+            app.hub.devices[1].found.name = name.clone();
+            let all = drawn_at(&ctx, &mut app, 860.0, vec![]);
+            let (_, rect) = all.iter().find(|(t, _)| t.starts_with("⚠ JK")).expect("the mark");
+            assert!(rect.right() < 1280.0 - 24.0 && rect.height() < 20.0, "{name:?}: {rect:?}");
+            let over = vec![egui::Event::PointerMoved(rect.center())];
+            drawn_at(&ctx, &mut app, 860.0, over);
+            let all = (0..3).flat_map(|_| drawn_at(&ctx, &mut app, 860.0, vec![]));
+            let whole = format!("{name}\nBattery over-voltage");
+            assert!(all.into_iter().any(|(t, _)| t == whole), "{name:?}: on hover");
+        }
     }
 
     /// What has the focus keeps it when marks come and go, and grow old: a tab of the bar, a field

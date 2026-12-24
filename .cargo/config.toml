@@ -1,0 +1,4 @@
+# The C runtime goes into the .exe: a Windows without Microsoft's Visual C++ redistributable has
+# no VCRUNTIME140.dll, and the program would not start there.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

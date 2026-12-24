@@ -656,7 +656,9 @@ fn old_data(l: Lang, page: Page, d: &Device) -> Option<(Duration, &'static str)>
     }?;
     let why = match d.state {
         LinkState::Ready if telemetry.is_none() || d.fresh() => return None,
-        LinkState::Ready => l.t("connected, waiting for new data", "підключено, чекаю на нові дані"),
+        LinkState::Ready => {
+            l.t("connected, waiting for new data", "підключено, чекаю на нові дані")
+        }
         // The first frames of a new link: nothing was lost.
         LinkState::Handshake if age < FRESH => return None,
         LinkState::Off => l.t("disconnected", "пристрій відключено"),

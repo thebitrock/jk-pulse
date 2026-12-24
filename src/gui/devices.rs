@@ -587,8 +587,8 @@ mod demo_tests {
     use crate::gui::testing::*;
 
     /// Connect stops a running search and makes the device current only when none is, or the one
-    /// that is is off (`connect_shows_the_battery_beside_one_that_is_off`); Disconnect turns it off, Connect again starts it. (The demo hub's opener only fails: no
-    /// Bluetooth.)
+    /// that is is off (`connect_shows_the_battery_beside_one_that_is_off`); Disconnect turns it
+    /// off, Connect again starts it. (The demo hub's opener only fails: no Bluetooth.)
     #[test]
     fn devices_page_connects_and_disconnects() {
         use devices::Act;

@@ -395,7 +395,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// Every page in light and dark and both languages (`<page>-<theme>-<lang>`); the bar with no
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
-/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the Settings page with the mock-up's RCV edit (`edit-…`), a
+/// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the Settings page
+/// with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
 /// link lost: `btname-unknown-…`), the date's (`made-…`) and the clock's Sync (`sync-…`); the

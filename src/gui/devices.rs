@@ -345,9 +345,9 @@ fn dropped(l: Lang, reason: &str) -> String {
 
 /// What a device's row says under it about its last failed connect, its colour, and the details
 /// for a line of their own. A passing failure (the hub tries again): muted, the transport's own
-/// words (English, as the OS's texts are). A lasting one (the hub gave up; Connect tries once more by hand): red, a
-/// sentence of ours in the window's language that says what is the matter, the transport's words
-/// as the details, unless the sentence says the same.
+/// words (English, as the OS's texts are). A lasting one (the hub gave up; Connect tries once more
+/// by hand): red, a sentence of ours in the window's language that says what is the matter, the
+/// transport's words as the details, unless the sentence says the same.
 fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String>) {
     let head = l.t("Could not connect:", "Не вдалося підключитися:");
     if !e.lasting {

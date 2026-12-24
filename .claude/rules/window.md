@@ -49,6 +49,40 @@ paths:
   asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
   and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.
 
+## For a screen reader
+
+- What can be pressed or typed into has a name of its own on its page: `called(ui, name, |ui| …)` names the
+  first widget it draws. A button that repeats says its row, "Connect: JK-TEST", the visible word first; the
+  same battery found by a search has "Connect from the search: …", the Close of a result "Close the edit: …".
+  A text field in `add_sized` is not `ui`'s own widget: `Response::accessible_name`.
+  `every_control_has_a_name_of_its_own` (`mod.rs`) goes over every page, group, kind of device and edit in both
+  languages, by `testing::each_control_has_its_name`: no control without a name, no two with the same.
+- A live region is `settings::status` (the notice of old data, the result of a write or a command): one node by a
+  name, read out when it comes and when the name changes, so nothing that counts goes into the name.
+- A chart is a `Role::Image` named by each line's last, least and greatest value (`charts::in_words`): only a
+  name, no line on the page.
+- A reason stands in a line, not only on a hover, which the keyboard cannot open: why a link is lost (under
+  its row, in place of it the failed connect's line, which has the same reason), why Show and Forget wait
+  (below the rows, so that nothing moves under the pointer), why Start of a recording is off, its file's path,
+  why nothing else can be changed while a sent edit is open (by its result, `settings::result`; above a page
+  that does not have its row, `closed_note`).
+
+## The keyboard
+
+- What is pressed and has colours of its own (`fill`, `stroke`: egui then draws neither focus nor hover) gets its
+  line from `theme::edge` (`outline` round a button on the page): 2 px of the accent with the keyboard's focus,
+  1 px under the mouse; a click's focus has no ring. `each_shows_mouse_and_focus` (`testing.rs`) draws a thing
+  at rest, under the mouse and with the focus: a new kind of button gets a test with it.
+- A stop of the focus is what can be pressed or typed into, each with a name. `Sense::click()` and `drag()`
+  take the focus too: a surface that is only dragged takes `Sense::DRAG` (the title bar, the resize bands).
+  Things that do the same are one stop (the Overview's small cell chart, its value and «›»).
+- The window buttons are drawn after the page, in the room `top_bar` keeps for them: the focus goes in the
+  order of drawing, and Close was once the second stop.
+- `App::ui`: Page Down, Page Up, Home and End scroll the page unless a text field has the focus; the page follows
+  the focus when the keyboard (or a screen reader) moves it (`follow`), never a click. Esc closes an open help
+  alone; else it cancels the edit that is not sent (`settings::confirm`, where Cancel is); a sent one stays.
+- `tab_walks_over_every_page_in_sight` goes over every page at 900 × 600, there and back.
+
 ## What the BMS does not send
 
 An older BMS and an older firmware send only a part of the field table; the rest is 0 in the frame.
@@ -116,8 +150,8 @@ An older BMS and an older firmware send only a part of the field table; the rest
 
 The user's choice (2026-12-20; winit's client-side title bar looks foreign on GNOME): no system decorations,
 the top bar is the title bar (a drag on its empty area moves the window, a double-click maximizes), GNOME's
-round minimize / maximize / close buttons, resize bands along the edges (none while maximized) kept clear of
-the scroll bar. Windows and macOS keep the system frame. The user tried it: "everything works".
+round minimize / maximize / close buttons (the last stops of the keyboard's focus), resize bands along the
+edges (none while maximized) kept clear of the scroll bar. Windows and macOS keep the system frame. The user tried it: "everything works".
 
 ## Language (`i18n.rs`)
 
@@ -161,8 +195,8 @@ with "at the search" on hover. Under a device's row, the last failed connect in 
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
 (`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it
 should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
-module or adapter as it is, blaming neither (a raw OS error can be lasting too), and that the details are
-on hover), the transport's text on hover. Never the library's name. Shots `connect-…`.
+module or adapter as it is, blaming neither (a raw OS error can be lasting too)), under it
+the transport's text in a muted line, unless the sentence says the same. Never the library's name. Shots `connect-…`.
 
 ## Screenshots (shot mode, debug builds only)
 
@@ -176,6 +210,7 @@ on hover), the transport's text on hover. Never the library's name. Shots `conne
   `remembered-…` the batteries of an earlier run,
   `stage-…` the edit's stages, `svc-…` the Service states, `show-…` the README's fault-free showcase,
   `old24-…` a JK02_24S device,
+  `focus-…` the keyboard's focus on "Run…" and on an open edit's Cancel (also `min-…`),
   `unknown-…` one of an unknown protocol, `jk04-…` a JK04 balancer, `off-…` / `jk04-off-…` a
   balancer switched off, these also `min-…`). Clicks are ignored during a shot run.
 - After a change to a page, take its shots (`tools/shots.sh DIR NAME`) and look at them

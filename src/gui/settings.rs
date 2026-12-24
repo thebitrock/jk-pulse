@@ -13,7 +13,10 @@ use super::i18n::Lang;
 use super::model::{sent, value_of};
 use super::waiting;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
-use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
+use eframe::egui::{
+    self, Align, Align2, Color32, Frame, Key, Layout, Margin, Modifiers, RichText, Stroke,
+    UiBuilder, vec2,
+};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
 use jkpulse::frame::{self, AckStatus, read_settings};
 use jkpulse::guard::{Closed, Missing, speaks_ours};
@@ -98,15 +101,19 @@ pub(super) fn locked(edit: &Option<Edit>, i: usize) -> Option<&Edit> {
 
 /// What a button the lock turns off says on hover: what to close first.
 pub(super) fn lock_text(l: Lang, e: &Edit) -> String {
-    let (what, name) = match (e.field(), e.command()) {
-        (Some(f), _) => (l.t("First close the write of", "Спершу закрийте запис"), label(l, f)),
+    let write = ("First close the write of", "Спершу закрийте запис");
+    of_edit(l, e, write, ("First close the command", "Спершу закрийте команду"))
+}
+
+/// What is said of a field's edit (`write`) or of a command's, and its row.
+fn of_edit(l: Lang, e: &Edit, write: (&str, &str), command: (&str, &str)) -> String {
+    match (e.field(), e.command()) {
+        (Some(f), _) => format!("{}: {}", l.t(write.0, write.1), label(l, f)),
         (_, Some(c)) => {
-            let name = l.t(c.label.0, c.label.1).into();
-            (l.t("First close the command", "Спершу закрийте команду"), name)
+            format!("{}: {}", l.t(command.0, command.1), l.t(c.label.0, c.label.1))
         }
-        _ => return String::new(),
-    };
-    format!("{what}: {name}")
+        _ => String::new(),
+    }
 }
 
 /// What device `d` speaks: as its link told it, else as its last info frame did (a new link has
@@ -155,12 +162,25 @@ pub(super) fn lock(l: Lang, d: &Device, i: usize, edit: &Option<Edit>) -> Option
     closed.or_else(|| locked(edit, i).map(|e| lock_text(l, e)))
 }
 
-/// Above a page with buttons: why they are all off, once (each says it on hover).
-pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+/// Above a page with buttons: why they are all off, once (each says it on hover): nothing is
+/// written to the device, or the window's sent edit is open and its row is not on this page
+/// (`elsewhere`; where it is, `result` says it).
+pub(super) fn closed_note(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    d: &Device,
+    elsewhere: Option<&Edit>,
+) {
+    let one = l.t("One change at a time.", "Лише одна зміна за раз.");
     if let Some(c) = closed(d) {
         boxed(ui, c.text(l == Lang::Uk), p.warn, p.warn_bg);
-        ui.add_space(theme::GAP);
+    } else if let Some(e) = elsewhere {
+        boxed(ui, format!("{one} {}.", lock_text(l, e)), p.muted, p.card);
+    } else {
+        return;
     }
+    ui.add_space(theme::GAP);
 }
 
 /// Does what a page's click asked for on device `i`. An edit of a field whose frame is old reads it
@@ -323,7 +343,9 @@ pub fn show(
     if !there.contains(&now) {
         now = there.first().copied().unwrap_or(now);
     }
-    closed_note(ui, p, l, d);
+    let rows = rows_of(now);
+    let elsewhere = locked(edit, i).filter(|e| !rows.iter().any(|f| f.key == e.key));
+    closed_note(ui, p, l, d, elsewhere);
     ui.horizontal_wrapped(|ui| {
         for g in there {
             if tab(ui, p, l.group(g), now == g, 14.0, 30.0) {
@@ -347,7 +369,7 @@ pub fn show(
                     ui.add_space(6.0);
                 }
                 None => help::row(ui, p, l, &label(l, f), f.key, n + 1 == rows.len(), |ui| {
-                    if f.write.is_some() && change(ui, p, l, lock.as_deref()) {
+                    if f.write.is_some() && change(ui, p, l, &label(l, f), lock.as_deref()) {
                         act = Some(Act::Start(Edit::new(i, f, &f.read(frame_of(f, s, info)))));
                     }
                     let frame = frame_of(f, s, info);
@@ -372,25 +394,87 @@ pub(super) fn small(ui: &mut egui::Ui, p: Pal, text: &str, off: Option<&str>) ->
     let t = RichText::new(text).size(13.5).color(p.accent);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
     let r = ui.add_enabled(off.is_none(), b.corner_radius(theme::R_SMALL));
+    theme::outline(ui, p, &r, theme::R_SMALL);
     match off {
         Some(why) => r.on_disabled_hover_text(why).clicked(),
         None => r.clicked(),
     }
 }
 
-/// A row's "Edit" button, off while the window's sent edit (`lock`, its words) is open; true
-/// when clicked.
-pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, lock: Option<&str>) -> bool {
-    small(ui, p, l.t("Edit", "Змінити"), lock)
+/// `add`, whose first widget a screen reader names `name`: a button that repeats on the page says
+/// its row ("Connect: JK-TEST"), a field its label.
+pub(super) fn called<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let id = ui.next_auto_id();
+    let r = add(ui);
+    ui.ctx().accesskit_node_builder(id, |n| n.set_label(name));
+    r
+}
+
+/// The "Edit" button of row `name`, off while the window's sent edit (`lock`, its words) is open;
+/// true when clicked.
+pub(super) fn change(ui: &mut egui::Ui, p: Pal, l: Lang, name: &str, lock: Option<&str>) -> bool {
+    let t = l.t("Edit", "Змінити");
+    called(ui, &format!("{t}: {name}"), |ui| small(ui, p, t, lock))
+}
+
+/// `text` in a coloured box as a live region: a screen reader reads it out when it comes and
+/// when its `name` changes. `b`: where it stands.
+pub(super) fn status(
+    ui: &mut egui::Ui,
+    b: UiBuilder,
+    name: String,
+    text: String,
+    (fg, bg): (Color32, Color32),
+) {
+    use egui::accesskit::{Live, Role};
+    ui.scope_builder(b.accessibility_role(Role::Status).accessibility_label(name), |ui| {
+        let live = |ui: &egui::Ui, id, live| {
+            ui.ctx().accesskit_node_builder(id, |n| n.set_live(live));
+        };
+        live(ui, ui.unique_id(), Live::Polite);
+        let r = boxed(ui, text, fg, bg);
+        // It would take the region's from its parent.
+        live(ui, r.id, Live::Off);
+    });
+}
+
+/// The stage of a sent edit in words, read out (`status`), and why the page's other buttons are
+/// off until it is closed.
+pub(super) fn result(
+    ui: &mut egui::Ui,
+    p: Pal,
+    l: Lang,
+    text: String,
+    colours: (Color32, Color32),
+) {
+    status(ui, UiBuilder::new(), text.clone(), text, colours);
+    let waits = l.t(
+        "Nothing else can be changed until this is closed.",
+        "Поки це не закрито, нічого іншого змінити не можна.",
+    );
+    note(ui, p, waits, 13.0);
+}
+
+/// The Close of `e`'s result, told from the window's own by its name; true when clicked.
+pub(super) fn close(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit) -> bool {
+    let write = ("Close the edit", "Закрити запис");
+    let name = of_edit(l, e, write, ("Close the command", "Закрити команду"));
+    called(ui, &name, |ui| button(ui, p, l.t("Close", "Закрити")))
 }
 
 /// A line in a coloured box, radius 8 (a warning, a stage).
-pub(super) fn boxed(ui: &mut egui::Ui, text: String, fg: Color32, bg: Color32) {
+pub(super) fn boxed(
+    ui: &mut egui::Ui,
+    text: String,
+    fg: Color32,
+    bg: Color32,
+) -> egui::Response {
     let fill = Frame::new().fill(bg).corner_radius(theme::R_BUTTON);
-    fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+    let label = |ui: &mut egui::Ui| {
         ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).size(13.5).color(fg));
-    });
+        ui.label(RichText::new(text).size(13.5).color(fg))
+    };
+    fill.inner_margin(Margin::symmetric(10, 6)).show(ui, label).inner
 }
 
 /// The row being edited, in the page's background colour. `reveal`: the Device page's Show of
@@ -447,7 +531,9 @@ pub(super) fn editing(
                 ui.label(RichText::new(l.unit(f.unit)).size(14.5).color(p.muted));
                 let mut masked = f.secret;
                 if let Some((on, off)) = reveal.filter(|_| f.secret) {
-                    if small(ui, p, show_hide(l, *on), off) {
+                    let t = show_hide(l, *on);
+                    let see = format!("{t}: {}", label(l, f));
+                    if called(ui, &see, |ui| small(ui, p, t, off)) {
                         *on = !*on;
                     }
                     masked = !*on;
@@ -456,8 +542,8 @@ pub(super) fn editing(
                 let w = if let Kind::Text(_) = f.kind { 180.0 } else { 90.0 };
                 let w = f32::min(w, ui.available_width()).max(60.0);
                 let input = egui::TextEdit::singleline(&mut e.text).password(masked);
-                let r = ui.add_sized(vec2(w, 30.0), input);
-                if r.changed() {
+                let r = ui.add_sized(vec2(w, 30.0), input.align(Align2::LEFT_CENTER));
+                if r.accessible_name(label(l, f)).changed() {
                     e.typed();
                 }
             });
@@ -510,7 +596,9 @@ fn choose<'a>(
             t += &format!(" ({})", l.t("not offered by this BMS", "ця BMS цього не пропонує"));
         }
         let on = now == Some(Value::Num(n as f64));
-        let clicked = ui.radio(on, RichText::new(t).size(14.0).color(p.text)).clicked();
+        let name = format!("{}: {t}", label(l, f));
+        let t = RichText::new(t).size(14.0).color(p.text);
+        let clicked = called(ui, &name, |ui| ui.radio(on, t)).clicked();
         // One that is on already is chosen too.
         e.touched |= clicked;
         if clicked && !on {
@@ -606,8 +694,11 @@ pub(super) fn confirm(
         // Wrapped: in a narrow column the input goes below the request.
         ui.horizontal_wrapped(|ui| {
             let ask = l.t("To confirm, type the device's name", "Для підтвердження введіть назву");
-            ui.label(RichText::new(format!("{ask} «{name}»:")).size(14.0).color(p.text));
-            ui.add_sized(vec2(180.0, 30.0), egui::TextEdit::singleline(&mut e.typed_name));
+            let ask = format!("{ask} «{name}»");
+            ui.label(RichText::new(format!("{ask}:")).size(14.0).color(p.text));
+            let input = egui::TextEdit::singleline(&mut e.typed_name);
+            let r = ui.add_sized(vec2(180.0, 30.0), input.align(Align2::LEFT_CENTER));
+            r.accessible_name(ask);
         });
     }
     ui.horizontal(|ui| {
@@ -623,7 +714,9 @@ pub(super) fn confirm(
             if primary(ui, p, go, c.can_write && busy.is_none(), busy) {
                 *act = Some(Act::Write);
             }
-            if button(ui, p, l.t("Cancel", "Скасувати")) {
+            // Esc too, unless it closed a help (`App::ui`): only an edit not sent comes here.
+            let esc = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+            if button(ui, p, l.t("Cancel", "Скасувати")) || esc {
                 *act = Some(Act::Close);
             }
         });
@@ -634,7 +727,9 @@ pub(super) fn confirm(
 pub(super) fn button(ui: &mut egui::Ui, p: Pal, text: &str) -> bool {
     let t = RichText::new(text).size(14.5).color(p.text);
     let b = egui::Button::new(t).fill(Color32::TRANSPARENT).stroke(Stroke::new(1.0, p.border));
-    ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0))).clicked()
+    let r = ui.add(b.corner_radius(theme::R_BUTTON).min_size(vec2(0.0, 32.0)));
+    theme::outline(ui, p, &r, theme::R_BUTTON);
+    r.clicked()
 }
 
 /// What a typed value that is refused should look like.
@@ -772,12 +867,12 @@ fn outcome(
             }
         }
     };
-    boxed(ui, text, fg, bg);
+    result(ui, p, l, text, (fg, bg));
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             // Closed by the user once there is a result to see, never while it is awaited.
-            if e.result() && button(ui, p, l.t("Close", "Закрити")) {
+            if e.result() && close(ui, p, l, e) {
                 *act = Some(Act::Close);
             }
             // After any answer or none: the session's own read may go unanswered.
@@ -786,6 +881,7 @@ fn outcome(
                 let b = egui::Button::new(t).fill(Color32::TRANSPARENT);
                 let b = b.stroke(Stroke::new(1.0, p.border)).corner_radius(theme::R_BUTTON);
                 let r = ui.add_enabled(busy.is_none(), b.min_size(vec2(0.0, 32.0)));
+                theme::outline(ui, p, &r, theme::R_BUTTON);
                 if busy.map_or(r.clone(), |b| r.on_disabled_hover_text(b)).clicked() {
                     *act = Some(Act::ReadBack);
                 }
@@ -1577,5 +1673,88 @@ mod demo_tests {
         sends(&mut app, 1, second.into());
         let read_back = Value::Num(0.021);
         assert_eq!(stage(&app), Stage::Done { read_back, matches: true });
+    }
+
+    /// Edit, Cancel, Close and Read back show the mouse and the keyboard's focus.
+    #[test]
+    fn the_buttons_show_mouse_and_focus() {
+        use each_shows_mouse_and_focus as each;
+        let n = each("Edit", |ui, p| {
+            small(ui, p, "Edit", None);
+        });
+        assert_eq!(n, 1);
+        let n = each("Cancel", |ui, p| {
+            button(ui, p, "Cancel");
+        });
+        assert_eq!(n, 1);
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        e.stage = Stage::NoAnswer;
+        let n = each("Close, Read back", |ui, p| outcome(ui, p, Lang::En, &e, None, &mut None));
+        assert_eq!(n, 2);
+    }
+
+    /// Esc closes an open help alone, the next one cancels the edit, a field's and a command's,
+    /// also while its value is being typed. One that was sent stays.
+    #[test]
+    fn esc_cancels_an_edit_that_was_not_sent() {
+        let ctx = fonts();
+        let field = || demo_edit("balance_trigger_delta", "0.011");
+        let edits = [
+            (Page::Settings, field(), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            let esc = |app: &mut App| drop(drawn_at(&ctx, app, WHOLE, vec![key(Key::Escape)]));
+            click(&ctx, &mut app, typed, 0);
+            assert!(ctx.text_edit_focused(), "{page:?}: typing");
+            let help_id = help::id(&app.edit.as_ref().unwrap().key);
+            egui::Popup::open_id(&ctx, help_id);
+            drawn(&ctx, &mut app);
+            assert!(egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help is open");
+            esc(&mut app);
+            assert!(!egui::Popup::is_id_open(&ctx, help_id), "{page:?}: the help first");
+            assert!(app.edit.is_some(), "{page:?}: the help alone");
+            esc(&mut app);
+            assert!(app.edit.is_none(), "{page:?}: then the edit");
+        }
+        for stage in [Stage::NoAnswer, Stage::Unknown] {
+            let mut app = aged(0);
+            let mut e = field();
+            e.stage = stage;
+            app.edit = Some(e);
+            drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+            assert!(app.edit.is_some(), "it was sent");
+        }
+        let mut app = aged(0);
+        let mut e = field();
+        e.sent(0x06, None);
+        app.edit = Some(e);
+        app.hub.devices[0].write = Some(WriteState::Sent { code: 0x06 });
+        drawn_at(&ctx, &mut app, WHOLE, vec![key(Key::Escape)]);
+        assert!(app.edit.is_some(), "it waits for its answer");
+    }
+
+    /// A typed value and a typed name stand in the middle of their boxes.
+    #[test]
+    fn typed_text_stands_in_the_middle_of_its_box() {
+        let ctx = fonts();
+        let edits = [
+            (Page::Settings, demo_edit("balance_trigger_delta", "0.011"), "0.011"),
+            (Page::Service, demo_cmd("current_calibration", "123", ""), "123"),
+            (Page::Service, demo_cmd("restart", "", "typed"), "typed"),
+        ];
+        for (page, e, typed) in edits {
+            let mut app = aged(0);
+            (app.page, app.edit) = (page, Some(e));
+            drawn(&ctx, &mut app);
+            let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            let text = all.iter().find(|(t, _)| t == typed).expect("the text").1;
+            let inside = |w: &egui::WidgetRect| w.rect.contains_rect(text);
+            let input = stops(&ctx).into_iter().find(inside).expect("its box").rect;
+            let off = text.center().y - input.center().y;
+            assert!(input.height() >= 30.0 && off.abs() < 1.5, "{typed}: {off} off, {input:?}");
+        }
     }
 }

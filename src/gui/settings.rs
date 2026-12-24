@@ -1305,6 +1305,12 @@ mod demo_tests {
         apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
         assert_eq!(app.hub.devices[0].last_sent, None, "the tick was for 3.450 V");
         app.edit.as_mut().unwrap().understand(true, &[]);
+        // The gate alone, nothing drawn since the frame came.
+        let ticked = app.edit.clone();
+        sends(&mut app, 0, with("cell_rcv", 3510));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None, "the tick was for 3.500 V");
+        app.edit = ticked;
         // The same value read again: the tick holds.
         sends(&mut app, 0, with("cell_rcv", 3500));
         drawn(&ctx, &mut app);
@@ -1394,6 +1400,30 @@ mod demo_tests {
         app.hub.devices[0].settings_at = Some(Came::ago(Duration::from_secs(900)));
         assert!(!says(&drawn(&ctx, &mut app)));
         assert_eq!(write(&mut app), Some(0x06));
+    }
+
+    /// The Device page's fields are in the info frame, the second one a 0x96 brings: until that one
+    /// is there, the edit is told as old, whatever the settings frame is; then it has its "Was".
+    #[test]
+    fn a_device_page_edit_waits_for_the_info_frame() {
+        use jkpulse::frame::AckStatus::Accepted;
+        let ctx = fonts();
+        let mut app = aged(300);
+        (app.page, app.viewed) = (Page::Device, Some((Page::Device, Some(0))));
+        apply(&mut app.hub, 0, &mut app.edit, Some(Act::Start(demo_edit("user_data", "JK-BMS"))));
+        assert_eq!(app.hub.devices[0].last_sent.take(), Some(read_settings()));
+        let says = |all: &str| all.contains("These settings are from 5 min ago");
+        assert!(!says(&drawn(&ctx, &mut app)), "still waited for");
+        let d = &mut app.hub.devices[0];
+        d.write = Some(WriteState::Answered { code: 0x96, status: Accepted, certain: true });
+        (d.frames_seen, d.frame_no[0], d.settings_at) = (4, 4, Some(Came::now()));
+        assert!(says(&drawn(&ctx, &mut app)), "the info frame got lost");
+        let mut info = *INFO;
+        poke(&mut info, "user_data", b"PACK-7");
+        let d = &mut app.hub.devices[0];
+        (d.frames_seen, d.frame_no[2], d.info) = (5, 5, Some(info.into()));
+        let all = drawn(&ctx, &mut app);
+        assert!(!says(&all) && all.contains("Was PACK-7  →  becomes PACK-7"), "{all}");
     }
 
     /// The link drops after an answer and before the read-back: the edit says so and can be

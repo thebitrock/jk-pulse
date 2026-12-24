@@ -335,8 +335,8 @@ impl App {
 
     /// M9: a close asked for while the window's write or command waits for its answer is held
     /// (`CancelClose`) until the answer comes (or none: a few seconds), `CLOSE_HOLD` at most,
-    /// then the window closes; a second close during the hold closes at once. In `logic`: the own frame's
-    /// Close and a hidden window's close come there too.
+    /// then the window closes; a second close during the hold closes at once. In `logic`: the own
+    /// frame's Close and a hidden window's close come there too.
     fn hold_close(&mut self, ctx: &egui::Context) {
         // A shot run closes itself, and shows the note by its own state.
         if self.shooting() {

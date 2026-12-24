@@ -2124,7 +2124,6 @@ mod tests {
         assert_eq!(read_text("nope", false), None);
     }
 
-    /// A passcode's help never shows a value: the line is made of the tables alone.
     /// `jkpulse keys KEY` prints these texts too: none speaks as the window alone, and what is
     /// done or allowed there names the command line's way beside it.
     #[test]
@@ -2153,6 +2152,7 @@ mod tests {
         assert!(why.0.contains("\"emergency_off\"") && why.1.contains("«emergency_off»"));
     }
 
+    /// A passcode's help never shows a value: the line is made of the tables alone.
     #[test]
     fn passcode_help_shows_no_value() {
         let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");

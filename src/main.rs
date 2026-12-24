@@ -378,6 +378,21 @@ fn known(key: &str) -> Result<&'static Field, String> {
     })
 }
 
+/// `known` for `get`: who reads is told what to read, never how to send the command.
+fn readable(key: &str) -> Result<&'static Field, String> {
+    let Some(c) = fields::command(key) else { return known(key) };
+    let reads = match c.key {
+        "clock" => Some("rtc"),
+        "emergency_on" | "emergency_off" => Some("emergency_time_left"),
+        _ => c.reading,
+    };
+    let how = match reads {
+        Some(f) => format!("`jkpulse get NAME {f}` reads what it sets"),
+        None => "it has nothing to read".into(),
+    };
+    Err(format!("{key} is a command, not a field: {how}"))
+}
+
 /// The command `key`; a field's key is told with how that is set or read.
 fn known_command(key: &str) -> Result<&'static Command, String> {
     fields::command(key).ok_or_else(|| match field(key) {
@@ -830,7 +845,7 @@ fn info_lines(d: &Dev, reveal: bool) -> (Vec<String>, Result<(), String>) {
 }
 
 fn get(radio: &dyn Radio, out: Out, name: &str, keys: &[&str]) -> Result<(), String> {
-    let fs = keys.iter().map(|k| known(k)).collect::<Result<Vec<_>, _>>()?;
+    let fs = keys.iter().map(|k| readable(k)).collect::<Result<Vec<_>, _>>()?;
     // The info frame too: a refusal names the firmware.
     let need: Vec<Block> = fs.iter().map(|f| f.block).chain([Block::Info]).collect();
     let d = connect_ready(radio, name, &need, false)?;
@@ -2149,7 +2164,10 @@ mod tests {
         let clock = "jkpulse cmd NAME clock [VALUE] --service NAME";
         for (line, why) in [
             ("cmd N clock 123 --service N",
-                "clock: 123 cannot be sent: it takes unix time in seconds (2020 or later)"),
+                "clock: 123 cannot be sent: it takes unix time in seconds (2020 to 2156)"),
+            ("cmd N clock 1797760633000 --service N",
+                "clock: 1797760633000 cannot be sent: it takes unix time in seconds (2020 to \
+                 2156)"),
             ("cmd N current_calibration -5000 --service N",
                 "current_calibration: -5000 mA cannot be sent: it takes a whole number from 0 to \
                  2000000 mA"),
@@ -2161,7 +2179,16 @@ mod tests {
             ("cmd N soc --service N",
                 "soc is read only, not a command: `jkpulse get NAME soc`"),
             ("set N clock 1", &format!("clock is a command, not a field: `{clock}`")),
-            ("get N soc clock", &format!("clock is a command, not a field: `{clock}`")),
+            // Who reads is told what to read, never how to send.
+            ("get N soc clock",
+                "clock is a command, not a field: `jkpulse get NAME rtc` reads what it sets"),
+            ("get N soh_calibration",
+                "soh_calibration is a command, not a field: `jkpulse get NAME soh` reads what it \
+                 sets"),
+            ("get N emergency_on",
+                "emergency_on is a command, not a field: `jkpulse get NAME emergency_time_left` \
+                 reads what it sets"),
+            ("get N restart", "restart is a command, not a field: it has nothing to read"),
             ("set N restart 1",
                 "restart is a command, not a field: `jkpulse cmd NAME restart --service NAME`"),
             ("set N soc_calibration 80",

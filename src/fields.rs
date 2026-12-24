@@ -851,8 +851,9 @@ pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String
         ("emergency_on", _, None) => build(c.code, 1, &[1]),
         ("emergency_off", _, None) => build(c.code, 4, &[0; 4]),
         ("clock", Some(e), Some(&Value::Num(n))) => {
+            // The 32 bits end in February 2156.
             encode(c.key, c.code, e, &Value::Num(n - CLOCK_EPOCH), 1.0, |_| {
-                format!("{n} cannot be sent: it takes unix time in seconds (2020 or later)")
+                format!("{n} cannot be sent: it takes unix time in seconds (2020 to 2156)")
             })
         }
         (_, Some(e), Some(v)) => encode(c.key, c.code, e, v, 1.0, |n| {
@@ -2112,7 +2113,7 @@ mod tests {
                 "-5000 mA cannot be sent: it takes a whole number from 0 to 2000000 mA"),
             ("soc_calibration", 256.0,
                 "256 % cannot be sent: it takes a whole number from 1 to 99 %"),
-            ("clock", 123.0, "123 cannot be sent: it takes unix time in seconds (2020 or later)"),
+            ("clock", 123.0, "123 cannot be sent: it takes unix time in seconds (2020 to 2156)"),
         ] {
             let e = command_request(command(key).unwrap(), Some(&Value::Num(n)));
             assert_eq!(e, Err(format!("{key}: {says}")));

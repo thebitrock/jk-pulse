@@ -89,7 +89,8 @@ Download the archive for your system from [Releases](https://github.com/thebitro
 (pre-releases for now), unpack it and start `jkpulse` (`jkpulse.exe` on Windows): with no
 arguments it opens the window. Archives: Linux x86_64 and arm64 (glibc 2.35 or newer), Windows
 x86_64, macOS arm64 and x86_64, with `SHA256SUMS`. GitHub Actions builds them from the tagged
-source.
+source. What each release brings:
+[the changelog](https://github.com/thebitrock/jk-pulse/blob/main/CHANGELOG.md).
 
 - **Linux:** works without root, with `bluetoothd` running, in a desktop session (X11 or Wayland)
   with OpenGL. The program talks ATT itself over its
@@ -339,6 +340,8 @@ JK на телефоні, і показує все, що вона повідом
 (поки що попередні версії), розпакуйте й запустіть `jkpulse` (`jkpulse.exe` на Windows): без
 аргументів відкривається вікно. Архіви: Linux x86_64 і arm64 (glibc 2.35 або новіша), Windows
 x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actions з коду, позначеного тегом.
+Що нового в кожному випуску:
+[журнал змін](https://github.com/thebitrock/jk-pulse/blob/main/CHANGELOG.md) (англійською).
 
 - **Linux:** працює без root, коли запущено `bluetoothd`, у сеансі робочого столу (X11 або Wayland)
   з OpenGL. Програма сама працює напряму через ATT на власному
@@ -359,8 +362,8 @@ x86_64, macOS arm64 і x86_64, із `SHA256SUMS`. Їх збирає GitHub Actio
   (власний інтерфейс Windows), тож модуль із двома характеристиками `FFE1` має працювати, як і на
   Linux.
 - **Одне з'єднання:** BMS приймає лише одне з'єднання Bluetooth. Закрийте застосунок JK (чи інший
-  клієнт), перш ніж шукати: поки він під'єднаний, BMS не видно. Поки під'єднаний JK Pulse,
-  застосунок під'єднатися не може.
+  клієнт), перш ніж шукати: поки він підключений, BMS не видно. Поки підключений JK Pulse,
+  застосунок підключитися не може.
 
 **Збирання з коду** на Rust stable:
 

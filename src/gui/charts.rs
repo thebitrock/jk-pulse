@@ -591,3 +591,31 @@ mod tests {
         assert_eq!(y_range(&[f64::NAN], 1.0, true, any), None);
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// The Charts page has a plot only of what the device sends: the rest is NaN in the history
+    /// (the hub's test `history_has_no_zero_for_what_is_not_sent`).
+    #[test]
+    fn charts_show_only_what_the_device_sends() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let titles = ["Pack voltage, V", "Current, A (+ charge, − discharge)", "SOC, %",
+            "Cell spread, mV", "Temperature, °C"];
+        let now = Instant::now();
+        for (name, mut hub, h, n) in [
+            ("a balancer", balancer_hub(), balancer_history(now), 2),
+            ("the usual", demo_hub(), demo_history(now), 5),
+        ] {
+            hub.devices[0].history = h;
+            let mut app = App::with(Lang::En, Page::Charts, hub, Some(0));
+            let all = drawn(&ctx, &mut app);
+            let got: Vec<_> = titles.iter().filter(|t| all.lines().any(|x| x == **t)).collect();
+            assert_eq!(got.len(), n, "{name}: {got:?}");
+            assert!(got.contains(&&titles[0]) && got.contains(&&titles[3]), "{name}: {got:?}");
+        }
+    }
+}

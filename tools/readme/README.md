@@ -9,7 +9,7 @@ tools/readme/render.sh SHOTS        # or from the folder of an earlier shot run
 
 It needs `mutter` and `dbus-run-session` (`tools/shots.sh`), `google-chrome`, `ffmpeg` and
 ImageMagick (`magick`). The shots come from the window's shot mode, `JKPULSE_SHOTS` (debug
-builds only, `shot_list()` in `src/gui/mod.rs`): every page drawn from the test vectors, with the
+builds only, `shot_list()` in `src/gui/shots.rs`): every page drawn from the test vectors, with the
 dummy name "JK-TEST", the serial "TESTSERIAL0" and the passcodes masked. No picture may come from a
 real battery: no serial, MAC, passcode or Bluetooth name of a real device.
 

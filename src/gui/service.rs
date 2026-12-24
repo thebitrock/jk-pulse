@@ -10,11 +10,12 @@
 use super::edit::{Edit, Stage};
 use super::help;
 use super::i18n::Lang;
-use super::model::older;
+use super::model::{older, sent};
 use super::settings::{self, Act, boxed, button, closed_note, confirm, lock, off, said, small};
+use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
-use jkpulse::fields::{COMMANDS, Command, Enc, Value, field, listed};
+use jkpulse::fields::{COMMANDS, Command, Enc, listed};
 use jkpulse::frame;
 use jkpulse::guard::{Toggle, toggle_ok};
 use jkpulse::hub::Hub;
@@ -67,7 +68,7 @@ fn reading(l: Lang, key: &str, t: Option<&frame::Frame>) -> Option<String> {
         "cycle_capacity_calibration" => ("total_cycle_capacity", 1000.0, l.t("mAh", "мА·год")),
         _ => return None,
     };
-    let Some(n) = t.and_then(|t| num(src, t)) else { return Some("—".into()) };
+    let Some(n) = t.and_then(|t| sent(t, src)) else { return Some("—".into()) };
     Some(format!("{:.0} {unit}", n * k).replace('-', "\u{2212}"))
 }
 
@@ -82,15 +83,15 @@ pub fn show(
 ) {
     let d = &hub.devices[i];
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
-        return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
+        return waiting(ui, p, l);
     };
     let fresh = settings::time_left(d);
     let frames = (s, info, d.found.name.as_str(), fresh);
     let t = d.telemetry.as_ref();
-    let left = t.and_then(|t| num("emergency_time_left", t));
+    let left = t.and_then(|t| sent(t, "emergency_time_left"));
     // No row for what this BMS does not send (the time left: "—" before the first telemetry).
     let has_left = t.is_none() || left.is_some();
-    let set = num("emergency_duration", info);
+    let set = sent(info, "emergency_duration");
     // Why each emergency button cannot go now (0x6B may toggle).
     let gate = |key| toggle_why(l, key, fresh);
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
@@ -404,6 +405,7 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jkpulse::fields::field;
 
     /// 0x6B may toggle (a second command cancels): Off only while it runs, On only while it
     /// does not, neither without fresh readings; each reason in words.
@@ -447,10 +449,69 @@ mod tests {
     }
 }
 
-/// The number of `key` in frame `f` (of its block), if the BMS sends it.
-fn num(key: &str, f: &frame::Frame) -> Option<f64> {
-    match field(key).filter(|k| f.reports(k))?.read(f) {
-        Value::Num(n) => Some(n),
-        Value::Text(_) => None,
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    fn command(key: &str) -> &'static jkpulse::fields::Command {
+        jkpulse::fields::command(key).unwrap()
+    }
+
+    /// A command goes through the same send gate as a write: nothing without the tick (a code
+    /// this BMS does not list) or with a wrong name, then exactly its request, once; the
+    /// emergency start only the way its fresh time left says (`guard::toggle_ok`); nothing
+    /// after the link dropped while it waited (Unknown, never re-armed).
+    #[test]
+    fn commands_go_once_through_the_guards() {
+        use jkpulse::fields::command_request;
+        let mut hub = demo_hub();
+        let name = demo_found().name;
+        let sent = |e: &mut Edit, hub: &mut Hub| {
+            settings::write(hub, e);
+            let d = &mut hub.devices[0];
+            d.write = None; // the demo hub answers nothing: the slot is freed
+            d.last_sent.take()
+        };
+        let mut e = Edit::new_command(0, command("restart")); // 0x66, not listed
+        e.typed_name = name.clone();
+        assert_eq!(sent(&mut e, &mut hub), None, "unticked");
+        let shown = e.check(&(*SETTINGS).into(), &(*INFO).into(), &name, None).warnings;
+        e.understand(true, &shown);
+        e.typed_name = "JK-TES".into();
+        assert_eq!(sent(&mut e, &mut hub), None, "a wrong name");
+        e.typed_name = name.clone();
+        let restart = command_request(command("restart"), None).unwrap();
+        assert_eq!(sent(&mut e, &mut hub), Some(restart));
+        assert_eq!(sent(&mut e, &mut hub), None, "once");
+        // On and off: one code, two requests, each its own, each only the way the time left
+        // says (the vector's: 0 s, not running), and not by telemetry older than 5 s.
+        let go = |key, hub: &mut Hub| sent(&mut demo_cmd(key, "", &name), hub);
+        assert_eq!(go("emergency_off", &mut hub), None, "not running: Off may start it");
+        let on = go("emergency_on", &mut hub).unwrap();
+        let mut running = *TELEMETRY;
+        poke(&mut running, "emergency_time_left", &754u16.to_le_bytes());
+        hub.devices[0].telemetry = Some(running.into());
+        assert_eq!(go("emergency_on", &mut hub), None, "running: On may cancel it");
+        let off = go("emergency_off", &mut hub).unwrap();
+        hub.devices[0].telemetry_at = Instant::now().checked_sub(Duration::from_secs(6));
+        assert_eq!(go("emergency_off", &mut hub), None, "stale telemetry");
+        assert_eq!((on.code(), off.code()), (0x6B, 0x6B));
+        assert_eq!(Some(on), command_request(command("emergency_on"), None).ok());
+        assert_eq!(Some(off), command_request(command("emergency_off"), None).ok());
+        assert_ne!(on, off);
+        // Lost while waiting: Unknown, and Run does nothing more.
+        let mut app = App::with(Lang::En, Page::Service, demo_hub(), Some(0));
+        let mut e = demo_cmd("emergency_on", "", &name);
+        settings::write(&mut app.hub, &mut e);
+        app.edit = Some(e);
+        let d = &mut app.hub.devices[0];
+        assert!(d.last_sent.take().is_some());
+        d.write = Some(jkpulse::hub::WriteState::Lost { code: 0x6B });
+        app.feed();
+        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Unknown);
+        app.hub.devices[0].write = None;
+        settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::Write));
+        assert_eq!(app.hub.devices[0].last_sent, None, "never re-armed");
     }
 }

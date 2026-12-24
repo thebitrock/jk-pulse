@@ -580,3 +580,117 @@ mod tests {
         assert_eq!(names(&[("JK-01", "x", None)]), ["JK-01"]);
     }
 }
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// Connect stops a running search and makes the device current only when none is;
+    /// Disconnect turns it off, Connect again starts it. (The demo hub's opener only fails: no
+    /// Bluetooth.)
+    #[test]
+    fn devices_page_connects_and_disconnects() {
+        use devices::Act;
+        let ctx = egui::Context::default();
+        let found = |id: &str| jkpulse::bt::Found { id: id.into(), ..other_found() };
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (rx, since) = (std::sync::mpsc::channel().1, Instant::now());
+        app.search = devices::Search::Running { rx, stop: stop.clone(), since, heard: vec![] };
+        app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
+        let stopped = stop.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(stopped, "a search takes radio time from the link: it ends");
+        assert_eq!((app.hub.devices.len(), app.cur), (2, Some(0)), "the current one stays");
+        assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
+        app.on_devices(&ctx, Some(Act::Disconnect(1)));
+        assert_eq!(app.hub.devices[1].state, LinkState::Off);
+        // Connect again also ends a search (M8), for the same reason.
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (rx, since) = (std::sync::mpsc::channel().1, Instant::now());
+        app.search = devices::Search::Running { rx, stop: stop.clone(), since, heard: vec![] };
+        app.on_devices(&ctx, Some(Act::Reconnect(1)));
+        assert_eq!(app.hub.devices[1].state, LinkState::Connecting);
+        assert!(stop.load(std::sync::atomic::Ordering::Relaxed), "Connect again ends the search");
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), None);
+        app.on_devices(&ctx, Some(Act::Connect(found("demo-new"))));
+        assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "none was: this one");
+    }
+
+    /// I1: while a device is connected the Devices page says a BMS takes one connection, so the
+    /// JK app cannot connect meanwhile; with every device off it does not.
+    #[test]
+    fn devices_page_says_one_connection_while_connected() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Devices, demo_hub(), Some(0));
+        let one = "the JK app and other Bluetooth clients cannot connect";
+        assert!(drawn(&ctx, &mut app).contains(one));
+        app.hub.disconnect(0);
+        assert!(!drawn(&ctx, &mut app).contains(one));
+    }
+
+    /// Every text a frame of `app` draws with its colour (the first of its sections).
+    fn drawn_colours(ctx: &egui::Context, app: &mut App) -> Vec<(String, egui::Color32)> {
+        fn texts(s: &egui::Shape, out: &mut Vec<(String, egui::Color32)>) {
+            match s {
+                egui::Shape::Text(t) => {
+                    let colour = t.galley.job.sections.first().map(|s| s.format.color);
+                    out.push((t.galley.text().to_string(), colour.unwrap_or_default()));
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 1600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+        out.textures_delta.clear(); // no painter takes them
+        let mut all = Vec::new();
+        out.shapes.iter().for_each(|s| texts(&s.shape, &mut all));
+        all
+    }
+
+    /// The Devices page says why the last connect failed under the device's row, in both
+    /// languages: muted and in the transport's words for a failure the hub retries, red and in
+    /// ours for one it gave up on (the device off, Connect to try again; the transport's words
+    /// on hover only); nothing for a device with no failure.
+    #[test]
+    fn devices_page_says_why_a_connect_failed() {
+        use jkpulse::hub::ConnectError;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let p = theme::pal(&ctx);
+        let why = "not seen in 10 s";
+        let separate = jkpulse::bt::SEPARATE_FFE1;
+        let heads = [(Lang::En, "Could not connect:"), (Lang::Uk, "Не вдалося підключитися:")];
+        for (lang, head) in heads {
+            let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
+            let said = |app: &mut App| {
+                let all = drawn_colours(&ctx, app);
+                all.into_iter().filter(|(t, _)| t.starts_with(head)).collect::<Vec<_>>()
+            };
+            assert_eq!(said(&mut app), [], "no failure, nothing said");
+            // Passing: the device is trying again (its state says when), the reason muted.
+            let d = &mut app.hub.devices[1];
+            d.connect_error = Some(ConnectError { reason: why.into(), lasting: false });
+            d.state = LinkState::Connecting;
+            assert_eq!(said(&mut app), [(format!("{head} {why}"), p.muted)], "{lang:?}");
+            // Lasting: the hub gave up, the device is off, a sentence of ours in red, never the
+            // library's name, the transport's words not drawn (they are on hover).
+            let d = &mut app.hub.devices[1];
+            d.connect_error = Some(ConnectError { reason: separate.into(), lasting: true });
+            d.state = LinkState::Off;
+            let got = said(&mut app);
+            assert!(got.len() == 1 && got[0].1 == p.danger, "{lang:?}: {got:?}");
+            let uk = "(на такому модулі ще не бачили).";
+            let sentence = lang.t("(not yet seen on such a module).", uk);
+            assert!(got[0].0.ends_with(sentence), "{}", got[0].0);
+            assert!(!got[0].0.contains("btleplug") && !got[0].0.contains(separate));
+            // Under the failed device's row only: the other device (Ready) has none.
+            app.hub.devices[1].connect_error = None;
+            assert_eq!(said(&mut app), []);
+        }
+    }
+}

@@ -27,7 +27,7 @@ shot() {
 
 for l in en uk; do
     mkdir -p "$out/$l"
-    # Only the `show-` shots: charging, no fault (`showcase_telemetry` in src/gui/mod.rs).
+    # Only the `show-` shots: charging, no fault (`showcase_telemetry` in src/gui/shots.rs).
     # The hero: the Overview (charging, balancing; its cards only) in front of the Cells, dark.
     shot "show-overview-light-$l" 880x400 "$tmp/front.png"
     shot "show-cells-dark-$l" 800x500 "$tmp/back.png"

@@ -10,7 +10,8 @@
 use super::edit::{Check, Edit, Stage, plain};
 use super::help;
 use super::i18n::Lang;
-use super::model::value_of;
+use super::model::{sent, value_of};
+use super::waiting;
 use super::theme::{self, Pal, bold, card, note, primary, tab, value};
 use eframe::egui::{self, Align, Color32, Frame, Layout, Margin, RichText, Stroke, vec2};
 use jkpulse::fields::{Block, Enc, FIELDS, Field, Guard, Kind, Place, Value, field};
@@ -179,12 +180,7 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
 pub(super) fn time_left(d: &Device) -> Option<f64> {
     let fresh = d.state == LinkState::Ready
         && d.telemetry_at.is_some_and(|a| a.elapsed() < FRESH_TELEMETRY);
-    let f = field("emergency_time_left")?;
-    let t = d.telemetry.as_ref().filter(|t| fresh && t.reports(f))?;
-    match f.read(t) {
-        Value::Num(n) => Some(n),
-        Value::Text(_) => None,
-    }
+    sent(d.telemetry.as_ref().filter(|_| fresh)?, "emergency_time_left")
 }
 
 pub(super) fn frame_of<'a>(
@@ -276,7 +272,7 @@ pub fn show(
 ) {
     let d = &hub.devices[i];
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
-        return note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
+        return waiting(ui, p, l);
     };
     let name = d.found.name.as_str();
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
@@ -826,5 +822,242 @@ mod tests {
         for s in [LinkState::Connecting, LinkState::Handshake, LinkState::Off, lost] {
             assert!(!should_reread(&s, false, old), "{s:?}");
         }
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod demo_tests {
+    use super::*;
+    use crate::gui::testing::*;
+
+    /// One write or command at a time in the window, its result closed before the next: a
+    /// sent command keeps every Edit from starting, a sent write every command; an unsent one
+    /// is replaced.
+    #[test]
+    fn one_lock_for_writes_and_commands() {
+        use settings::{Act, apply};
+        let mut hub = demo_hub();
+        let name = demo_found().name;
+        let delta = || demo_edit("balance_trigger_delta", "0.011");
+        let on = || demo_cmd("emergency_on", "", &name);
+        let key = |e: &Option<Edit>| e.as_ref().map(|e| e.key);
+        let mut edit = Some(on());
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("balance_trigger_delta"), "not sent: replaced");
+        let mut edit = Some(on());
+        apply(&mut hub, 0, &mut edit, Some(Act::Write));
+        assert!(matches!(edit.as_ref().unwrap().stage, Stage::Sent { .. }));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("emergency_on"), "a sent command");
+        let ok = jkpulse::hub::WriteState::Answered {
+            code: 0x6B,
+            status: jkpulse::frame::AckStatus::Accepted,
+            certain: true,
+        };
+        edit.as_mut().unwrap().on_write(&ok);
+        hub.devices[0].write = Some(ok);
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        assert_eq!(key(&edit), Some("emergency_on"), "answered, not closed");
+        apply(&mut hub, 0, &mut edit, Some(Act::Close));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(delta())));
+        apply(&mut hub, 0, &mut edit, Some(Act::Write));
+        assert!(matches!(edit.as_ref().unwrap().stage, Stage::Sent { .. }));
+        apply(&mut hub, 0, &mut edit, Some(Act::Start(on())));
+        assert_eq!(key(&edit), Some("balance_trigger_delta"), "a sent write");
+    }
+
+    /// A row's Edit does what the library's lock says of its field, on every firmware: what the
+    /// lock would drop without a word cannot be opened (START of issue 8: ten settings of 11.17).
+    #[test]
+    fn edit_opens_what_the_lock_lets_through() {
+        use jkpulse::fields::{Block, FIELDS, Value};
+        for (name, hub) in older_hubs().into_iter().chain([("the usual", demo_hub())]) {
+            let mut hub = hub;
+            for f in FIELDS.iter().filter(|f| f.write.is_some()) {
+                let d = &hub.devices[0];
+                let frame = if f.block == Block::Info { &d.info } else { &d.settings };
+                let now = f.read(frame.as_ref().expect("sent"));
+                // Any request of the field: one with a value it takes.
+                let value = match (&now, f.write.as_ref().and_then(|w| w.range)) {
+                    (Value::Num(_), Some((lo, _))) => Value::Num(lo),
+                    (Value::Text(_), _) => Value::Text("111111".into()),
+                    _ => Value::Num(1.0),
+                };
+                let r = f.request(&value).unwrap_or_else(|e| panic!("{}: {e:?}", f.key));
+                let (s, i) = (d.settings.as_deref(), d.info.as_deref());
+                let goes = jkpulse::guard::writable(&r, d.protocol, s, i).is_ok();
+                let mut edit = None;
+                let start = settings::Act::Start(Edit::new(0, f, &now));
+                settings::apply(&mut hub, 0, &mut edit, Some(start));
+                assert_eq!(edit.is_some(), goes, "{name}: {}", f.key);
+            }
+        }
+    }
+
+    /// M4: after a sure refusal nothing is read back by itself, not even a frame that comes
+    /// anyway (the page's own re-read); the user's Read back sends one 0x96 and the frame after
+    /// it is the read-back.
+    #[test]
+    fn read_back_after_a_sure_refusal_only_when_pressed() {
+        use jkpulse::frame::AckStatus::OutOfRange;
+        use jkpulse::hub::WriteState::Answered;
+        let refused = Answered { code: 0x06, status: OutOfRange, certain: true };
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        app.edit = Some(written(Some(refused), None));
+        let d = &mut app.hub.devices[0];
+        (d.write, d.answer_no, d.frame_no[0]) = (Some(refused), 7, 7);
+        app.feed();
+        app.hub.devices[0].frame_no[0] = 8; // a settings frame after the answer
+        app.feed();
+        assert_eq!(app.edit.as_ref().unwrap().stage, Stage::Refused(OutOfRange));
+        settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::ReadBack));
+        let sent = app.hub.devices[0].last_sent.take();
+        assert_eq!(sent, Some(jkpulse::frame::read_settings()), "one 0x96");
+        app.hub.devices[0].frame_no[0] = 9;
+        app.feed();
+        let back = jkpulse::fields::Value::Num(0.010);
+        let done = Stage::Done { read_back: back, matches: false };
+        assert_eq!(app.edit.as_ref().unwrap().stage, done);
+    }
+
+    /// Review Focus 1: an edit whose write was sent is never sent again, whatever its answer;
+    /// a new edit is.
+    #[test]
+    fn write_goes_once_per_edit() {
+        let mut hub = demo_hub();
+        let mut e = demo_edit("balance_trigger_delta", "0.011");
+        settings::write(&mut hub, &mut e);
+        assert!(hub.devices[0].last_sent.take().is_some());
+        let lost = jkpulse::hub::WriteState::Lost { code: 0x06 };
+        hub.devices[0].write = Some(lost);
+        e.on_write(&lost);
+        settings::write(&mut hub, &mut e);
+        assert_eq!((&e.stage, hub.devices[0].last_sent), (&Stage::Unknown, None));
+        let mut again = demo_edit("balance_trigger_delta", "0.011");
+        settings::write(&mut hub, &mut again);
+        assert!(hub.devices[0].last_sent.is_some(), "a new edit");
+    }
+
+    /// The Settings page draws every group, an edit of each kind and in each stage, in both
+    /// languages; and with no device or no frames.
+    #[test]
+    fn settings_page_draws_every_group_and_stage() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        let mut edits: Vec<Option<Edit>> = vec![None];
+        for (key, text) in [
+            ("cell_rcv", "3.620"),
+            ("emergency_duration", "10"),
+            ("device_name", "pack 1"),
+            ("heating", "2"),
+            ("discharge_utp", "-41"),
+            ("wire_resistance_03", "1.5"),
+            ("balance_trigger_delta", "x"),
+        ] {
+            edits.push(Some(demo_edit(key, text)));
+        }
+        edits.extend(stages().into_iter().map(|(_, w, back)| Some(written(w, back))));
+        let mut draw = |app: &mut App| {
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+        };
+        for lang in [Lang::Uk, Lang::En] {
+            app.lang = lang;
+            for g in settings::groups() {
+                (app.group, app.edit) = (g, None);
+                draw(&mut app);
+            }
+            for e in &edits {
+                app.group = e.as_ref().and_then(group_of).unwrap_or("Basic");
+                app.edit = e.clone();
+                draw(&mut app);
+            }
+        }
+        app.cur = None;
+        draw(&mut app);
+        (app.cur, app.hub.devices[0].settings) = (Some(0), None);
+        draw(&mut app);
+    }
+
+    /// Opening the Settings page reads the settings once (a 0x96 the demo hub records): not
+    /// again while it stays open, not when they are fresh, not while a request waits.
+    #[test]
+    fn settings_read_once_when_opened() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut open = |app: &mut App, page| {
+            app.page = page;
+            let mut out = ctx.run_ui(input.clone(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            app.hub.devices[0].last_sent.take()
+        };
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
+        let old = Instant::now().checked_sub(Duration::from_secs(11));
+        app.hub.devices[0].settings_at = old;
+        assert_eq!(open(&mut app, Page::Overview), None, "another page");
+        assert_eq!(open(&mut app, Page::Settings), Some(jkpulse::frame::read_settings()));
+        app.hub.devices[0].write = None; // answered (the demo hub answers nothing)
+        assert_eq!(open(&mut app, Page::Settings), None, "once per opening");
+        open(&mut app, Page::Overview);
+        app.hub.devices[0].settings_at = Some(Instant::now());
+        assert_eq!(open(&mut app, Page::Settings), None, "fresh settings");
+        open(&mut app, Page::Overview);
+        let d = &mut app.hub.devices[0];
+        (d.settings_at, d.write) = (old, Some(jkpulse::hub::WriteState::Sent { code: 0x06 }));
+        assert_eq!(open(&mut app, Page::Settings), None, "a request waits");
+    }
+
+    /// The send-time gate (the Write button's state may be a frame old): `settings::write`
+    /// sends nothing until the guards are met, then exactly one request.
+    #[test]
+    fn write_sends_nothing_until_the_guards_are_met() {
+        let mut hub = demo_hub();
+        // Whether `e` reached the hub; the demo hub answers nothing, so its slot is freed.
+        let sent = |e: &mut Edit, hub: &mut Hub| {
+            let before = e.stage.clone();
+            settings::write(hub, e);
+            let d = &mut hub.devices[0];
+            d.write = None;
+            let went = d.last_sent.take().is_some();
+            // Sent exactly when the edit moved on (from Editing to Sent).
+            assert_eq!(went, e.stage != before, "{}", e.key);
+            went
+        };
+        let warnings = |e: &Edit| {
+            e.check(&(*SETTINGS).into(), &(*INFO).into(), "JK-TEST", None).warnings
+        };
+        // Careful (cell count) and a warning (RCV above OVP; a Normal field out of range):
+        // nothing without the tick, one request with it.
+        let guarded = [("cell_count", "17"), ("cell_rcv", "3.7"), ("balance_trigger_delta", "1.5")];
+        for (key, text) in guarded {
+            let mut e = demo_edit(key, text);
+            assert!(!sent(&mut e, &mut hub), "{key} unticked");
+            let w = warnings(&e);
+            e.understand(true, &w);
+            assert!(sent(&mut e, &mut hub), "{key} ticked");
+            assert!(!sent(&mut e, &mut hub), "{key} once");
+        }
+        // Service: a wrong name, a device that advertises none, then the name.
+        let mut e = demo_edit("emergency_duration", "10");
+        e.understand(true, &[]);
+        e.typed_name = "JK-TES".into();
+        assert!(!sent(&mut e, &mut hub), "a wrong name");
+        hub.devices[0].found.name = String::new();
+        e.typed_name = String::new();
+        assert!(!sent(&mut e, &mut hub), "no advertised name");
+        hub.devices[0].found.name = "JK-TEST".into();
+        e.typed_name = "JK-TEST".into();
+        assert!(sent(&mut e, &mut hub), "the name");
+        // A value between two steps is never rounded to one.
+        let mut e = demo_edit("balance_trigger_delta", "0.0115");
+        e.understand(true, &[]);
+        assert!(!sent(&mut e, &mut hub), "0.0115 V");
     }
 }

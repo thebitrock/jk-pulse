@@ -171,12 +171,17 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
     }
 }
 
-/// The emergency start's time left from `d`'s telemetry while it is fresh (the link up,
-/// `Device::fresh`) and the BMS sends it; `None` otherwise: 0x6B's direction then cannot be told
-/// (`guard::toggle_ok`).
-pub(super) fn time_left(d: &Device) -> Option<f64> {
+/// `d`'s telemetry while it is fresh (the link up, `Device::fresh`): what a command is judged by
+/// (`Edit::check`) and the present readings a calibration replaces.
+pub(super) fn fresh(d: &Device) -> Option<&frame::Frame> {
     let fresh = d.state == LinkState::Ready && d.fresh();
-    sent(d.telemetry.as_ref().filter(|_| fresh)?, "emergency_time_left")
+    d.telemetry.as_ref().filter(|_| fresh)
+}
+
+/// The emergency start's time left from `fresh` telemetry, if the BMS sends it; `None` otherwise:
+/// 0x6B's direction then cannot be told (`guard::toggle_ok`).
+pub(super) fn time_left(d: &Device) -> Option<f64> {
+    sent(fresh(d)?, "emergency_time_left")
 }
 
 pub(super) fn frame_of<'a>(
@@ -236,7 +241,7 @@ fn listed(f: &Field, settings: &[u8; 300]) -> bool {
 pub fn write(hub: &mut Hub, e: &mut Edit) {
     let Some(d) = hub.devices.get(e.device) else { return };
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else { return };
-    let c = e.check(s, info, &d.found.name, time_left(d));
+    let c = e.check(s, info, &d.found.name, fresh(d));
     let (true, Ok(v)) = (c.can_write, &c.value) else { return };
     let Ok(req) = e.request(v.as_ref()) else { return };
     let before = e.field().map(|f| f.read(frame_of(f, s, info)));
@@ -368,7 +373,7 @@ pub(super) fn editing(
     act: &mut Option<Act>,
 ) {
     let Some(f) = e.field() else { return };
-    // A field's check reads no time left.
+    // A field's check reads no telemetry.
     let c = e.check(s, info, name, None);
     let was = f.read(frame_of(f, s, info));
     // A switch or a list is chosen, never typed. The value chosen stays in the list when a

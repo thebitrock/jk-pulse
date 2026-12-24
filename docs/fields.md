@@ -10,7 +10,7 @@ An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 1
 
 **The small line under an entry**, taken from the field table:
 
-- *a unit or a range*: what the firmware accepts, in the unit shown. A value outside it only gets a warning: the BMS is the judge.
+- *a unit or a range*: what the firmware accepts (for a calibration, what the JK app takes), in the unit shown. A value outside it only gets a warning: the BMS is the judge.
 - *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the consequence and asks for the tick "I understand"); *Service* (the device's name must be typed). *Not verified*: that write was not yet tried on a device.
 - *register* (the address of the value in the BMS, and the bit when the field is one bit of a word) and *code* (the JK02 write code).
 - *meaning*: how sure the text is. *Seen on a device*; *not checked on a device* (read from the firmware or the app); *not confirmed* (a guess, which the text says).
@@ -1829,17 +1829,17 @@ Cancels a running emergency start: it is the same code a second time (seen over 
 
 `voltage_calibration`
 
-Tells the BMS the true pack voltage, in mV, measured with a good meter on the battery's own terminals with no current flowing; the BMS rescales its voltage readings (new factor = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to +1.8 % from a factor of 2.995; the Status page's "Pack voltage calibration factor" shows yours. A wrong value gives wrong voltages to every protection. Over Bluetooth not tried.
+Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good meter on the battery's own terminals with no current flowing; the BMS rescales its voltage readings (new factor = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to +1.8 % from a factor of 2.995; the Status page's "Pack voltage calibration factor" shows yours. A wrong value gives wrong voltages to every protection. Over Bluetooth not tried.
 
-<sub>Service command, not verified · code 0x64 · meaning: seen on a device</sub>
+<sub>1000…200000 mV · Service command, not verified · code 0x64 · meaning: seen on a device</sub>
 
 ### Current calibration: the real current, mA (0 with no current)
 
 `current_calibration`
 
-Calibrates the current reading, in mA. With no current flowing, send 0 (or anything below 51) to set the zero point; under a known load, send the true current to set the gain, which must stay within ±20 % (from the firmware, not tried). The state of charge is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.
+Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5000. With no current flowing, send 0 (or anything below 51) to set the zero point; while current flows, that would make every later reading wrong. Under a known load, send the true current to set the gain, which must stay within ±20 % (from the firmware, not tried). The state of charge is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.
 
-<sub>Service command, not verified · code 0x67 · meaning: not checked on a device</sub>
+<sub>0…2000000 mA · Service command, not verified · code 0x67 · meaning: not checked on a device</sub>
 
 ### SOC calibration, %
 
@@ -1847,7 +1847,7 @@ Calibrates the current reading, in mA. With no current flowing, send 0 (or anyth
 
 Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's release notes). V19.30 answered "not supported" (seen on the bench), so on this firmware the state of charge cannot be set from outside: it corrects itself at the next full charge.
 
-<sub>Service command, not verified · code 0x6E · meaning: not checked on a device</sub>
+<sub>1…99 % · Service command, not verified · code 0x6E · meaning: not checked on a device</sub>
 
 ### SOH calibration, %
 
@@ -1855,7 +1855,7 @@ Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's r
 
 Sets the state of health, 50–100 %, on firmware V19.36 and later (the vendor's release notes call it battery capacity calibration). V19.30 answered "not supported" (seen on the bench).
 
-<sub>Service command, not verified · code 0x6F · meaning: not checked on a device</sub>
+<sub>50…100 % · Service command, not verified · code 0x6F · meaning: not checked on a device</sub>
 
 ### Cycle capacity calibration, mAh
 
@@ -1863,7 +1863,7 @@ Sets the state of health, 50–100 %, on firmware V19.36 and later (the vendor's
 
 By the JK app's label ("CycleCapacity Cal."), it writes the total charged capacity counter, in mAh; the vendor's release notes for V19.36 mention "cycle capacity writing". Which counter it sets is not confirmed, and the jkbms docs list the code among the service functions not to use. V19.30 answered "not supported", and the counters stayed as they were (seen on the bench).
 
-<sub>Service command, not verified · code 0x70 · meaning: not confirmed</sub>
+<sub>0…20000000 mAh · Service command, not verified · code 0x70 · meaning: not confirmed</sub>
 
 ### Heater test
 

@@ -2,7 +2,7 @@
 //! by name: the rules the CLI and the window share.
 
 use crate::bt::Found;
-use crate::fields::{Block, Command, FIELDS, Field, Guard, Warning, listed};
+use crate::fields::{Block, Command, FIELDS, Field, Guard, Warning};
 use crate::frame::Request;
 use crate::proto::{Protocol, Unknown};
 
@@ -94,8 +94,8 @@ pub fn writable(
 pub enum Missing {
     /// The field is read only.
     ReadOnly,
-    /// A Careful field (`careful`), a write with a warning, or a command this BMS does not list:
-    /// the user confirms this key.
+    /// A Careful field (`careful`), or a write or a command with a warning: the user confirms
+    /// this key.
     Confirm { careful: bool },
     /// A Service action: the device's advertised name, typed by the user.
     Name,
@@ -135,19 +135,19 @@ pub fn toggle_ok(key: &str, left: Option<f64>) -> Result<(), Toggle> {
 }
 
 /// Whether command `c` may go: the emergency start's direction (`toggle_ok` with `left`) first;
-/// then a code this BMS does not list in its command map (`info`) needs `confirm` to be the
-/// command's key (it may answer "not supported": a warning, not a refusal); then, a Service
-/// action as every command is, `service` must be `name`, the device's advertised name.
+/// then any of its `warnings` (`Command::warnings`: a code this BMS does not list, a value that
+/// cannot be right) needs `confirm` to be the command's key; then, a Service action as every
+/// command is, `service` must be `name`, the device's advertised name.
 pub fn command_ok(
     c: &Command,
-    info: &[u8; 300],
+    warnings: &[Warning],
     left: Option<f64>,
     confirm: Option<&str>,
     service: Option<&str>,
     name: &str,
 ) -> Result<(), Missing> {
     toggle_ok(c.key, left).map_err(Missing::Toggle)?;
-    if !listed(info, c.code) && confirm != Some(c.key) {
+    if !warnings.is_empty() && confirm != Some(c.key) {
         return Err(Missing::Confirm { careful: false });
     }
     service_ok(service, name)
@@ -281,13 +281,13 @@ mod tests {
     }
 
     /// The window's and the CLI's one rule for a command: 0x6B's direction by the time left,
-    /// the confirmation of a code this BMS does not list, the name.
+    /// the confirmation of any warning, a code this BMS does not list included, the name.
     #[test]
     fn command_rules() {
-        let info: &[u8; 300] = include_bytes!("../tests/vectors/v19.30-info.bin");
+        let info = crate::frame::Frame::from(frame("v19.30-info"));
         let ok = |k, left, confirm, service| {
             let c = crate::fields::command(k).unwrap();
-            command_ok(c, info, left, confirm, service, "JK-01")
+            command_ok(c, &c.warnings(None, &info, None), left, confirm, service, "JK-01")
         };
         let name = Some("JK-01");
         // 0x6B (listed on V19.30) may toggle: On only while it does not run, Off only while it
@@ -310,8 +310,22 @@ mod tests {
         assert_eq!(ok("restart", None, Some("restart"), None), Err(Missing::Name));
         assert_eq!(ok("restart", None, Some("restart"), Some("JK-02")), Err(Missing::Name));
         let c = crate::fields::command("restart").unwrap();
-        let nameless = command_ok(c, info, None, Some("restart"), Some(""), "");
+        let nameless = command_ok(c, &[], None, Some("restart"), Some(""), "");
         assert_eq!(nameless, Err(Missing::NoName));
+        // A value with a warning, of a command this BMS lists: the same.
+        let calibrate = |ma: f64, confirm, service| {
+            let c = crate::fields::command("current_calibration").unwrap();
+            let warnings = c.warnings(Some(&crate::fields::Value::Num(ma)), &info, None);
+            command_ok(c, &warnings, None, confirm, service, "JK-01")
+        };
+        let key = Some("current_calibration");
+        for ma in [5.0, 4e9] {
+            assert_eq!(calibrate(ma, None, name), unlisted, "{ma}");
+            assert_eq!(calibrate(ma, Some("restart"), name), unlisted, "{ma}");
+            assert_eq!(calibrate(ma, key, None), Err(Missing::Name), "{ma}");
+            assert_eq!(calibrate(ma, key, name), Ok(()), "{ma}");
+        }
+        assert_eq!(calibrate(5000.0, None, name), Ok(()));
         // The direction rule alone: any other command goes.
         assert_eq!(toggle_ok("restart", None), Ok(()));
         assert_eq!(toggle_ok("emergency_on", Some(0.4)), Err(Toggle::Running));

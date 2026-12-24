@@ -125,6 +125,9 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
         }
     } else {
         let c = command(key)?;
+        if let Some((lo, hi)) = c.range.filter(|_| writes) {
+            out.push(format!("{lo}…{hi} {}", if uk { unit_uk(c.unit) } else { c.unit }));
+        }
         let mut what = t("Service command", "службова команда").to_string();
         if writes && !c.verified {
             what += t(", not verified", ", не перевірено");
@@ -324,8 +327,9 @@ pub fn reference_markdown(uk: bool) -> String {
          some readings and settings, firmware 10 and older and the active balancers more still. \
          JK Pulse shows only what the device sends: [which devices send what](devices.md).\n\n\
          **The small line under an entry**, taken from the field table:\n\n\
-         - *a unit or a range*: what the firmware accepts, in the unit shown. A value outside \
-         it only gets a warning: the BMS is the judge.\n\
+         - *a unit or a range*: what the firmware accepts (for a calibration, what the JK app \
+         takes), in the unit shown. A value outside it only gets a warning: the BMS is the \
+         judge.\n\
          - *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the \
          consequence and asks for the tick \"I understand\"); *Service* (the device's name must \
          be typed). *Not verified*: that write was not yet tried on a device.\n\
@@ -351,8 +355,9 @@ pub fn reference_markdown(uk: bool) -> String {
          без частини показників і налаштувань, а прошивка 10 і старіші та активні балансири — ще \
          менше. JK Pulse показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
          **Малий рядок під записом** береться з таблиці полів:\n\n\
-         - *одиниця або межі*: що приймає прошивка, в одиниці, яку показано. Значення поза \
-         межами лише викликає попередження: суддя — BMS.\n\
+         - *одиниця або межі*: що приймає прошивка (для калібрування — що приймає застосунок \
+         JK), в одиниці, яку показано. Значення поза межами лише викликає попередження: суддя — \
+         BMS.\n\
          - *лише читання* або рівень захисту запису: *звичайний*; *обережний* (вікно показує \
          наслідок і просить позначку «Я розумію»); *службовий* (потрібно ввести назву \
          пристрою). *Не перевірено*: цей запис ще не пробували на пристрої.\n\
@@ -1844,28 +1849,33 @@ static TABLE: &[(&str, Help)] = &[
          залишок упав до 0). Вікно пропонує його, лише поки залишок більший за 0, бо на \
          зупиненому він міг би запустити пуск. Через Bluetooth не випробовували.")),
     ("voltage_calibration", h(V, "register-map 5 (0x1600); device-behaviour 11; article voltCal",
-        "Tells the BMS the true pack voltage, in mV, measured with a good meter on the battery's \
-         own terminals with no current flowing; the BMS rescales its voltage readings (new factor \
-         = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so \
-         only a small correction is possible: about −1.5 % to +1.8 % from a factor of 2.995; the \
-         Status page's \"Pack voltage calibration factor\" shows yours. A wrong value gives wrong \
-         voltages to every protection. Over Bluetooth not tried.",
-        "Повідомляє BMS справжню напругу батареї, у мВ, виміряну добрим мультиметром на клемах \
-         самої батареї без струму; BMS змінює масштаб своїх вимірів напруги (новий коефіцієнт = \
-         старий × справжня ÷ виміряна). Результат поза 2.95–3.05 вона відхиляє (перевірено на \
-         пристрої), тож можлива лише мала поправка: приблизно від −1.5 % до +1.8 % при \
-         коефіцієнті 2.995; ваш показує рядок «Коефіцієнт калібрування напруги» на сторінці \
-         «Стан». Хибне значення дає хибні напруги всім захистам. Через Bluetooth не \
+        "Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good \
+         meter on the battery's own terminals with no current flowing; the BMS rescales its \
+         voltage readings (new factor = old × true ÷ measured). It refuses a result outside \
+         2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to \
+         +1.8 % from a factor of 2.995; the Status page's \"Pack voltage calibration factor\" \
+         shows yours. A wrong value gives wrong voltages to every protection. Over Bluetooth not \
+         tried.",
+        "Повідомляє BMS справжню напругу батареї, у мВ (53.2 В — це 53200), виміряну добрим \
+         мультиметром на клемах самої батареї без струму; BMS змінює масштаб своїх вимірів \
+         напруги (новий коефіцієнт = старий × справжня ÷ виміряна). Результат поза 2.95–3.05 вона \
+         відхиляє (перевірено на пристрої), тож можлива лише мала поправка: приблизно від −1.5 % \
+         до +1.8 % при коефіцієнті 2.995; ваш показує рядок «Коефіцієнт калібрування напруги» на \
+         сторінці «Стан». Хибне значення дає хибні напруги всім захистам. Через Bluetooth не \
          випробовували.")),
     ("current_calibration", h(E, "register-map 5 (0x1606); device-behaviour 11; article currCal",
-        "Calibrates the current reading, in mA. With no current flowing, send 0 (or anything \
-         below 51) to set the zero point; under a known load, send the true current to set the \
-         gain, which must stay within ±20 % (from the firmware, not tried). The state of charge \
-         is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.",
-        "Калібрує показ струму, у мА. Без струму надішліть 0 (або будь-що менше за 51), щоб \
-         задати нуль; під відомим навантаженням — справжній струм, щоб задати коефіцієнт, який \
-         має лишатися в межах ±20 % (з прошивки, не випробувано). Рівень заряду рахується саме з \
-         цього показу: калібруйте лише за надійними струмовими кліщами або шунтом.")),
+        "Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5000. \
+         With no current flowing, send 0 (or anything below 51) to set the zero point; while \
+         current flows, that would make every later reading wrong. Under a known load, send the \
+         true current to set the gain, which must stay within ±20 % (from the firmware, not \
+         tried). The state of charge is counted from this reading: calibrate only with a \
+         trustworthy clamp meter or shunt.",
+        "Калібрує показ струму, у мА, а не в амперах, як у застосунку JK: 5 А — це 5000. Без \
+         струму надішліть 0 (або будь-що менше за 51), щоб задати нуль; поки струм тече, це \
+         зробило б хибними всі подальші покази. Під відомим навантаженням — справжній струм, щоб \
+         задати коефіцієнт, який має лишатися в межах ±20 % (з прошивки, не випробувано). Рівень \
+         заряду рахується саме з цього показу: калібруйте лише за надійними струмовими кліщами \
+         або шунтом.")),
     ("soc_calibration", h(E,
         "register-map 5 (0x1630); device-behaviour 2.2; bluetooth-jk02 6.6; bench 2026-12-21",
         "Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's release \
@@ -2026,6 +2036,11 @@ mod tests {
         assert!(f("device_address", false).starts_with("write: Careful, not verified · register"));
         assert!(f("restart", false).starts_with("Service command, not verified · code 0x66"));
         assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service, not"));
+        // A calibration: its range as a field's.
+        let ma = f("current_calibration", false);
+        assert!(ma.starts_with("0…2000000 mA · Service command, not verified · code 0x67"), "{ma}");
+        let ma = f("current_calibration", true);
+        assert!(ma.starts_with("0…2000000 мА · службова команда, не перевірено · код"), "{ma}");
         assert_eq!(facts("nope", false), None);
         // A device that is only read: the unit and the meaning.
         let bare = |k, uk| facts_for(k, uk, false).unwrap();

@@ -11,7 +11,8 @@ paths:
 
 - `FIELDS`: every value of frames 1 / 2 / 3 with its address, kind, scale, unit, `(en, uk)` label and
   group (the settings groups in the JK app's order); a writable one has `Write { code, enc, guard, range,
-  verified }`. `COMMANDS`: the Service commands. Sources: the jkbms docs' `register-map.md` and
+  verified }`. `COMMANDS`: the Service commands; a calibration has a `range` (the JK app's) and the
+  `reading` it corrects, of which its unit is one step. Sources: the jkbms docs' `register-map.md` and
   `bluetooth-jk02.md`, plus the JK app 6.3.01 for what the docs lack (cited per entry).
 - `Guard`: Normal; Careful `{ why }` (the consequence in red and the «Я розумію / I understand» tick);
   Service `{ why }` (the device's advertised name typed). Passcode and cell-count writes are Careful by the
@@ -23,14 +24,17 @@ paths:
   command map does not list, above the board's `max_cells`, a wire slot past the cell count, a protocol
   value the port's bitmap does not offer (`NotOffered`). Any warning needs the same tick / `--confirm KEY`; the tick belongs to the set of warnings
   it was given under (a new Info frame that changes them takes it back).
+- `Command::warnings` gives the same `Warning`s: out of range, a code not listed, and `ZeroPoint`: 0x67 with 0
+  to 50 mA while more than 0.5 A flows, either way, or while no fresh telemetry says what flows (`None`). That
+  text has no live number: the tick would fall off with every frame. `Command::compared` is the line shown
+  before a calibration goes, in both languages: "5 mA = 0.005 A, now 5.020 A".
 - `RULES` is the one source of an order between settings, with its places' `(en, uk)` names: a new rule there
   gives the warning and the line under the group's title (`rules`). A field stands in one rule only.
 - What is typed becomes a value in one place, for the CLI and the window: `Field::parse` and
   `Command::parse`, both through `number`. It takes `−`, `,` and the unit as `unit` or `unit_uk` writes it;
   any other unit is refused with the expected one named, never converted. A command's `unit` is the one its
   label names (a test holds it). A read only field says so before its value is looked at.
-- A command's value is whole and, unlike a field's, not shown before it goes: `Command::parse` refuses a `,`
-  or `.` in it (`53,000 mV` would go as 53 mV).
+- A command's value is whole: `Command::parse` refuses a `,` or `.` in it (`53,000 mV` would go as 53 mV).
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
 - `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,
@@ -58,8 +62,8 @@ paths:
 ## `guard.rs`
 
 - The rules both the CLI and the window call (one source, ruling P2): `guard_ok` (Careful / warnings),
-  `service_ok` (the name typed exactly, no trimming), `command_ok` (a command: Service name, the tick for an
-  unlisted code), `toggle_ok`, `pick` (one device by name; a name heard twice is refused by the CLI).
+  `service_ok` (the name typed exactly, no trimming), `command_ok` (a command: Service name, the tick for any
+  of `Command::warnings`), `toggle_ok`, `pick` (one device by name; a name heard twice is refused by the CLI).
 - `writable` is the lock, before every other rule and with no flag or tick round it: reads (0x96, 0x97) go to
   any device, the rest only to one known to speak JK02_32S, and a write only if the device reports every field
   of its code (0x23 is all the wires), judged with its frames. `Closed::text(uk)` is the reason in words.

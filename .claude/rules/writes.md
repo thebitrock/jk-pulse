@@ -18,9 +18,10 @@ that pin them.
   Accepted / Unsure (an answer that may be another request's) / Refused / NoAnswer / Unknown → Done (the
   value read back; final, later frames do not change it).
 - Every write and command, on every page (Settings, Device, Service), reaches `Hub::send` through
-  `settings::write`, which calls `Edit::check` with the device's current frames at send time. That check is
-  the real gate: the button's state lags one frame. Never add a second send path; the Device and Service
-  pages build an `Act` and call `settings::apply`.
+  `settings::write`, which calls `Edit::check` with the device's current frames at send time, the telemetry
+  only while it is fresh (`settings::fresh`; a command is judged by it). That check is the real gate: the
+  button's state lags one frame. Never add a second send path; the Device and Service pages build an `Act`
+  and call `settings::apply`.
 - The guards come from the library (`guard.rs`), never a copy: Careful and any warning need the tick;
   Service needs the advertised name typed exactly; a command needs `command_ok` and, for 0x6B,
   `toggle_ok`. A switch or an enumeration is chosen from `Field::choices`, never typed, and the choice
@@ -67,4 +68,6 @@ that pin them.
   command map lacks it (a warning, never a refusal). 0x6D and 0x70 stay offered (the user's decision,
   2026-12-21), behind the name and the tick; V19.30 answered "not supported" to both.
 - Calibration rows show the present reading beside the input (pack voltage mV, current mA, SOC, SOH,
-  cycle capacity mAh).
+  cycle capacity mAh), «—» when it is not fresh, and under it, before Run, what goes in the large unit too:
+  "Will be sent: 5 mA = 0.005 A, now 5.020 A" (`Command::compared`, the CLI's line). A value out of its range
+  and a zero point set under load need the tick (`fields.md`).

@@ -92,7 +92,8 @@ An older BMS and an older firmware send only a part of the field table; the rest
   `every_text_has_enough_contrast` (`theme.rs`) holds the list of pairs in use, egui's own included (field,
   hint, selected text, hover): a new pair of colours goes into it. A main button's text is `Pal::on_accent`
   (white; dark in the dark theme). egui's selection fill stays its own: the accent was unreadable behind
-  selected text.
+  selected text. The chart axes' `label_spacing` is one number, not egui_plot's range: it
+  fades the numbers inside the range (`no_text_of_the_charts_is_faded`).
 - Corner radii, nested (the user, 2026-12-21): cards 12, tabs and buttons 8, pills / chips / small buttons
   6; the own frame's window buttons stay round.
 - A tab never changes size or text position when selected, hovered, pressed or focused: every tab reserves

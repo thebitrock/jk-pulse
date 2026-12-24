@@ -383,8 +383,8 @@ pub fn big_value(
     });
 }
 
-/// The page's main button (Write, Search…): the accent fill, bold `on_accent` text; off unless `on`,
-/// `why` on hover then; true when clicked.
+/// The page's main button (Write, Search…): the accent fill, bold `on_accent` text; off unless
+/// `on`, `why` on hover then; true when clicked.
 pub fn primary(ui: &mut egui::Ui, p: Pal, text: &str, on: bool, why: Option<&str>) -> bool {
     let t = RichText::new(text).size(14.5).family(bold()).color(p.on_accent);
     let b = egui::Button::new(t).fill(p.accent).corner_radius(R_BUTTON);
@@ -624,6 +624,7 @@ mod tests {
                 ("red on a card", p.danger, p.card),
                 ("red on a grey pill", p.danger, p.grey_bg),
                 ("in a field", v.widgets.inactive.text_color(), v.text_edit_bg_color()),
+                ("a chart's axis", v.text_color(), p.card),
                 ("a field's hint", v.weak_text_color(), v.text_edit_bg_color()),
                 ("selected text", v.selection.stroke.color, v.selection.bg_fill),
                 ("a hover's text", v.text_color(), v.window_fill),

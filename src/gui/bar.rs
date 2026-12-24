@@ -280,8 +280,8 @@ pub(super) fn link_words(p: Pal, l: Lang, s: &LinkState) -> (egui::Color32, &'st
     }
 }
 
-/// A device's RSSI at the search, in the muted grey: it is not updated while connected (M7), and the hover
-/// says so.
+/// A device's RSSI at the search, in the muted grey: it is not updated while connected (M7),
+/// and the hover says so.
 pub(super) fn signal(ui: &mut egui::Ui, p: Pal, l: Lang, r: i16) {
     let t = RichText::new(rssi(l, r)).size(13.0).color(p.muted);
     let at = l.t(

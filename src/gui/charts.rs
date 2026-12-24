@@ -8,7 +8,9 @@ use super::settings::button;
 use super::theme::{GAP, Pal, bold, card, note, pill, primary};
 use super::waiting;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, pos2, vec2};
-use egui_plot::{GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints};
+use egui_plot::{
+    AxisHints, GridInput, GridMark, HLine, HoverPosition, Line, LineStyle, Plot, PlotPoints,
+};
 use std::sync::{Arc, OnceLock};
 use jkpulse::hub::{Device, HISTORY_KEYS, LinkState, Sample};
 use std::collections::VecDeque;
@@ -313,6 +315,12 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
             }
             HoverPosition::Elsewhere { .. } => None,
         };
+        // egui_plot fades a number whose neighbour is nearer than the range's end, below the
+        // contrast of small text: the range is its default's start alone, the same numbers shown.
+        let x_axis = AxisHints::new_x().label_spacing(60.0..=60.0);
+        let x_axis = x_axis.formatter(move |m, _| ago(l, m));
+        let y_axis = AxisHints::new_y().label_spacing(20.0..=20.0).min_thickness(Y_AXIS);
+        let y_axis = y_axis.formatter(|m, _| tick(m));
         let plot = Plot::new(("chart", k))
             .height(if last { 132.0 } else { 104.0 })
             .show_background(false)
@@ -324,13 +332,12 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
             .allow_double_click_reset(false)
             .allow_axis_zoom_drag(false)
             .sense(Sense::hover())
-            .y_axis_min_width(Y_AXIS)
             .grid_color(p.border)
             .grid_fade(0.0)
             .x_grid_spacer(minutes)
             .y_grid_spacer(steps)
-            .x_axis_formatter(move |m, _| ago(l, m))
-            .y_axis_formatter(|m, _| tick(m))
+            .custom_x_axes(vec![x_axis])
+            .custom_y_axes(vec![y_axis])
             .label_formatter(hover)
             .link_cursor(group, [true, false]);
         plot.show(ui, |pu| {
@@ -527,6 +534,43 @@ mod tests {
     fn history(now: Instant, v: &[f32], at: &[u64]) -> VecDeque<Sample> {
         let s = |(&x, &t): (&f32, &u64)| Sample { t: now - Duration::from_secs(t), v: [x; 8] };
         v.iter().zip(at).map(s).collect()
+    }
+
+    /// The axes' numbers are never faded: egui_plot's own fade takes them below the contrast of
+    /// small text (#41; the colours themselves: `theme`'s test).
+    #[cfg(debug_assertions)]
+    #[test]
+    fn no_text_of_the_charts_is_faded() {
+        use crate::gui::testing::*;
+        fn faded(s: &egui::Shape, out: &mut (usize, Vec<String>)) {
+            match s {
+                egui::Shape::Vec(v) => v.iter().for_each(|s| faded(s, out)),
+                egui::Shape::Text(t) => {
+                    out.0 += 1;
+                    let pale = |c: Color32| c != Color32::PLACEHOLDER && c.a() < 255;
+                    if t.galley.job.sections.iter().any(|x| pale(x.format.color)) {
+                        out.1.push(t.galley.text().to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        crate::gui::theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Charts, demo_hub(), Some(0));
+        app.hub.devices[0].history = crate::gui::shots::demo_history(Instant::now());
+        let mut frame = eframe::Frame::_new_kittest();
+        let screen = Some(egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 860.0)));
+        let mut got = (0, Vec::new());
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: screen, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            got = (0, Vec::new());
+            out.shapes.iter().for_each(|s| faded(&s.shape, &mut got));
+        }
+        assert!(got.0 > 20, "the charts are drawn: {} texts", got.0);
+        assert!(got.1.is_empty(), "faded: {:?}", got.1);
     }
 
     /// A line breaks where a value is absent (NaN, no sensor) and at a gap in the frames (a lost

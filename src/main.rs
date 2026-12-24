@@ -47,7 +47,9 @@ const USAGE: &str = "usage:
                                         send a command (`clock` with no VALUE: now);
                                         emergency_on / emergency_off print the time left
                                         first and go only while it is 0 / above 0 (0x6B may
-                                        toggle: a second one may cancel a running start)
+                                        toggle: a second one may cancel a running start);
+                                        a calibration is shown first, beside the reading it
+                                        replaces: `5 mA = 0.005 A, now 5.020 A`
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
@@ -60,8 +62,9 @@ VALUE: `,` or `.` as the decimal point, `-` or `−` for a minus. The unit may f
 --csv FILE      a new file, made with its first row: an existing one is refused, never overwritten.
                 An empty cell: the BMS does not send that value; NA: a temperature sensor that is
                 not connected
---confirm KEY   needed by a Careful field, by any write with a warning and by a command this
-                BMS does not list
+--confirm KEY   needed by a Careful field and by any write or command with a warning: a value
+                outside the range, a code this BMS does not list, the zero point of the current
+                set (0 to 50 mA) while current flows
 --service NAME  the device's advertised name: needed by a Service field and by every command
 What can be changed: set and cmd work on a BMS that speaks JK02_32S (firmware 11 and newer), and
 set only on a field it sends. An older one (JK02_24S, JK04) is only read: whatever the flags, set
@@ -891,49 +894,56 @@ fn cmd(
         _ => command_request(c, v.as_ref()),
     };
     request()?;
-    // 0x6B may toggle: its time left first, from this link's telemetry.
+    // This link's telemetry first: 0x6B may toggle and goes by its time left, a calibration is
+    // judged and shown beside the reading it replaces.
     let need: &[Block] = match c.code {
         0x6B => &[Block::Info, Block::Telemetry],
+        _ if c.reading.is_some() => &[Block::Info, Block::Telemetry],
         _ => &[Block::Info],
     };
     let mut d = connect_ready(radio, name, need, true)?;
-    cmd_on(&mut d, out, c, request, confirm, service)
+    cmd_on(&mut d, out, c, v.as_ref(), request, confirm, service)
 }
 
-/// `cmd` on a device that is ready: the lock first, then the guards, then `request` of `c`.
+/// `cmd` on a device that is ready: the lock first, then the guards, then `request` of `c` with
+/// `v`, its value as typed.
 fn cmd_on(
     d: &mut Dev,
     out: Out,
     c: &Command,
+    v: Option<&Value>,
     request: impl Fn() -> Result<Request, String>,
     confirm: Option<&str>,
     service: Option<&str>,
 ) -> Result<(), String> {
     d.may_send(&request()?)?;
-    let left = d.frame(Block::Telemetry).and_then(|t| match field("emergency_time_left")?.read(t) {
-        Value::Num(n) => Some(n),
-        Value::Text(_) => None,
-    });
-    let info = d.read(Block::Info)?;
-    let (lines, ok) = before_cmd(c, info, left, confirm, service, &d.found.name);
+    let frames = (d.read(Block::Info)?, d.frame(Block::Telemetry));
+    let (lines, ok) = before_cmd(c, v, frames, confirm, service, &d.found.name);
     lines.into_iter().for_each(&mut *out);
     ok?;
     d.send(out, request()?, None)
 }
 
-/// What `cmd` prints before it sends `c`, judged with the info frame and, for the emergency
-/// start, its time left (`left`): the label, the time left, the warning and note; and whether
-/// it may send: the window's rules (`command_ok`), `Err` with the flag that is missing or why
-/// it cannot go.
+/// What `cmd` prints before it sends `c` with `v`, judged with the frames read (`info`,
+/// `telemetry`): the label, a calibration's value beside the reading it replaces, the emergency
+/// start's time left, every warning, the note; and whether it may send: the window's rules
+/// (`command_ok`), `Err` with the flag that is missing or why it cannot go.
 fn before_cmd(
     c: &Command,
-    info: &[u8; 300],
-    left: Option<f64>,
+    v: Option<&Value>,
+    (info, telemetry): (&Frame, Option<&Frame>),
     confirm: Option<&str>,
     service: Option<&str>,
     name: &str,
 ) -> (Vec<String>, Result<(), String>) {
+    let left = telemetry.and_then(|t| match field("emergency_time_left")?.read(t) {
+        Value::Num(n) => Some(n),
+        Value::Text(_) => None,
+    });
+    let warnings = c.warnings(v, info, telemetry);
     let mut lines = vec![format!("{}: {}", c.key, c.label.0)];
+    let compared = v.and_then(|v| c.compared(v, telemetry, false));
+    lines.extend(compared.map(|x| format!("to send: {x}")));
     if c.code == 0x6B {
         let left = match left {
             None => "unknown".into(),
@@ -942,18 +952,13 @@ fn before_cmd(
         };
         lines.push(format!("time left: {left}"));
     }
-    if !fields::listed(info, c.code) {
-        let code = c.code;
-        lines.push(format!(
-            "warning: code 0x{code:02X} is not listed by this BMS: it may answer not supported"
-        ));
-    }
+    lines.extend(warnings.iter().map(|x| format!("warning: {}", x.text(false))));
     if !c.verified {
         lines.push("note: this command is not verified on a device yet".into());
     }
-    let ok = command_ok(c, info, left, confirm, service, name).map_err(|m| match m {
+    let ok = command_ok(c, &warnings, left, confirm, service, name).map_err(|m| match m {
         Missing::Confirm { .. } => {
-            format!("not sent: a command this BMS does not list needs --confirm {}", c.key)
+            format!("not sent: a command with a warning needs --confirm {}", c.key)
         }
         m => needs(m, c.key, name),
     });
@@ -1454,35 +1459,39 @@ mod tests {
     /// not list; the name.
     #[test]
     fn cmd_follows_the_windows_guards() {
-        let info: [u8; 300] = *include_bytes!("../tests/vectors/v19.30-info.bin");
+        let info = Frame::from(vectors("v19.30")[2]);
         let c = |k| fields::command(k).unwrap();
         let name = Some("JK-TEST");
-        let before = |k, left, confirm| before_cmd(c(k), &info, left, confirm, name, "JK-TEST");
-        let (lines, ok) = before("emergency_on", Some(754.0), None);
+        let before = |k, left: Option<u16>, confirm| {
+            let t = left.map(|s| Frame::from(with_time_left(s)[1]));
+            before_cmd(c(k), None, (&info, t.as_ref()), confirm, name, "JK-TEST")
+        };
+        let (lines, ok) = before("emergency_on", Some(754), None);
         assert_eq!(lines[1], "time left: 754 s", "{lines:?}");
         let e = ok.unwrap_err();
         assert!(e.starts_with("not sent: the emergency start is running"), "{e}");
         assert!(e.contains("emergency_off"), "{e}");
-        let (lines, ok) = before("emergency_off", Some(0.0), Some("emergency_off"));
+        let (lines, ok) = before("emergency_off", Some(0), Some("emergency_off"));
         assert_eq!(lines[1], "time left: 0 s (not running)", "{lines:?}");
         assert!(ok.unwrap_err().starts_with("not sent: the emergency start is not running"));
         let (lines, ok) = before("emergency_on", None, None);
         assert_eq!(lines[1], "time left: unknown", "{lines:?}");
         assert!(ok.unwrap_err().contains("time left is unknown"));
-        assert_eq!(before("emergency_on", Some(0.0), None).1, Ok(()));
-        assert_eq!(before("emergency_off", Some(754.0), None).1, Ok(()));
+        assert_eq!(before("emergency_on", Some(0), None).1, Ok(()));
+        assert_eq!(before("emergency_off", Some(754), None).1, Ok(()));
         // 0x66 is not listed on V19.30: a warning, then `--confirm restart`.
         let (lines, ok) = before("restart", None, None);
-        let warned = "warning: code 0x66 is not listed by this BMS: it may answer not supported";
+        let warned =
+            "warning: Code 0x66 is not listed by this BMS: it may answer \"not supported\"";
         assert!(lines.iter().any(|l| l == warned), "{lines:?}");
         assert!(lines.iter().all(|l| !l.starts_with("time left")), "{lines:?}");
-        let need = "not sent: a command this BMS does not list needs --confirm restart";
+        let need = "not sent: a command with a warning needs --confirm restart";
         assert_eq!(ok, Err(need.into()));
         assert_eq!(before("restart", None, Some("cell_ovp")).1, Err(need.into()));
         assert_eq!(before("restart", None, Some("restart")).1, Ok(()));
         // The name, as before.
         let c = c("restart");
-        let ok = before_cmd(c, &info, None, Some("restart"), None, "JK-TEST").1;
+        let ok = before_cmd(c, None, (&info, None), Some("restart"), None, "JK-TEST").1;
         let need = "not sent: a Service action needs the name: --service \"JK-TEST\"";
         assert_eq!(ok, Err(need.into()));
     }
@@ -1751,7 +1760,7 @@ mod tests {
         let restart = "restart: Restart the BMS";
         let careful = "a Careful field needs --confirm cell_ovp";
         let warned = "a write with a warning needs --confirm balance_trigger_delta";
-        let unlisted = "a command this BMS does not list needs --confirm restart";
+        let unlisted = "a command with a warning needs --confirm restart";
         let name = "a Service action needs the name: --service \"JK-TEST\"";
         for (line, shows, why) in [
             ("set JK-TEST cell_ovp 3.65", ovp, careful),
@@ -1812,11 +1821,7 @@ mod tests {
     /// The emergency start goes only the way its time left says, read from this link's telemetry.
     #[test]
     fn the_emergency_start_goes_by_the_time_left() {
-        let stopped = vectors("v19.30");
-        let mut running = stopped;
-        let at = byte(Block::Telemetry, field("emergency_time_left").unwrap().addr);
-        running[1][at..at + 2].copy_from_slice(&754u16.to_le_bytes());
-        running[1] = sealed(running[1]);
+        let (stopped, running) = (with_time_left(0), with_time_left(754));
         for (key, frames, left, refused) in [
             ("emergency_on", running, "754 s", Some("the emergency start is running")),
             ("emergency_off", running, "754 s", None),
@@ -1836,6 +1841,59 @@ mod tests {
                     assert_eq!(sent, [], "{key}, {left}");
                 }
             }
+        }
+    }
+
+    /// The V19.30 vectors with `raw` in the telemetry field `key`.
+    fn with_reading(key: &str, raw: &[u8]) -> Frames {
+        let mut frames = vectors("v19.30");
+        let at = byte(Block::Telemetry, field(key).unwrap().addr);
+        frames[1][at..at + raw.len()].copy_from_slice(raw);
+        frames[1] = sealed(frames[1]);
+        frames
+    }
+
+    /// The V19.30 vectors with the emergency start's time left, `s` seconds.
+    fn with_time_left(s: u16) -> Frames {
+        with_reading("emergency_time_left", &s.to_le_bytes())
+    }
+
+    /// The V19.30 vectors with `amps` flowing.
+    fn with_current(amps: f64) -> Frames {
+        with_reading("pack_current", &((amps * 1000.0).round() as i32).to_le_bytes())
+    }
+
+    /// 5 for the 5 A on the meter would go as 5 mA and set the zero point under load: it is shown
+    /// in A beside the current it replaces, and not sent without `--confirm KEY`.
+    #[test]
+    fn a_calibration_that_cannot_be_right_needs_confirm() {
+        let zero = "warning: 0 to 50 mA sets the zero point";
+        let volts = "warning: Outside the range 1000 to 200000 mV";
+        for (key, value, amps, shows, warned) in [
+            ("current_calibration", 5, 5.02, "5 mA = 0.005 A, now 5.020 A", Some(zero)),
+            ("current_calibration", 0, -5.02, "0 mA = 0.000 A, now -5.020 A", Some(zero)),
+            ("current_calibration", 5, 0.0, "5 mA = 0.005 A, now 0.000 A", None),
+            ("current_calibration", 5000, 5.02, "5000 mA = 5.000 A, now 5.020 A", None),
+            ("voltage_calibration", 53, 0.0, "53 mV = 0.053 V, now 53.229 V", Some(volts)),
+            ("voltage_calibration", 53200, 0.0, "53200 mV = 53.200 V, now 53.229 V", None),
+        ] {
+            let c = fields::command(key).unwrap();
+            let req = command_request(c, Some(&Value::Num(value.into()))).unwrap();
+            let once = vec![("id-1".to_string(), req)];
+            let line = format!("cmd JK-TEST {key} {value} --service JK-TEST");
+            let (said, ended, sent) = typed(&line, &[with_current(amps)]);
+            assert_eq!(said[1], format!("to send: {shows}"), "{line}");
+            let warnings: Vec<_> = said.iter().filter(|l| l.starts_with("warning: ")).collect();
+            assert_eq!(warnings.len(), warned.iter().count(), "{line}: {said:?}");
+            let Some(warned) = warned else {
+                assert_eq!((ended, sent), (Ok(()), once), "{line}");
+                continue;
+            };
+            assert!(warnings[0].starts_with(warned), "{line}: {said:?}");
+            let need = format!("not sent: a command with a warning needs --confirm {key}");
+            assert_eq!((ended, sent), (Err(need), vec![]), "{line}");
+            let (_, ended, sent) = typed(&format!("{line} --confirm {key}"), &[with_current(amps)]);
+            assert_eq!((ended, sent), (Ok(()), once), "{line}, confirmed");
         }
     }
 
@@ -2127,7 +2185,7 @@ mod tests {
             let (req, name) = (f.request(&v).unwrap(), given("JK-TEST"));
             let set = set_on(&mut d, &mut drop, f, &v, req, given(f.key), name);
             let restart = || command_request(c, None);
-            let cmd = cmd_on(&mut d, &mut drop, c, restart, given(c.key), name);
+            let cmd = cmd_on(&mut d, &mut drop, c, None, restart, given(c.key), name);
             (set, cmd, codes.try_iter().filter(|c| !matches!(c, 0x96 | 0x97)).collect::<Vec<_>>())
         };
         assert_eq!(both(vectors("v19.30"), true), (Ok(()), Ok(()), vec![0x06, 0x66]));

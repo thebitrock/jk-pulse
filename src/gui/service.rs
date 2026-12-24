@@ -15,7 +15,7 @@ use super::settings::{self, Act, boxed, button, closed_note, confirm, lock, off,
 use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
-use jkpulse::fields::{COMMANDS, Command, Enc, listed};
+use jkpulse::fields::{COMMANDS, Command, Enc, field, listed};
 use jkpulse::frame;
 use jkpulse::guard::{Toggle, toggle_ok};
 use jkpulse::hub::Hub;
@@ -57,19 +57,12 @@ fn toggle_why(l: Lang, key: &str, left: Option<f64>) -> Option<&'static str> {
     })
 }
 
-/// The present reading a calibration replaces, in the unit its value is typed in ("—" with no
-/// telemetry); `None` for any other command.
-fn reading(l: Lang, key: &str, t: Option<&frame::Frame>) -> Option<String> {
-    let (src, k, unit) = match key {
-        "voltage_calibration" => ("pack_voltage", 1000.0, l.unit("mV")),
-        "current_calibration" => ("pack_current", 1000.0, l.unit("mA")),
-        "soc_calibration" => ("soc", 1.0, "%"),
-        "soh_calibration" => ("soh", 1.0, "%"),
-        "cycle_capacity_calibration" => ("total_cycle_capacity", 1000.0, l.t("mAh", "мА·год")),
-        _ => return None,
-    };
-    let Some(n) = t.and_then(|t| sent(t, src)) else { return Some("—".into()) };
-    Some(format!("{:.0} {unit}", n * k).replace('-', "\u{2212}"))
+/// The present reading a calibration replaces, in the unit its value is typed in, one step of it
+/// ("—" with no fresh telemetry, `t`); `None` for any other command.
+fn reading(l: Lang, c: &Command, t: Option<&frame::Frame>) -> Option<String> {
+    let f = field(c.reading?)?;
+    let Some(n) = t.and_then(|t| sent(t, f.key)) else { return Some("—".into()) };
+    Some(l.shown(&format!("{:.0} {}", n / f.scale, c.unit), c.unit))
 }
 
 /// The page for device `i`; `edit` is the window's one edit.
@@ -85,7 +78,7 @@ pub fn show(
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
         return waiting(ui, p, l, d);
     };
-    let fresh = settings::time_left(d);
+    let fresh = settings::fresh(d);
     let frames = (s, info, d.found.name.as_str(), fresh);
     let t = d.telemetry.as_ref();
     let left = t.and_then(|t| sent(t, "emergency_time_left"));
@@ -93,7 +86,8 @@ pub fn show(
     let has_left = t.is_none() || left.is_some();
     let set = sent(info, "emergency_duration");
     // Why each emergency button cannot go now (0x6B may toggle).
-    let gate = |key| toggle_why(l, key, fresh);
+    let left_now = settings::time_left(d);
+    let gate = |key| toggle_why(l, key, left_now);
     let (off, lock) = (off(l, d, edit), lock(l, d, i, edit));
     let mut act = None;
     closed_note(ui, p, l, d);
@@ -158,7 +152,7 @@ pub fn show(
         for (n, &c) in rows.iter().enumerate() {
             match edit.as_mut().filter(|e| e.key == c.key && e.device == i) {
                 Some(e) => {
-                    let input = Input::Typed(reading(l, c.key, t));
+                    let input = Input::Typed(reading(l, c, fresh));
                     command(ui, p, l, e, frames, off.as_deref(), input, &mut act);
                     ui.add_space(6.0);
                 }
@@ -250,14 +244,14 @@ fn hint(l: Lang, c: &Command) -> &'static str {
 /// The row of a command being confirmed (here and the Device page's Sync), in the page's
 /// background colour: its value (`input`), marks, the warning, the name to type, Cancel / Run;
 /// after Run, the BMS's answer in words. The frames come with the device's name and its
-/// emergency time left (`settings::time_left`).
+/// telemetry while that is fresh (`settings::fresh`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn command(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
     e: &mut Edit,
-    (s, info, name, left): (&frame::Frame, &frame::Frame, &str, Option<f64>),
+    (s, info, name, telemetry): (&frame::Frame, &frame::Frame, &str, Option<&frame::Frame>),
     busy: Option<&str>,
     input: Input,
     act: &mut Option<Act>,
@@ -272,7 +266,7 @@ pub(super) fn command(
         }
         Input::Now => None,
     };
-    let c = e.check(s, info, name, left);
+    let c = e.check(s, info, name, telemetry);
     let clock = cmd.key == "clock";
     let panel = Frame::new().fill(p.bg).corner_radius(theme::R_BUTTON);
     panel.inner_margin(Margin::same(12)).show(ui, |ui| {
@@ -313,6 +307,13 @@ pub(super) fn command(
         });
         if e.stage != Stage::Editing {
             return outcome(ui, p, l, e, act);
+        }
+        // What goes, in the large unit too: 5 typed for 5 A is 0.005 A.
+        let value = c.value.as_ref().ok().and_then(Option::as_ref);
+        if let Some(x) = value.and_then(|v| cmd.compared(v, telemetry, l == Lang::Uk)) {
+            let sends = l.t("Will be sent", "Буде надіслано");
+            let t = format!("{sends}: {x}").replace('-', "\u{2212}");
+            ui.label(RichText::new(t).size(14.5).color(p.text));
         }
         let dot = "   ·   ";
         let code = l.t("Service command, code", "Службова команда, код");
@@ -405,7 +406,6 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jkpulse::fields::field;
 
     /// 0x6B may toggle (a second command cancels): Off only while it runs, On only while it
     /// does not, neither without fresh readings; each reason in words.
@@ -428,7 +428,7 @@ mod tests {
     fn calibration_shows_the_reading_it_replaces() {
         let t: &[u8; 300] = include_bytes!("../../tests/vectors/v19.30-telemetry.bin");
         let reading = |l, key, t: Option<&[u8; 300]>| {
-            reading(l, key, t.map(|&t| frame::Frame::from(t)).as_ref())
+            reading(l, command_of(key), t.map(|&t| frame::Frame::from(t)).as_ref())
         };
         let r = |key| reading(Lang::En, key, Some(t));
         assert_eq!(r("voltage_calibration").as_deref(), Some("53229 mV"));
@@ -520,5 +520,91 @@ mod demo_tests {
         app.hub.devices[0].write = None;
         settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::Write));
         assert_eq!(app.hub.devices[0].last_sent, None, "never re-armed");
+    }
+
+    /// The demo device with `ma` flowing.
+    fn flowing(ma: i32) -> Hub {
+        let (mut hub, mut t) = (demo_hub(), *TELEMETRY);
+        poke(&mut t, "pack_current", &ma.to_le_bytes());
+        hub.devices[0].telemetry = Some(t.into());
+        hub
+    }
+
+    /// 5 typed for the 5 A on the meter is 5 mA, which sets the zero point: with the name typed it
+    /// goes only once the warning is ticked, while current flows in either direction and while no
+    /// fresh reading says how much does. With no current it goes as it is.
+    #[test]
+    fn a_zero_point_under_load_needs_the_tick() {
+        let name = demo_found().name;
+        let c = command("current_calibration");
+        let v = jkpulse::fields::Value::Num(5.0);
+        let req = jkpulse::fields::command_request(c, Some(&v)).unwrap();
+        let mut old = flowing(0);
+        old.devices[0].telemetry_at = Some(Came::ago(Duration::from_secs(6)));
+        let mut down = flowing(0);
+        down.devices[0].state = jkpulse::hub::LinkState::Connecting;
+        assert!(settings::fresh(&down.devices[0]).is_none(), "the link is not up");
+        for (what, mut hub, tick) in [
+            ("5 A in", flowing(5_020), true),
+            ("5 A out", flowing(-5_020), true),
+            ("6 s old", old, true),
+            ("no current", flowing(0), false),
+        ] {
+            let mut e = Edit::new_command(0, c);
+            (e.text, e.typed_name) = ("5".into(), name.clone());
+            settings::write(&mut hub, &mut e);
+            assert_eq!(hub.devices[0].last_sent, (!tick).then_some(req), "{what}, unticked");
+            if !tick {
+                continue;
+            }
+            assert_eq!(e.stage, Stage::Editing, "{what}");
+            let d = &hub.devices[0];
+            let shown = e.check(
+                d.settings.as_ref().unwrap(),
+                d.info.as_ref().unwrap(),
+                &name,
+                settings::fresh(d),
+            );
+            assert!(shown.need_understood && !shown.can_write, "{what}");
+            e.understand(true, &shown.warnings);
+            settings::write(&mut hub, &mut e);
+            assert_eq!(hub.devices[0].last_sent, Some(req), "{what}, ticked");
+        }
+        // A tick given with no current is none once it flows.
+        let (mut hub, mut e) = (flowing(5_020), Edit::new_command(0, c));
+        (e.text, e.typed_name) = ("5".into(), name);
+        e.understand(true, &[]);
+        settings::write(&mut hub, &mut e);
+        assert_eq!(hub.devices[0].last_sent, None);
+    }
+
+    /// Before a calibration goes, the page shows what is sent in the large unit too, beside the
+    /// reading it replaces, and the warning; an old reading is no present one.
+    #[test]
+    fn a_calibration_is_shown_beside_the_reading_it_replaces() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (l, ma, now, line, warning, unknown) in [
+            (Lang::En, 5_020, "now: 5020 mA", "Will be sent: 5 mA = 0.005 A, now 5.020 A",
+                "⚠ 0 to 50 mA sets the zero point, and current is flowing now",
+                "Will be sent: 5 mA = 0.005 A, now unknown: no fresh readings"),
+            (Lang::Uk, -5_020, "зараз: −5020 мА",
+                "Буде надіслано: 5 мА = 0.005 А, зараз −5.020 А",
+                "⚠ Значення від 0 до 50 мА задає нульову точку, а струм зараз тече",
+                "Буде надіслано: 5 мА = 0.005 А, зараз невідомо: немає свіжих даних"),
+        ] {
+            let mut app = App::with(l, Page::Service, flowing(ma), Some(0));
+            app.edit = Some(Edit::new_command(0, command("current_calibration")));
+            let all = drawn(&ctx, &mut app);
+            assert!(all.contains(now) && !all.contains(" = 0."), "nothing typed: {all}");
+            app.edit.as_mut().unwrap().text = "5".into();
+            let all = drawn(&ctx, &mut app);
+            for text in [now, line, warning] {
+                assert!(all.contains(text), "{text}: {all}");
+            }
+            app.hub.devices[0].telemetry_at = Some(Came::ago(Duration::from_secs(6)));
+            let all = drawn(&ctx, &mut app);
+            assert!(all.contains(unknown) && !all.contains(now), "{all}");
+        }
     }
 }

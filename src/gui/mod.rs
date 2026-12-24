@@ -580,7 +580,7 @@ impl App {
 
 /// What a page says before the first frames of `d`: that they are awaited, or, when it is off,
 /// what to do. From a failed connect on, until a link opens or the user connects or disconnects,
-/// that it could not connect, also while the next try goes on.
+/// that it could not connect, also while the next try goes on; that a link dropped before them.
 fn waiting(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
     let t = match d.state {
         _ if d.connect_error.is_some() => l.t(
@@ -590,6 +590,10 @@ fn waiting(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
         LinkState::Off => l.t(
             "Disconnected: connect it on the Devices page",
             "Відключено: підключіть на сторінці «Пристрої»",
+        ),
+        LinkState::Lost { .. } => l.t(
+            "Link lost: the reason is on the Devices page",
+            "Зв'язок втрачено: причина на сторінці «Пристрої»",
         ),
         _ => l.t("Waiting for the first readings…", "Чекаю на перші дані…"),
     };
@@ -647,20 +651,22 @@ fn old_data(l: Lang, page: Page, d: &Device) -> Option<(Duration, &'static str)>
         return None;
     }
     let telemetry = d.telemetry_age();
-    let age = match page {
+    let (read, info) = match page {
         // Without the settings they show nothing: the info alone dates nothing.
         Page::Settings | Page::Device | Page::Service => {
-            telemetry.max(d.settings_age()).max(d.settings_at.and(d.info_age()))
+            (telemetry.max(d.settings_age()), d.settings_at.and(d.info_age()))
         }
-        _ => telemetry,
-    }?;
+        _ => (telemetry, None),
+    };
+    let age = read.max(info)?;
     let why = match d.state {
         LinkState::Ready if telemetry.is_none() || d.fresh() => return None,
         LinkState::Ready => {
             l.t("connected, waiting for new data", "підключено, чекаю на нові дані")
         }
-        // The first frames of a new link: nothing was lost.
-        LinkState::Handshake if age < FRESH => return None,
+        // The first frames of a new link: nothing was lost. It reads the info first, which may be
+        // some seconds old when the settings come.
+        LinkState::Handshake if read.is_some_and(|a| a < FRESH) => return None,
         LinkState::Off => l.t("disconnected", "пристрій відключено"),
         _ => l.t("link lost", "зв'язок втрачено"),
     };
@@ -1002,6 +1008,13 @@ mod tests {
             assert_eq!(age(d), Some(if info { 5 } else { 2 }), "{page:?}: the oldest");
             (d.info_at, d.telemetry_at, d.settings_at) = (minutes(30), None, None);
             assert_eq!(age(d), None, "{page:?}: the info alone");
+            // A new link reads the info first, and the settings may take their time: nothing was
+            // lost. Settings of the link before are old, and so is the info then.
+            let now = demo_hub().devices[0].settings_at;
+            (d.state, d.info_at, d.settings_at) = (LinkState::Handshake, minutes(1), now);
+            assert_eq!(age(d), None, "{page:?}: the first frames of a link");
+            (d.info_at, d.settings_at) = (minutes(30), minutes(5));
+            assert_eq!(age(d), info.then_some(30), "{page:?}: those of the link before");
         }
     }
 
@@ -1029,17 +1042,20 @@ mod tests {
         }
     }
 
-    /// A device that is off and sent nothing says on every page what to do; while a connect is
-    /// tried, or the link is just up, the readings are awaited.
+    /// A device that is off and sent nothing says on every page what to do, one whose link opened
+    /// and dropped before the first frame that it is lost; while a connect is tried, or the link
+    /// is just up, the readings are awaited.
     #[test]
     fn a_device_that_is_off_is_not_waited_for() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         let off = [
-            (Lang::En, "Disconnected: connect it on the Devices page", "Waiting for the first"),
-            (Lang::Uk, "Відключено: підключіть на сторінці «Пристрої»", "Чекаю на перші"),
+            (Lang::En, "Disconnected: connect it on the Devices page",
+                "Link lost: the reason is on the Devices page", "Waiting for the first"),
+            (Lang::Uk, "Відключено: підключіть на сторінці «Пристрої»",
+                "Зв'язок втрачено: причина на сторінці «Пристрої»", "Чекаю на перші"),
         ];
-        for (lang, want, waits) in off {
+        for (lang, want, dropped, waits) in off {
             let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
             let d = &mut app.hub.devices[0];
             (d.settings, d.telemetry, d.info) = (None, None, None);
@@ -1050,7 +1066,11 @@ mod tests {
                 let all = drawn(&ctx, &mut app);
                 assert!(all.lines().any(|t| t == want), "{page:?}: {all}");
                 assert!(!all.contains(waits), "{page:?}: {all}");
-                for state in [LinkState::Connecting, lost(), LinkState::Handshake] {
+                app.hub.devices[0].state = lost();
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == dropped), "{page:?}: {all}");
+                assert!(!all.contains(waits), "{page:?}: {all}");
+                for state in [LinkState::Connecting, LinkState::Handshake] {
                     app.hub.devices[0].state = state;
                     let all = drawn(&ctx, &mut app);
                     assert!(!all.contains(want), "{page:?}: {all}");

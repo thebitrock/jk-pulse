@@ -31,7 +31,8 @@ paths:
   their ids whether it is there or not (`skip_ahead_auto_ids`): a field typed into keeps the focus.
 - A page with nothing to show yet says so by `waiting`, which knows a device that is off and one whose last
   connect failed (`Device::connect_error`: from the first failed try until a link opens, also while the next
-  try goes on): "could not connect", the reason is on Devices. The pill and the bar's dot (`link_words`) go by
+  try goes on): "could not connect", the reason is on Devices; and "link lost" for one whose link dropped
+  before its first frame. The pill and the bar's dot (`link_words`) go by
   the same: "not connected", not "link lost", for a remembered battery may never have had a link. Charts
   whose history has run empty (`hub::HISTORY`) say that the last readings are older than that.
 

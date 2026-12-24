@@ -315,7 +315,8 @@ fn plots(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device, now: Instant) {
             );
             return note(ui, p, old, 14.5);
         }
-        if d.state == LinkState::Off || d.connect_error.is_some() {
+        let gone = matches!(d.state, LinkState::Off | LinkState::Lost { .. });
+        if gone || d.connect_error.is_some() {
             return waiting(ui, p, l, d);
         }
         let none = l.t(

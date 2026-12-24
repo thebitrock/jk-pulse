@@ -60,6 +60,10 @@ pub struct ConnectError {
     pub lasting: bool,
 }
 
+/// The codes that may start or stop the emergency start: its command, which may toggle it, and its
+/// duration, a write of which starts it at once.
+const EMERGENCY: [u8; 2] = [0x6B, 0xB5];
+
 /// The window's last write to a device, and what became of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteState {
@@ -244,6 +248,13 @@ pub struct Device {
     /// after the answer, a read-back (one `poll` may take in both, in either order).
     pub frame_no: [u64; 3],
     pub answer_no: u64,
+    /// The code of the request that ended last, answered or not, the session's own too: 0x96 after
+    /// a write's answer says that its read-back is over, whether it brought the value or not.
+    pub ended: Option<u8>,
+    /// As `answer_no`, of the last request that may have started or stopped the emergency start
+    /// (`EMERGENCY`); `u64::MAX` while it waits for its answer, `None` when none went: see
+    /// `before_emergency`.
+    pub emergency_no: Option<u64>,
     /// Why the CSV recording stopped by itself (a failed write): its kind, which the window
     /// words, and the system's own text.
     pub csv_error: Option<(io::ErrorKind, String)>,
@@ -280,6 +291,8 @@ impl Device {
             frames_seen: 0,
             frame_no: [0; 3],
             answer_no: 0,
+            ended: None,
+            emergency_no: None,
             csv_error: None,
             #[cfg(any(test, debug_assertions))]
             last_sent: None,
@@ -308,6 +321,13 @@ impl Device {
     /// Whether the last telemetry is fresh (`FRESH`), whatever the link's state.
     pub fn fresh(&self) -> bool {
         self.telemetry_age().is_some_and(|a| a < FRESH)
+    }
+
+    /// Whether the last telemetry is from before the last request that may have started or stopped
+    /// the emergency start was answered (or its link dropped): its time left tells neither what
+    /// that request did nor which way the next 0x6B goes.
+    pub fn before_emergency(&self) -> bool {
+        self.emergency_no.is_some_and(|n| self.frame_no[1] <= n)
     }
 
     /// The CSV file being written.
@@ -352,9 +372,13 @@ impl Device {
                 Event::Frame(f) => self.frame(f, at, wall),
                 Event::Ready => self.state = LinkState::Ready,
                 Event::Ack { code, status, certain } => {
+                    self.ended = Some(code);
                     self.answer(code, WriteState::Answered { code, status, certain })
                 }
-                Event::NoAnswer { code } => self.answer(code, WriteState::NoAnswer { code }),
+                Event::NoAnswer { code } => {
+                    self.ended = Some(code);
+                    self.answer(code, WriteState::NoAnswer { code })
+                }
                 // `drive` ends the session on it; the thread's Lost follows.
                 Event::Silent => {}
             },
@@ -375,8 +399,16 @@ impl Device {
     fn link_gone(&mut self) {
         self.requests = None;
         if let Some(WriteState::Sent { code }) = self.write {
-            self.write = Some(WriteState::Lost { code });
-            self.answer_no = self.frames_seen;
+            self.over(code, WriteState::Lost { code });
+        }
+    }
+
+    /// The write of `code` is over, as `w` says: what comes from now on came after it.
+    fn over(&mut self, code: u8, w: WriteState) {
+        self.write = Some(w);
+        self.answer_no = self.frames_seen;
+        if EMERGENCY.contains(&code) {
+            self.emergency_no = Some(self.frames_seen);
         }
     }
 
@@ -395,8 +427,7 @@ impl Device {
     /// (the handshake, a read-back) are no write's.
     fn answer(&mut self, code: u8, w: WriteState) {
         if self.write == Some(WriteState::Sent { code }) {
-            self.write = Some(w);
-            self.answer_no = self.frames_seen;
+            self.over(code, w);
         }
     }
 
@@ -644,6 +675,9 @@ impl Hub {
             d.last_sent = Some(r);
         }
         d.write = Some(WriteState::Sent { code: r.code() });
+        if EMERGENCY.contains(&r.code()) {
+            d.emergency_no = Some(u64::MAX);
+        }
         Ok(())
     }
 
@@ -1268,6 +1302,45 @@ mod tests {
         assert_eq!((d.write, d.frame_no[0]), (Some(WriteState::Lost { code }), d.answer_no));
     }
 
+    /// The emergency start's command and a write of its duration, which starts it at once, make
+    /// the telemetry of before them say nothing of it, until one comes after the answer or the lost
+    /// link, whatever else is asked meanwhile. No other write does.
+    #[test]
+    fn telemetry_from_before_an_emergency_request_is_told() {
+        let command = crate::fields::command("emergency_on").unwrap();
+        let command = crate::fields::command_request(command, None).unwrap();
+        let duration = field("emergency_duration").unwrap().request(&Value::Num(10.0)).unwrap();
+        for (r, emergency) in [(command, true), (duration, true), (write(), false)] {
+            let code = r.code();
+            let ack = Event::Ack { code, status: AckStatus::Accepted, certain: true };
+            let (reason, retry_at) = (LOST.to_string(), Instant::now());
+            let said = |e| Msg::Event(DeviceEvent::Session(e), Instant::now(), SystemTime::now());
+            for end in [
+                said(ack),
+                said(Event::NoAnswer { code }),
+                Msg::State(LinkState::Lost { reason, retry_at }),
+            ] {
+                let (mut hub, tx) = fed();
+                let before = |hub: &mut Hub, m: Option<Msg>| {
+                    m.into_iter().for_each(|m| tx.send(m).unwrap());
+                    hub.poll(Instant::now());
+                    hub.devices[0].before_emergency()
+                };
+                let telemetry = || Some(event(frame(TELEMETRY), Instant::now()));
+                assert!(!before(&mut hub, telemetry()), "{code:#x}: none went");
+                hub.send(0, r).unwrap();
+                assert_eq!(before(&mut hub, None), emergency, "{code:#x}: sent");
+                assert_eq!(before(&mut hub, telemetry()), emergency, "{code:#x}: it waits");
+                assert_eq!(before(&mut hub, Some(end)), emergency, "{code:#x}: it ended");
+                hub.devices[0].state = LinkState::Ready;
+                hub.send(0, crate::frame::read_settings()).unwrap();
+                let read = Event::Ack { code: 0x96, status: AckStatus::Accepted, certain: true };
+                assert_eq!(before(&mut hub, Some(said(read))), emergency, "{code:#x}: a read since");
+                assert!(!before(&mut hub, telemetry()), "{code:#x}: a new reading");
+            }
+        }
+    }
+
     #[test]
     fn reconnect_restarts() {
         let rig = rig();
@@ -1667,6 +1740,29 @@ mod tests {
         give(Event::Ack { code, status: ok, certain: true }); // nothing waits for it now
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].write, Some(WriteState::NoAnswer { code }));
+    }
+
+    /// The request that ended last, answered or not, the session's own too: a 0x96 after a
+    /// write's answer is the end of its read-back.
+    #[test]
+    fn the_end_of_a_read_back_is_told() {
+        let (mut hub, tx) = fed();
+        let code = write().code();
+        hub.send(0, write()).unwrap();
+        let ack = |code| Event::Ack { code, status: AckStatus::Accepted, certain: true };
+        let no_answer = |code| Event::NoAnswer { code };
+        for (e, ended) in [
+            (ack(0x96), 0x96),
+            (ack(code), code),
+            (no_answer(0x96), 0x96),
+            (no_answer(code), code),
+            (ack(0x96), 0x96),
+        ] {
+            let m = DeviceEvent::Session(e);
+            tx.send(Msg::Event(m, Instant::now(), SystemTime::now())).unwrap();
+            hub.poll(Instant::now());
+            assert_eq!(hub.devices[0].ended, Some(ended));
+        }
     }
 
     /// W-5: after the Bluetooth name is written the module advertises the new one, so the name

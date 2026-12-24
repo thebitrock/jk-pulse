@@ -18,7 +18,7 @@ use super::settings::{
 use super::waiting;
 use super::theme::{self, GAP, Pal, bold, card, note, pill, separator, value};
 use eframe::egui::{self, Align, Frame, Layout, Margin, RichText, vec2};
-use jkpulse::fields::{COMMANDS, Command, Enc, field, listed};
+use jkpulse::fields::{COMMANDS, Command, field, listed};
 use jkpulse::frame::{self, AckStatus};
 use jkpulse::guard::{Toggle, toggle_ok};
 use jkpulse::hub::Hub;
@@ -29,6 +29,12 @@ const EMERGENCY: [&str; 2] = ["emergency_on", "emergency_off"];
 
 fn command_of(key: &str) -> &'static Command {
     jkpulse::fields::command(key).unwrap_or_else(|| panic!("no command {key}"))
+}
+
+/// Whether `e` is the emergency start's command, On or Off, or its duration, a write of which
+/// starts it.
+fn emergency(e: &Edit) -> bool {
+    e.key == "emergency_duration" || EMERGENCY.contains(&e.key)
 }
 
 /// What a command's row offers for its value (a command with an encoding).
@@ -81,12 +87,17 @@ pub fn show(
     let (Some(s), Some(info)) = (d.settings.as_ref(), d.info.as_ref()) else {
         return waiting(ui, p, l, d);
     };
-    let fresh = settings::fresh(d);
+    let (t, fresh) = (d.telemetry.as_ref(), settings::fresh(d));
+    // What tells whether the emergency start runs: the last telemetry that came after any request
+    // which may have started or stopped it; while such a one is open, only while it is fresh.
+    let told = match settings::locked(edit, i).is_some_and(emergency) {
+        true => fresh,
+        false => t.filter(|_| !d.before_emergency()),
+    };
     let frames = (s, info, d.found.name.as_str(), fresh);
-    let t = d.telemetry.as_ref();
-    let left = t.and_then(|t| sent(t, "emergency_time_left"));
-    // No row for what this BMS does not send (the time left: "—" before the first telemetry).
-    let has_left = t.is_none() || left.is_some();
+    // No row for what this BMS does not send (the time left: "—" while nothing tells it).
+    let has_left = t.is_none_or(|t| sent(t, "emergency_time_left").is_some());
+    let left = told.and_then(|t| sent(t, "emergency_time_left"));
     let set = sent(info, "emergency_duration");
     // Why each emergency button cannot go now (0x6B may toggle).
     let left_now = settings::time_left(d);
@@ -234,22 +245,23 @@ fn command_row(
     run
 }
 
-/// What a refused value of `c` should look like.
-fn hint(l: Lang, c: &Command) -> &'static str {
-    match c.enc {
-        _ if c.key == "clock" => l.t(
+/// What a refused value of `c` should look like: a calibration's unit and range, else the clock's.
+fn hint(l: Lang, c: &Command) -> String {
+    let Some((lo, hi)) = c.range else {
+        return l.t(
             "unix time in seconds (2020 or later); empty for now",
             "час Unix у секундах (не раніше 2020 року); порожньо — зараз",
-        ),
-        Some(Enc::Byte) => l.t("a whole number from 0 to 255", "ціле число від 0 до 255"),
-        _ => l.t("a whole number from 0 to 4294967295", "ціле число від 0 до 4294967295"),
-    }
+        ).into();
+    };
+    let whole = l.t("a whole number in", "ціле число у");
+    let (from, to) = (l.t("from", "від"), l.t("to", "до"));
+    format!("{whole} {} {from} {lo} {to} {hi}", l.unit(c.unit))
 }
 
 /// The row of a command being confirmed (here and the Device page's Sync), in the page's
 /// background colour: its value (`input`), marks, the warning, the name to type, Cancel / Run;
 /// after Run, the BMS's answer in words. The frames come with the device's name and its
-/// telemetry while that is fresh (`settings::fresh`).
+/// telemetry while that is fresh and came after any emergency command (`settings::fresh`).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn command(
     ui: &mut egui::Ui,
@@ -313,7 +325,7 @@ pub(super) fn command(
             });
         });
         if e.stage != Stage::Editing {
-            return outcome(ui, p, l, e, act);
+            return outcome(ui, p, l, e, telemetry.is_some(), act);
         }
         // What goes, in the large unit too: 5 typed for 5 A is 0.005 A.
         let value = c.value.as_ref().ok().and_then(Option::as_ref);
@@ -351,8 +363,9 @@ pub(super) fn command(
     });
 }
 
-/// After Run: the BMS's answer in words (nothing is read back), Close once there is one.
-fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) {
+/// After Run: the BMS's answer in words (nothing is read back), Close once there is one. `told`:
+/// a reading has come since that shows what an emergency command did.
+fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, told: bool, act: &mut Option<Act>) {
     let (text, fg, bg) = match &e.stage {
         Stage::Editing | Stage::Done { .. } => return,
         Stage::Sent { .. } => {
@@ -399,12 +412,19 @@ fn outcome(ui: &mut egui::Ui, p: Pal, l: Lang, e: &Edit, act: &mut Option<Act>) 
         }
     };
     result(ui, p, l, text, (fg, bg));
-    // 0x6B may toggle: what it did shows only in the time left.
-    if e.result() && e.command().is_some_and(|c| c.code == 0x6B) {
-        let check = l.t(
-            "Check «Time left» above: it shows whether the emergency start runs.",
-            "Перевірте «Залишилось» вище: там видно, чи діє аварійний пуск.",
-        );
+    // 0x6B may toggle: what it did shows only in the time left, and only once that is a new one.
+    if e.result() && emergency(e) {
+        let check = match told {
+            true => l.t(
+                "Check «Time left» above: it shows whether the emergency start runs.",
+                "Перевірте «Залишилось» вище: там видно, чи діє аварійний пуск.",
+            ),
+            false => l.t(
+                "Wait for fresh readings: until they come, it is unknown whether the emergency \
+                 start runs.",
+                "Дочекайтеся свіжих даних: доки їх немає, невідомо, чи діє аварійний пуск.",
+            ),
+        };
         note(ui, p, check, 13.5);
     }
     // In a row: the page is unbounded below, a layout centred in it would be at NaN.
@@ -484,7 +504,8 @@ mod demo_tests {
         let sent = |e: &mut Edit, hub: &mut Hub| {
             settings::write(hub, e);
             let d = &mut hub.devices[0];
-            d.write = None; // the demo hub answers nothing: the slot is freed
+            // The demo hub answers nothing: the slot is freed, as if a reading had come since.
+            (d.write, d.emergency_no) = (None, None);
             d.last_sent.take()
         };
         let mut e = Edit::new_command(0, command("restart")); // 0x66, not listed
@@ -534,6 +555,181 @@ mod demo_tests {
         app.hub.devices[0].write = None;
         settings::apply(&mut app.hub, 0, &mut app.edit, Some(settings::Act::Write));
         assert_eq!(app.hub.devices[0].last_sent, None, "never re-armed");
+    }
+
+    /// The demo device sends telemetry with `left` s of the emergency start, now.
+    fn sends_left(app: &mut App, left: u16) {
+        let mut t = *TELEMETRY;
+        poke(&mut t, "emergency_time_left", &left.to_le_bytes());
+        let d = &mut app.hub.devices[0];
+        d.frames_seen += 1;
+        d.frame_no[1] = d.frames_seen;
+        (d.telemetry, d.telemetry_at) = (Some(t.into()), Some(Came::now()));
+    }
+
+    /// `w` is what became of the emergency request the demo device was sent, as `Hub::poll` notes
+    /// it.
+    fn answers(app: &mut App, w: jkpulse::hub::WriteState) {
+        let d = &mut app.hub.devices[0];
+        d.answer_no = d.frames_seen;
+        (d.write, d.emergency_no) = (Some(w), Some(d.frames_seen));
+    }
+
+    /// The emergency start went and its answer came, or the link dropped first: the reading from
+    /// before it ("not running") is not told as what it did, neither by the row nor by the advice
+    /// nor to the next command, until a fresh one comes, in both languages.
+    #[test]
+    fn an_older_reading_does_not_tell_what_the_emergency_start_did() {
+        use jkpulse::frame::AckStatus::{Accepted, Other};
+        use jkpulse::hub::LinkState;
+        use jkpulse::hub::WriteState::{Answered, Lost, NoAnswer};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let (name, code) = (demo_found().name, 0x6B);
+        let lost = || {
+            let retry_at = std::time::Instant::now() + Duration::from_secs(3);
+            LinkState::Lost { reason: String::new(), retry_at }
+        };
+        let en = [
+            "not running",
+            "Check «Time left» above: it shows whether the emergency start runs.",
+            "Wait for fresh readings: until they come, it is unknown whether the emergency start \
+             runs.",
+        ];
+        let uk = [
+            "не діє",
+            "Перевірте «Залишилось» вище: там видно, чи діє аварійний пуск.",
+            "Дочекайтеся свіжих даних: доки їх немає, невідомо, чи діє аварійний пуск.",
+        ];
+        for (l, [stopped, check, wait]) in [(Lang::En, en), (Lang::Uk, uk)] {
+            for w in [
+                Lost { code },
+                NoAnswer { code },
+                Answered { code, status: Accepted, certain: true },
+                Answered { code, status: Accepted, certain: false },
+                Answered { code, status: Other(3, 7), certain: false },
+            ] {
+                let mut app = App::with(l, Page::Service, demo_hub(), Some(0));
+                sends_left(&mut app, 0);
+                let lines = |app: &mut App| {
+                    app.feed();
+                    let all = drawn(&ctx, app);
+                    [stopped, check, wait].map(|t| all.lines().any(|x| x == t))
+                };
+                assert_eq!(lines(&mut app), [true, false, false], "nothing sent");
+                app.edit = Some(demo_cmd("emergency_on", "", &name));
+                settings::apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+                assert!(app.hub.devices[0].last_sent.take().is_some());
+                // It waits for its answer; what comes meanwhile may be from before it too.
+                sends_left(&mut app, 0);
+                assert_eq!(lines(&mut app), [false, false, false], "{w:?}, waiting");
+                answers(&mut app, w);
+                if matches!(w, Lost { .. }) {
+                    app.hub.devices[0].state = lost();
+                    assert_eq!(lines(&mut app), [false, false, true], "no link");
+                    app.hub.devices[0].state = LinkState::Ready;
+                }
+                // The link is up and the old reading a moment old.
+                assert_eq!(lines(&mut app), [false, false, true], "{w:?}, answered");
+                assert_eq!(settings::time_left(&app.hub.devices[0]), None);
+                // Nor once another page has read the settings meanwhile.
+                app.hub.devices[0].write =
+                    Some(Answered { code: 0x96, status: Accepted, certain: true });
+                assert_eq!(lines(&mut app), [false, false, true], "{w:?}, a read since");
+                // Closed: still no answer, and no direction for the next command.
+                let edit = app.edit.take();
+                assert_eq!(lines(&mut app), [false, false, false], "{w:?}, closed");
+                for key in EMERGENCY {
+                    settings::write(&mut app.hub, &mut demo_cmd(key, "", &name));
+                    assert_eq!(app.hub.devices[0].last_sent, None, "{key} by the old reading");
+                }
+                app.edit = edit;
+                sends_left(&mut app, 754);
+                assert_eq!(lines(&mut app), [false, true, false], "{w:?}, it runs");
+                sends_left(&mut app, 0);
+                assert_eq!(lines(&mut app), [true, true, false], "{w:?}, it does not");
+                // The link drops now: no fresh one any more, while the command is open.
+                app.hub.devices[0].state = lost();
+                assert_eq!(lines(&mut app), [false, false, true], "{w:?}, dropped later");
+            }
+        }
+    }
+
+    /// A write of the emergency start's duration starts it at once: the reading from before it says
+    /// no more than after the command.
+    #[test]
+    fn an_older_reading_does_not_tell_what_a_new_duration_started() {
+        use jkpulse::hub::LinkState;
+        use jkpulse::hub::WriteState::Lost;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let name = demo_found().name;
+        for (l, stopped) in [(Lang::En, "not running"), (Lang::Uk, "не діє")] {
+            let mut app = App::with(l, Page::Service, demo_hub(), Some(0));
+            sends_left(&mut app, 0);
+            let told = |app: &mut App| {
+                app.feed();
+                drawn(&ctx, app).lines().any(|x| x == stopped)
+            };
+            let on = |app: &mut App| {
+                settings::write(&mut app.hub, &mut demo_cmd("emergency_on", "", &name));
+                app.hub.devices[0].last_sent.take().is_some()
+            };
+            assert!(told(&mut app));
+            let mut e = demo_edit("emergency_duration", "10");
+            e.understand(true, &[]);
+            e.typed_name = name.clone();
+            app.edit = Some(e);
+            settings::apply(&mut app.hub, 0, &mut app.edit, Some(Act::Write));
+            let sent = app.hub.devices[0].last_sent.take().map(|r| r.code());
+            assert_eq!(sent, Some(0xB5));
+            assert!(!told(&mut app), "it waits for its answer");
+            answers(&mut app, Lost { code: 0xB5 });
+            assert!(!told(&mut app), "the link dropped");
+            let open = app.edit.take();
+            assert!(!told(&mut app) && !on(&mut app), "closed, the old reading a moment old");
+            // While it is open a new reading tells only as long as it is fresh.
+            app.edit = open;
+            sends_left(&mut app, 0);
+            assert!(told(&mut app), "a new reading, the edit open");
+            app.hub.devices[0].telemetry_at = Some(Came::ago(Duration::from_secs(6)));
+            assert!(!told(&mut app), "it went old, the edit open");
+            app.edit = None;
+            sends_left(&mut app, 0);
+            assert!(told(&mut app) && on(&mut app), "a new reading");
+            assert_eq!(app.hub.devices[0].state, LinkState::Ready);
+        }
+    }
+
+    /// A value a command does not take: the page names the unit and the range of its table row,
+    /// as the label and the command line do, not what the bytes could hold.
+    #[test]
+    fn a_refused_value_names_the_unit_and_the_range() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let volts = ("in mV from 1000 to 200000", "у мВ від 1000 до 200000");
+        let amps = ("in mA from 0 to 2000000", "у мА від 0 до 2000000");
+        for (key, typed, (en, uk)) in [
+            ("voltage_calibration", "53.2 V", volts),
+            ("voltage_calibration", "53,2", volts),
+            ("current_calibration", "5 A", amps),
+            ("current_calibration", "-5000", amps),
+            ("soc_calibration", "300", ("in % from 1 to 99", "у % від 1 до 99")),
+        ] {
+            for (l, says) in [
+                (Lang::En, format!("Not a value this command takes: a whole number {en}")),
+                (Lang::Uk, format!("Таке значення не надіслати: ціле число {uk}")),
+            ] {
+                let mut app = App::with(l, Page::Service, demo_hub(), Some(0));
+                app.edit = Some(demo_cmd(key, typed, ""));
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == says), "{says}: {all}");
+            }
+        }
+        // The clock alone takes a value and has no range.
+        let valued = COMMANDS.iter().filter(|c| c.enc.is_some());
+        let bare: Vec<_> = valued.filter(|c| c.range.is_none()).map(|c| c.key).collect();
+        assert_eq!(bare, ["clock"]);
     }
 
     /// The demo device with `ma` flowing.

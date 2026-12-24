@@ -25,7 +25,7 @@ paths:
   wait; the state is `Connecting`. It holds as long as dropping a `Link` closes it before it returns.
 - A frame's age has one source, `Came::age`: the larger of the ages by `Instant` (it stands still while a
   Linux computer sleeps) and by the wall clock (set back, it counts as 0). Ask `Device::telemetry_age`,
-  `settings_age` and `fresh` (telemetry younger than `FRESH`, 5 s: the window's notice and the emergency
+  `settings_age`, `info_age` and `fresh` (telemetry younger than `FRESH`, 5 s: the window's notice and the emergency
   start go by it), never `elapsed()` of a frame's time. The two-hour history alone counts the time awake.
 - Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`, `info_at`), the
   counters `frame_no` and `answer_no` that match a read-back to its write, the write's state, the request that

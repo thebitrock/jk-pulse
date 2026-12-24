@@ -31,7 +31,7 @@ pub type Opener = Arc<dyn Fn(&Found) -> io::Result<Box<dyn Link>> + Send + Sync>
 const BACKOFF: [Duration; 3] =
     [Duration::from_secs(3), Duration::from_secs(10), Duration::from_secs(30)];
 /// How far back `Device::history` goes.
-const HISTORY: Duration = Duration::from_secs(2 * 3600);
+pub const HISTORY: Duration = Duration::from_secs(2 * 3600);
 /// Telemetry younger than this is fresh: shown as live, and what the emergency start goes by.
 pub const FRESH: Duration = Duration::from_secs(5);
 /// Why a session ended: `drive` does not say whether the link dropped or went silent for 20 s.
@@ -311,6 +311,11 @@ impl Device {
     /// How old the last settings are; `None`: none came.
     pub fn settings_age(&self) -> Option<Duration> {
         Some(self.settings_at?.age(Came::now()))
+    }
+
+    /// How old the last info frame is; `None`: none came.
+    pub fn info_age(&self) -> Option<Duration> {
+        Some(self.info_at?.age(Came::now()))
     }
 
     /// Whether the last telemetry is fresh (`FRESH`), whatever the link's state.

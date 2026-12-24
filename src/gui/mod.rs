@@ -578,13 +578,22 @@ impl App {
     }
 }
 
-/// What a page says before the first frames of `d`: that they are awaited, or, when it is off
-/// (disconnected, or its connect failed for good), what to do.
+/// What a page says before the first frames of `d`: that they are awaited, or, when it is off,
+/// what to do. From a failed connect on, until a link opens or the user connects or disconnects,
+/// that it could not connect, also while the next try goes on; that a link dropped before them.
 fn waiting(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
     let t = match d.state {
+        _ if d.connect_error.is_some() => l.t(
+            "Could not connect: the reason is on the Devices page",
+            "Не вдалося підключитися: причина на сторінці «Пристрої»",
+        ),
         LinkState::Off => l.t(
             "Disconnected: connect it on the Devices page",
             "Відключено: підключіть на сторінці «Пристрої»",
+        ),
+        LinkState::Lost { .. } => l.t(
+            "Link lost: the reason is on the Devices page",
+            "Зв'язок втрачено: причина на сторінці «Пристрої»",
         ),
         _ => l.t("Waiting for the first readings…", "Чекаю на перші дані…"),
     };
@@ -634,23 +643,30 @@ fn group_of(e: &Edit) -> Option<&'static str> {
 }
 
 /// How old what `page` shows of `d` is, and why nothing newer comes, while it is not live; `None`:
-/// it is, or there is nothing to date. The pages with settings tell the older of the settings and
-/// the telemetry.
+/// it is, or there is nothing to date. Settings, Device and Service have values of all three
+/// frames, and tell the age of the oldest.
 fn old_data(l: Lang, page: Page, d: &Device) -> Option<(Duration, &'static str)> {
     // Of an unknown protocol there is the info alone: no reading, so no age.
     if page == Page::Devices || settings::unknown(d) {
         return None;
     }
     let telemetry = d.telemetry_age();
-    let age = match page {
-        Page::Settings | Page::Device | Page::Service => telemetry.max(d.settings_age()),
-        _ => telemetry,
-    }?;
+    let (read, info) = match page {
+        // Without the settings they show nothing: the info alone dates nothing.
+        Page::Settings | Page::Device | Page::Service => {
+            (telemetry.max(d.settings_age()), d.settings_at.and(d.info_age()))
+        }
+        _ => (telemetry, None),
+    };
+    let age = read.max(info)?;
     let why = match d.state {
         LinkState::Ready if telemetry.is_none() || d.fresh() => return None,
-        LinkState::Ready => l.t("connected, waiting for new data", "з'єднано, чекаю на нові дані"),
-        // The first frames of a new link: nothing was lost.
-        LinkState::Handshake if age < FRESH => return None,
+        LinkState::Ready => {
+            l.t("connected, waiting for new data", "підключено, чекаю на нові дані")
+        }
+        // The first frames of a new link: nothing was lost. It reads the info first, which may be
+        // some seconds old when the settings come.
+        LinkState::Handshake if read.is_some_and(|a| a < FRESH) => return None,
         LinkState::Off => l.t("disconnected", "пристрій відключено"),
         _ => l.t("link lost", "зв'язок втрачено"),
     };
@@ -921,7 +937,7 @@ mod tests {
         theme::setup_fonts(&ctx);
         let up = [
             (Lang::En, "connected, waiting for new data"),
-            (Lang::Uk, "з'єднано, чекаю на нові дані"),
+            (Lang::Uk, "підключено, чекаю на нові дані"),
         ];
         for (lang, why) in up {
             let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
@@ -975,6 +991,33 @@ mod tests {
         }
     }
 
+    /// The pages with values of the info frame tell its age when it is the oldest: a read brings it
+    /// after the settings, and either may be lost. Alone it dates nothing: these pages wait for
+    /// the settings.
+    #[test]
+    fn a_page_with_the_info_tells_its_age() {
+        for page in device_pages() {
+            let info = matches!(page, Page::Settings | Page::Device | Page::Service);
+            let mut hub = demo_hub();
+            let d = &mut hub.devices[0];
+            (d.state, d.telemetry_at, d.settings_at) = (lost(), minutes(2), minutes(5));
+            let age = |d: &Device| old_data(Lang::En, page, d).map(|(age, _)| age.as_secs() / 60);
+            d.info_at = minutes(30);
+            assert_eq!(age(d), Some(if info { 30 } else { 2 }), "{page:?}");
+            d.info_at = minutes(1);
+            assert_eq!(age(d), Some(if info { 5 } else { 2 }), "{page:?}: the oldest");
+            (d.info_at, d.telemetry_at, d.settings_at) = (minutes(30), None, None);
+            assert_eq!(age(d), None, "{page:?}: the info alone");
+            // A new link reads the info first, and the settings may take their time: nothing was
+            // lost. Settings of the link before are old, and so is the info then.
+            let now = demo_hub().devices[0].settings_at;
+            (d.state, d.info_at, d.settings_at) = (LinkState::Handshake, minutes(1), now);
+            assert_eq!(age(d), None, "{page:?}: the first frames of a link");
+            (d.info_at, d.settings_at) = (minutes(30), minutes(5));
+            assert_eq!(age(d), info.then_some(30), "{page:?}: those of the link before");
+        }
+    }
+
     /// A reconnect keeps the notice until a fresh reading is there; the first frames of a first
     /// connect are not old, though the link is not Ready yet. An unknown protocol's info has no
     /// age.
@@ -999,17 +1042,20 @@ mod tests {
         }
     }
 
-    /// A device that is off and sent nothing says on every page what to do; while a connect is
-    /// tried, or the link is just up, the readings are awaited.
+    /// A device that is off and sent nothing says on every page what to do, one whose link opened
+    /// and dropped before the first frame that it is lost; while a connect is tried, or the link
+    /// is just up, the readings are awaited.
     #[test]
     fn a_device_that_is_off_is_not_waited_for() {
         let ctx = egui::Context::default();
         theme::setup_fonts(&ctx);
         let off = [
-            (Lang::En, "Disconnected: connect it on the Devices page", "Waiting for the first"),
-            (Lang::Uk, "Відключено: підключіть на сторінці «Пристрої»", "Чекаю на перші"),
+            (Lang::En, "Disconnected: connect it on the Devices page",
+                "Link lost: the reason is on the Devices page", "Waiting for the first"),
+            (Lang::Uk, "Відключено: підключіть на сторінці «Пристрої»",
+                "Зв'язок втрачено: причина на сторінці «Пристрої»", "Чекаю на перші"),
         ];
-        for (lang, want, waits) in off {
+        for (lang, want, dropped, waits) in off {
             let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
             let d = &mut app.hub.devices[0];
             (d.settings, d.telemetry, d.info) = (None, None, None);
@@ -1020,13 +1066,83 @@ mod tests {
                 let all = drawn(&ctx, &mut app);
                 assert!(all.lines().any(|t| t == want), "{page:?}: {all}");
                 assert!(!all.contains(waits), "{page:?}: {all}");
-                for state in [LinkState::Connecting, lost(), LinkState::Handshake] {
+                app.hub.devices[0].state = lost();
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == dropped), "{page:?}: {all}");
+                assert!(!all.contains(waits), "{page:?}: {all}");
+                for state in [LinkState::Connecting, LinkState::Handshake] {
                     app.hub.devices[0].state = state;
                     let all = drawn(&ctx, &mut app);
                     assert!(!all.contains(want), "{page:?}: {all}");
                     assert!(page == Page::Charts || all.contains(waits), "{page:?}: {all}");
                 }
             }
+        }
+    }
+
+    /// A battery of an earlier run that cannot be reached: from the first failed try on, while the
+    /// next one waits or goes on, every page says that it could not connect and where the reason
+    /// is; nothing is awaited, and nowhere is there a lost link, for there never was one. So also
+    /// once the hub gave up.
+    #[test]
+    fn a_battery_that_never_connected_says_so_on_every_page() {
+        use jkpulse::hub::ConnectError;
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let words = [
+            (Lang::En, "Could not connect: the reason is on the Devices page",
+                "Not connected, next try in", ["Waiting", "No readings yet", "ink lost"]),
+            (Lang::Uk, "Не вдалося підключитися: причина на сторінці «Пристрої»",
+                "Не підключено, нова спроба за", ["Чекаю", "Даних ще немає", "втрачено"]),
+        ];
+        for (lang, want, pill, never) in words {
+            let mut hub = Hub::new(Arc::new(|_| Err(io::Error::other("a test opens nothing"))));
+            hub.remember(demo_found());
+            hub.reconnect(0);
+            let mut app = App::with(lang, Page::Overview, hub, Some(0));
+            for page in device_pages().filter(|p| *p != Page::Charts) {
+                app.page = page;
+                let all = drawn(&ctx, &mut app);
+                assert!(all.contains(never[0]), "the first try, {page:?}: {all}");
+            }
+            // The hub's own thread: the try fails at once, its reason is kept from then on.
+            let end = Instant::now() + Duration::from_secs(20);
+            while app.hub.devices[0].connect_error.is_none() {
+                assert!(Instant::now() < end, "no failed connect");
+                app.hub.poll(Instant::now());
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // The thread is let go: the states are the test's from here.
+            let failed = app.hub.devices[0].connect_error.clone().unwrap();
+            assert!(!failed.lasting);
+            app.hub.disconnect(0);
+            let gave_up = ConnectError { lasting: true, ..failed.clone() };
+            for (state, e) in [
+                (lost(), &failed),
+                (LinkState::Connecting, &failed),
+                (LinkState::Off, &gave_up),
+            ] {
+                let d = &mut app.hub.devices[0];
+                (d.state, d.connect_error) = (state.clone(), Some(e.clone()));
+                for page in device_pages() {
+                    app.page = page;
+                    let all = drawn(&ctx, &mut app);
+                    let said = all.lines().filter(|t| *t == want).count();
+                    assert_eq!(said, 1, "{state:?}, {page:?}: {all}");
+                    assert!(!never.iter().any(|t| all.contains(t)), "{state:?}, {page:?}: {all}");
+                }
+                app.page = Page::Devices;
+                let all = drawn(&ctx, &mut app);
+                assert!(!all.contains(never[2]), "{state:?}: {all}");
+                let waits = matches!(state, LinkState::Lost { .. });
+                assert_eq!(all.contains(pill), waits, "{state:?}: {all}");
+                let (_, dot) = link_words(theme::pal(&ctx), lang, &app.hub.devices[0]);
+                assert!(!dot.contains(never[2]), "the bar's dot: {dot}");
+            }
+            // A link that did open and dropped is lost.
+            let d = &mut app.hub.devices[0];
+            (d.state, d.connect_error) = (lost(), None);
+            assert!(drawn(&ctx, &mut app).contains(never[2]));
         }
     }
 

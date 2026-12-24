@@ -25,11 +25,16 @@ paths:
   connected. A stale frame is shown as stale, never as live.
 - Old data (`old_data`, `stale` in `mod.rs`): one notice, drawn by `App::ui` above the page's scroll area, so
   it stays while the page scrolls. It stands on every page of a device while its link is not up, and with the
-  link up while the telemetry is not `fresh`. Settings, Device and Service tell the older of the settings and
-  the telemetry; an unknown protocol has no age. It is a live region (`Role::Status`) named without the age,
+  link up while the telemetry is not `fresh`. Settings, Device and Service have values of all three frames and
+  tell the age of the oldest; an unknown protocol has no age. It is a live region (`Role::Status`) named without the age,
   the text with the age not live: else a screen reader would read it out every second. The page's widgets keep
   their ids whether it is there or not (`skip_ahead_auto_ids`): a field typed into keeps the focus.
-- A page with nothing to show yet says so by `waiting`, which knows a device that is off.
+- A page with nothing to show yet says so by `waiting`, which knows a device that is off and one whose last
+  connect failed (`Device::connect_error`: from the first failed try until a link opens, also while the next
+  try goes on): "could not connect", the reason is on Devices; and "link lost" for one whose link dropped
+  before its first frame. The pill and the bar's dot (`link_words`) go by
+  the same: "not connected", not "link lost", for a remembered battery may never have had a link. Charts
+  whose history has run empty (`hub::HISTORY`) say that the last readings are older than that.
 
 ## Alarms
 
@@ -163,6 +168,9 @@ edges (none while maximized) kept clear of the scroll bar. Windows and macOS kee
 - The Ukrainian must read as a Ukrainian writes it, in the window's own terms (Підключити, Записати,
   «Я розумію», «не перевірено», балансувальний дріт). The user approved the settings group names
   (Коротке замикання; Тривоги, аварійний пуск; Заводські; Опір дротів) and the Overview's texts.
+- One word for the state of a Bluetooth link: «підключено», «підключений», «Підключаюся…», «не підключено»,
+  «відключено»; not «з'єднано» or «під'єднаний» (those are for wires and a charger). The link itself is
+  «з'єднання» or «зв'язок».
 
 ## What is remembered (`prefs.rs`)
 
@@ -211,7 +219,8 @@ errors the same way, by their kind (`charts.rs` `refused`).
   (dummies only) and writes one PPM per shot; `JKPULSE_SHOTS_ONLY=a,b` narrows it. Names: page, state,
   theme, language (`busy-overview-light-uk`, `min-…` at 900 × 600, `stale-…` old data (`stale-up-…` with the
   link up, `stale-none-…` an off device that sent nothing), `alarm-…` the marks of two batteries,
-  `remembered-…` the batteries of an earlier run,
+  `remembered-…` the batteries of an earlier run, `unreached-…` one of them that cannot be reached,
+  `night-…` the charts 8 hours after the link was lost,
   `stage-…` the edit's stages, `svc-…` the Service states, `show-…` the README's fault-free showcase,
   `old24-…` a JK02_24S device,
   `focus-…` the keyboard's focus on "Run…" and on an open edit's Cancel (also `min-…`),

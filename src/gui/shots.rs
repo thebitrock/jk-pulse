@@ -272,7 +272,7 @@ struct Shot {
     small: bool,
     /// The Settings page's edit (its group shown).
     edit: Option<Edit>,
-    /// The Settings group shown, when no edit says.
+    /// The Settings group shown; without one, the edit's.
     group: Option<&'static str>,
     /// Drawn as maximized (the restore button, no border).
     max: bool,
@@ -681,6 +681,8 @@ fn shot_list() -> Vec<Shot> {
             };
             v.push(Shot { edit: done(), ..on("result-", Page::Settings, Vector) });
             v.push(Shot { edit: done(), ..on("held-", Page::Service, Vector) });
+            let other = on("held-", Page::Settings, Vector);
+            v.push(Shot { edit: done(), group: Some("Voltage"), ..other });
         }
     }
     // Why a connect failed, under the device's row: a module this program cannot use (the hub

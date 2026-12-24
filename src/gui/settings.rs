@@ -162,25 +162,30 @@ pub(super) fn lock(l: Lang, d: &Device, i: usize, edit: &Option<Edit>) -> Option
     closed.or_else(|| locked(edit, i).map(|e| lock_text(l, e)))
 }
 
-/// Above a page with buttons: why they are all off, once (each says it on hover): nothing is
-/// written to the device, or the window's sent edit is open and its row is not on this page
-/// (`elsewhere`; where it is, `result` says it).
-pub(super) fn closed_note(
+/// Above a page with buttons: why they are all off, once (each says it on hover).
+pub(super) fn closed_note(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+    if let Some(c) = closed(d) {
+        boxed(ui, c.text(l == Lang::Uk), p.warn, p.warn_bg);
+        ui.add_space(theme::GAP);
+    }
+}
+
+/// Above the cards of a page of device `i` that does not have the sent edit's row (`here`): why
+/// its buttons are off. Where the row is, `result` says it; a device that is only read has
+/// `closed_note`.
+pub(super) fn elsewhere_note(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
-    d: &Device,
-    elsewhere: Option<&Edit>,
+    (d, i): (&Device, usize),
+    edit: &Option<Edit>,
+    here: impl Fn(&Edit) -> bool,
 ) {
-    let one = l.t("One change at a time.", "Лише одна зміна за раз.");
-    if let Some(c) = closed(d) {
-        boxed(ui, c.text(l == Lang::Uk), p.warn, p.warn_bg);
-    } else if let Some(e) = elsewhere {
+    if let Some(e) = locked(edit, i).filter(|e| closed(d).is_none() && !here(e)) {
+        let one = l.t("One change at a time.", "Лише одна зміна за раз.");
         boxed(ui, format!("{one} {}.", lock_text(l, e)), p.muted, p.card);
-    } else {
-        return;
+        ui.add_space(theme::GAP);
     }
-    ui.add_space(theme::GAP);
 }
 
 /// Does what a page's click asked for on device `i`. An edit of a field whose frame is old reads it
@@ -343,9 +348,7 @@ pub fn show(
     if !there.contains(&now) {
         now = there.first().copied().unwrap_or(now);
     }
-    let rows = rows_of(now);
-    let elsewhere = locked(edit, i).filter(|e| !rows.iter().any(|f| f.key == e.key));
-    closed_note(ui, p, l, d, elsewhere);
+    closed_note(ui, p, l, d);
     ui.horizontal_wrapped(|ui| {
         for g in there {
             if tab(ui, p, l.group(g), now == g, 14.0, 30.0) {
@@ -355,6 +358,8 @@ pub fn show(
     });
     ui.add_space(12.0);
     let rows = rows_of(now);
+    // Under the tabs: they keep their place and the focus.
+    elsewhere_note(ui, p, l, (d, i), edit, |e| rows.iter().any(|f| f.key == e.key));
     let mut act = None;
     card(ui, p, |ui| {
         ui.label(RichText::new(l.group(now)).size(16.0).family(bold()).color(p.text));

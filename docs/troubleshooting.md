@@ -29,8 +29,8 @@ words (English). Grey: a failure that may pass (not found in time, a timeout, a 
 back empty): JK Pulse tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not:
 the module itself shows that this program cannot use it as it stands (an `FFE0` service with no
 characteristic `FFE1`, or no `FFE1` to write with or to notify with), or the system says the adapter
-does not support what is asked. JK Pulse then says so in words, with the system's own text on hover,
-stops trying, and the battery shows Disconnected; Connect tries once more.
+does not support what is asked. JK Pulse then says so in words, with the system's own text under
+them after "Details:" where it adds something, stops trying, and the battery shows Disconnected; Connect tries once more.
 A battery that has connected since the window was opened is always retried. On the command line
 `jkpulse` stops at such an error at once and prints the system's words, unless a link to the battery
 opened in an earlier try of the same command (`watch` keeps trying after its first session).

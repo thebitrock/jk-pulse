@@ -330,8 +330,13 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, s: &LinkState) {
 /// already. The row keeps the system's on the hover.
 fn system(l: Lang, e: &str) -> Option<&'static str> {
     // Our transports' words first: the system's text follows them.
-    const KNOWN: [(&str, &str); 14] = [
+    const KNOWN: [(&str, &str); 18] = [
         ("the BMS is out of range", "BMS поза зоною досяжності або її тримає інша програма"),
+        // Windows (`win::status`, `win::winrt_error`).
+        (": unreachable", "BMS поза зоною досяжності або її тримає інша програма"),
+        ("finding the device: nothing found", "Windows не знаходить BMS: вона поза зоною?"),
+        (": access denied", "Windows не дає доступу до BMS"),
+        ("Windows shows no service FFE0", "Windows не бачить у пристрої сервісу FFE0"),
         ("adapter is off or gone", "Bluetooth-адаптер вимкнений або від'єднаний"),
         ("refused the connection", "Bluetooth-адаптер або BMS відхилили з'єднання"),
         ("busy with another connection", "Bluetooth-адаптер або BMS зайняті іншим з'єднанням"),
@@ -593,8 +598,6 @@ mod tests {
         assert!(said.starts_with("Пошук не вдався: він завершився без результату."), "{said}");
     }
 
-    /// Review Focus 4: nothing found, or Bluetooth off, is said with the hint, never an empty
-    /// list.
     /// Bluetooth's usual errors read in Ukrainian; another stays in the system's words.
     #[test]
     fn usual_bluetooth_errors_in_ukrainian() {
@@ -602,11 +605,22 @@ mod tests {
         assert_eq!(dropped(Lang::En, att), att);
         assert!(dropped(Lang::Uk, att).starts_with("BMS поза зоною"));
         assert_eq!(dropped(Lang::Uk, "something else"), "something else");
+        // As `win.rs` words them (`winrt_error`, `status`; the module is the library's own).
+        for e in [
+            "finding the device: nothing found",
+            "discovery: services: unreachable",
+            "writing: access denied",
+            "discovery: Windows shows no service FFE0",
+        ] {
+            assert_ne!(dropped(Lang::Uk, e), e, "not in words: {e}");
+        }
         let off = Err(io::Error::other("Bluetooth is switched off"));
         let said = scan_message(&off, Lang::Uk).unwrap();
         assert!(said.starts_with("Пошук не вдався: Bluetooth вимкнено."), "{said}");
     }
 
+    /// Review Focus 4: nothing found, or Bluetooth off, is said with the hint, never an empty
+    /// list.
     #[test]
     fn scan_message_explains_empty_and_errors() {
         let one = Found { name: "JK-TEST".into(), id: "t".into(), rssi: Some(-60), random: false };

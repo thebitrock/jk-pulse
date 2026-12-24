@@ -18,6 +18,10 @@ paths:
   handle (`Device::worker`, kept after a stop), and it joins the old one before anything else, stopped
   meanwhile or not, so quick Disconnect / Connect presses make a chain and not a pile. The window does not
   wait; the state is `Connecting`. It holds as long as dropping a `Link` closes it before it returns.
+- A frame's age has one source, `Came::age`: the larger of the ages by `Instant` (it stands still while a
+  Linux computer sleeps) and by the wall clock (set back, it counts as 0). Ask `Device::telemetry_age`,
+  `settings_age` and `fresh` (telemetry younger than `FRESH`, 5 s: the window's notice and the emergency
+  start go by it), never `elapsed()` of a frame's time. The two-hour history alone counts the time awake.
 - Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`), the counters
   `frame_no` and `answer_no` that match a read-back to its write, the write's state, and a history of the
   `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
@@ -45,7 +49,8 @@ paths:
   and a field it does not report is not written.
 - A reading the device does not send goes into the history as NaN, like a missing sensor.
 - `Hub::demo` (tests and debug shots only) builds a hub from raw vectors, told, translated and locked as
-  `drive` does it: a demo of the 10.07 vectors is an older BMS.
+  `drive` does it: a demo of the 10.07 vectors is an older BMS. Its frames stay fresh until a test gives
+  them an age (`Came::ago`): a test that waits on real time fails on a loaded computer.
 
 ## `csv.rs` and recording
 

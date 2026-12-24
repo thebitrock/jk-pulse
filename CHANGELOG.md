@@ -6,6 +6,13 @@ the text of its GitHub release.
 ## Unreleased
 
 - Windows: the program no longer needs Microsoft's Visual C++ runtime to be installed.
+- Old readings are told as old on every page of a battery, also while it stays connected but has sent nothing for 5 seconds, and after a reconnect until a fresh reading is there.
+- The notice about old data stays in sight while the page is scrolled, and a screen reader reads it out.
+- With the link lost, the pages Settings, Device and Service tell the age of the settings they show, not only of the readings.
+- The time a computer slept counts: last night's readings are no longer "12 s ago", and the emergency start does not go by them.
+- A battery that is disconnected and has sent nothing says so and where to connect it, instead of "Waiting for the first readings…".
+- Connect shows the battery just connected when the one on the pages is off.
+- In Ukrainian a battery being connected reads «Підключаюся…».
 - A value can be typed as the program shows it, in the window and on the command line: `−10`, `3,6 В`, a calibration with its unit (`53200 mV`). Another unit is refused, never converted.
 - A calibration is shown before it is sent in the large unit too, beside the reading it replaces: `5 mA = 0.005 A, now 5.020 A`.
 - A calibration outside its range, and 0 to 50 mA while current flows (it sets the zero point), needs the tick "I understand" or `--confirm KEY`.

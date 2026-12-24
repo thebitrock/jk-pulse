@@ -27,7 +27,7 @@ use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
 };
 use i18n::Lang;
-use jkpulse::hub::{Device, Hub, LinkState};
+use jkpulse::hub::{Device, FRESH, Hub, LinkState};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -245,6 +245,15 @@ impl App {
         true
     }
 
+    /// Device `i` was connected by hand: the pages show it when the one they show is off (or there
+    /// is none); one that is connected, or tries to be, stays.
+    fn connected(&mut self, i: usize) {
+        let shown = self.cur.and_then(|c| self.hub.devices.get(c));
+        if shown.is_none_or(|d| d.state == LinkState::Off) {
+            self.switch(i);
+        }
+    }
+
     /// Does what a click on the Devices page asked for.
     fn on_devices(&mut self, ctx: &egui::Context, act: Option<devices::Act>) {
         use devices::Act;
@@ -255,15 +264,14 @@ impl App {
                 // A search takes radio time from the link being opened (spec 5): it ends here.
                 self.search.stop();
                 let i = self.hub.connect(f);
-                if self.cur.is_none() {
-                    self.switch(i);
-                }
+                self.connected(i);
             }
             Some(Act::Disconnect(i)) => self.hub.disconnect(i),
             Some(Act::Reconnect(i)) => {
                 // As Connect: a search takes radio time from the link being opened.
                 self.search.stop();
                 self.hub.reconnect(i);
+                self.connected(i);
             }
             Some(Act::Show(i)) => {
                 if self.switch(i) {
@@ -364,9 +372,6 @@ impl App {
             );
             return note(ui, p, none, 14.5);
         };
-        if let (Some(at), true) = (d.telemetry_at, d.state != LinkState::Ready) {
-            stale(ui, p, l, &d.state, at.elapsed());
-        }
         // The help tells nothing of the write on a BMS that is only read.
         help::writes(ui.ctx(), settings::closed(d).is_none());
         // Only the Device page has something to show; a running recording can still be stopped.
@@ -397,14 +402,22 @@ impl App {
             }
             (Page::Cells, Some(t), _) => cells::show(ui, p, l, t, s),
             (Page::Status, Some(t), _) => status::show(ui, p, l, t),
-            _ => waiting(ui, p, l),
+            _ => waiting(ui, p, l, d),
         }
     }
 }
 
-/// What a page says before the first frames.
-fn waiting(ui: &mut egui::Ui, p: Pal, l: Lang) {
-    note(ui, p, l.t("Waiting for the first readings…", "Чекаю на перші дані…"), 14.5);
+/// What a page says before the first frames of `d`: that they are awaited, or, when it is off
+/// (disconnected, or its connect failed for good), what to do.
+fn waiting(ui: &mut egui::Ui, p: Pal, l: Lang, d: &Device) {
+    let t = match d.state {
+        LinkState::Off => l.t(
+            "Disconnected: connect it on the Devices page",
+            "Відключено: підключіть на сторінці «Пристрої»",
+        ),
+        _ => l.t("Waiting for the first readings…", "Чекаю на перші дані…"),
+    };
+    note(ui, p, t, 14.5);
 }
 
 /// Where to write about a BMS whose protocol is not known.
@@ -449,26 +462,62 @@ fn group_of(e: &Edit) -> Option<&'static str> {
     settings::groups().any(|x| x == g).then_some(g)
 }
 
-/// Above the readout pages while the link is not up: how old the numbers below are, in the
-/// warning colour. Repaints each second, so the age counts on.
-fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, state: &LinkState, age: Duration) {
+/// How old what `page` shows of `d` is, and why nothing newer comes, while it is not live; `None`:
+/// it is, or there is nothing to date. The pages with settings tell the older of the settings and
+/// the telemetry.
+fn old_data(l: Lang, page: Page, d: &Device) -> Option<(Duration, &'static str)> {
+    // Of an unknown protocol there is the info alone: no reading, so no age.
+    if page == Page::Devices || settings::unknown(d) {
+        return None;
+    }
+    let telemetry = d.telemetry_age();
+    let age = match page {
+        Page::Settings | Page::Device | Page::Service => telemetry.max(d.settings_age()),
+        _ => telemetry,
+    }?;
+    let why = match d.state {
+        LinkState::Ready if telemetry.is_none() || d.fresh() => return None,
+        LinkState::Ready => l.t("connected, waiting for new data", "з'єднано, чекаю на нові дані"),
+        // The first frames of a new link: nothing was lost.
+        LinkState::Handshake if age < FRESH => return None,
+        LinkState::Off => l.t("disconnected", "пристрій відключено"),
+        _ => l.t("link lost", "зв'язок втрачено"),
+    };
+    Some((age, why))
+}
+
+/// The notice above a page whose data is old (`old_data`), in the warning colour. Repaints each
+/// second, so the age counts on. A live region for a screen reader, by a name without the age:
+/// it is read out when the notice comes and when the reason changes, not every second.
+fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, at: Rect, (age, why): (Duration, &str)) {
+    use egui::accesskit::{Live, Role};
     let age = match age.as_secs() {
         s if s < 60 => format!("{s} {}", l.unit("s")),
         _ => l.dur(age),
     };
-    let why = match state {
-        LinkState::Off => l.t("disconnected", "пристрій відключено"),
-        _ => l.t("link lost", "зв'язок втрачено"),
-    };
     let text = format!("⚠ {} {age} {}, {why}", l.t("Data from", "Дані"), l.t("ago", "тому"));
-    let fill = Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
-    let fill = fill.inner_margin(Margin::symmetric(10, 6));
-    fill.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(text).size(13.5).color(p.warn));
+    let name = format!("{} {why}", l.t("Old data:", "Старі дані:"));
+    let b = UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min));
+    ui.scope_builder(b.accessibility_role(Role::Status).accessibility_label(name), |ui| {
+        let live = |ui: &egui::Ui, id, live| {
+            ui.ctx().accesskit_node_builder(id, |n| n.set_live(live));
+        };
+        live(ui, ui.unique_id(), Live::Polite);
+        let fill = Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
+        fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let r = ui.label(RichText::new(text).size(13.5).color(p.warn));
+            // It would take the region's from its parent.
+            live(ui, r.id, Live::Off);
+        });
     });
-    ui.add_space(theme::GAP);
     ui.ctx().request_repaint_after(Duration::from_secs(1));
+}
+
+/// The sides of the page in a window that shows `all`: 48 px from its edges, 1180 at most.
+fn sides(all: Rect) -> egui::Rangef {
+    let left = all.left() + theme::SIDE;
+    egui::Rangef::new(left, (all.right() - theme::SIDE).min(left + theme::MAX_W))
 }
 
 impl eframe::App for App {
@@ -521,7 +570,7 @@ impl eframe::App for App {
                 if let Some(g) = sent.and_then(group_of) {
                     self.group = g;
                 }
-                settings::opened(&mut self.hub, i, Instant::now());
+                settings::opened(&mut self.hub, i);
             }
         }
         let maximized = self.maximized(&ctx);
@@ -530,6 +579,21 @@ impl eframe::App for App {
             self.top_bar(ui, p, maximized);
             let r = ui.available_rect_before_wrap();
             ui.painter().hline(r.x_range(), r.top(), Stroke::new(1.0, p.border));
+            // Above the page, not in it: it stays while the page is scrolled.
+            let d = self.cur.and_then(|i| self.hub.devices.get(i));
+            let old = d.and_then(|d| old_data(self.lang, self.page, d));
+            match old {
+                Some(old) => {
+                    let y = egui::Rangef::new(r.top() + theme::GAP, f32::INFINITY);
+                    let at = Rect::from_x_y_ranges(sides(ui.clip_rect()), y);
+                    stale(ui, p, self.lang, at, old);
+                }
+                // The page's widgets keep their ids, so a field being typed into keeps the focus
+                // when the notice comes or goes.
+                None => ui.skip_ahead_auto_ids(1),
+            }
+            let margin = if old.is_some() { theme::GAP } else { 22.0 };
+            let r = ui.available_rect_before_wrap();
             // Clear of the right and bottom resize bands (`frame`), which would take a press
             // meant for the page: the scroll bar in from the edge, the page's view ends above
             // the bottom one. The page's own margins are unchanged.
@@ -540,10 +604,9 @@ impl eframe::App for App {
             area.max_height(r.height() - inset).show(ui, |ui| {
                 // The page's bounds from the visible area: 48 px from the sides, 1180 at most.
                 let clip = ui.clip_rect();
-                let left = clip.left() + theme::SIDE;
-                let right = (clip.right() - theme::SIDE).min(left + theme::MAX_W);
-                let top = ui.cursor().top() + 22.0;
-                let rect = Rect::from_min_max(pos2(left, top), pos2(right, f32::INFINITY));
+                let top = ui.cursor().top() + margin;
+                let y = egui::Rangef::new(top, f32::INFINITY);
+                let rect = Rect::from_x_y_ranges(sides(clip), y);
                 let b = UiBuilder::new().max_rect(rect).layout(Layout::top_down(Align::Min));
                 let r = ui.scope_builder(b, |ui| self.page(ui, p, window)).response.rect;
                 let bottom = r.bottom() + 22.0;
@@ -552,7 +615,7 @@ impl eframe::App for App {
                 #[cfg(debug_assertions)]
                 if let Some(a) = self.scroll.take() {
                     // From the top margin: `Min` is the unscrolled page.
-                    let all = used.with_min_y(top - 22.0);
+                    let all = used.with_min_y(top - margin);
                     let now = egui::style::ScrollAnimation::none();
                     ui.scroll_to_rect_animation(all, Some(a), now);
                 }
@@ -626,6 +689,264 @@ mod tests {
                 out.textures_delta.clear(); // no painter takes them
             }
         }
+    }
+
+    /// The pages of a device: all but Devices.
+    fn device_pages() -> impl Iterator<Item = Page> {
+        Page::ALL.into_iter().filter(|p| *p != Page::Devices)
+    }
+
+    /// The notices about old data `app` draws on `page`, the age cut out: it counts on.
+    fn notices(ctx: &egui::Context, app: &mut App, page: Page) -> Vec<String> {
+        app.page = page;
+        let all = drawn_at(ctx, app, 600.0, vec![]).into_iter();
+        let old = all.filter(|(t, _)| t.starts_with("⚠ Data from") || t.starts_with("⚠ Дані"));
+        old.map(|(t, _)| t.split_once(", ").expect("a reason").1.into()).collect()
+    }
+
+    fn lost() -> LinkState {
+        LinkState::Lost { reason: "x".into(), retry_at: Instant::now() + REPAINT }
+    }
+
+    fn minutes(n: u64) -> Option<Came> {
+        // And some seconds: a slow test does not reach the next one.
+        Some(Came::ago(Duration::from_secs(n * 60 + 20)))
+    }
+
+    /// The link up and the telemetry older than 5 s: every page of the device says so, Devices
+    /// does not; with fresh telemetry none does, however old the settings.
+    #[test]
+    fn old_telemetry_is_told_on_every_page_while_the_link_is_up() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let up = [
+            (Lang::En, "connected, waiting for new data"),
+            (Lang::Uk, "з'єднано, чекаю на нові дані"),
+        ];
+        for (lang, why) in up {
+            let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
+            app.hub.devices[0].settings_at = minutes(60);
+            for page in Page::ALL {
+                assert_eq!(notices(&ctx, &mut app, page), [""; 0], "{page:?}, fresh");
+            }
+            app.hub.devices[0].telemetry_at = Some(Came::ago(FRESH));
+            for page in device_pages() {
+                assert_eq!(notices(&ctx, &mut app, page), [why], "{page:?}");
+            }
+            assert_eq!(notices(&ctx, &mut app, Page::Devices), [""; 0]);
+        }
+    }
+
+    /// What `old_data` tells of the demo device in `state`, its frames come then, on `page`: the
+    /// age in whole minutes and the reason.
+    fn told(
+        state: &LinkState,
+        page: Page,
+        telemetry: Option<Came>,
+        settings: Option<Came>,
+    ) -> Option<(u64, &'static str)> {
+        let mut hub = demo_hub();
+        let d = &mut hub.devices[0];
+        (d.state, d.telemetry_at, d.settings_at) = (state.clone(), telemetry, settings);
+        old_data(Lang::En, page, d).map(|(age, why)| (age.as_secs() / 60, why))
+    }
+
+    /// A page with settings tells the older of the settings and the telemetry, and the settings'
+    /// age when no telemetry came; the others the telemetry's, as ever.
+    #[test]
+    fn a_page_with_settings_tells_their_age() {
+        let up = LinkState::Ready;
+        for page in device_pages() {
+            let settings = matches!(page, Page::Settings | Page::Device | Page::Service);
+            let of = |yes, no| if settings { yes } else { no };
+            for (state, why) in [(lost(), "link lost"), (LinkState::Off, "disconnected")] {
+                let told = |t, s| told(&state, page, t, s);
+                assert_eq!(told(minutes(2), minutes(9)), Some((of(9, 2), why)), "{page:?}");
+                assert_eq!(told(minutes(9), minutes(2)), Some((9, why)), "{page:?}");
+                assert_eq!(told(None, minutes(9)), settings.then_some((9, why)), "{page:?}");
+                assert_eq!(told(None, None), None, "{page:?}: nothing to date");
+            }
+            let why = "connected, waiting for new data";
+            let old = told(&up, page, minutes(2), minutes(9));
+            assert_eq!(old, Some((of(9, 2), why)), "{page:?}: never younger than it is");
+            // A night asleep, in which only the wall clock moved.
+            let slept = minutes(8 * 60).map(|c| Came { at: Instant::now(), ..c });
+            assert_eq!(told(&up, page, slept, None), Some((8 * 60, why)), "{page:?}");
+        }
+    }
+
+    /// A reconnect keeps the notice until a fresh reading is there; the first frames of a first
+    /// connect are not old, though the link is not Ready yet. An unknown protocol's info has no
+    /// age.
+    #[test]
+    fn the_notice_goes_with_a_fresh_reading_only() {
+        let fresh = demo_hub().devices[0].telemetry_at;
+        for page in device_pages() {
+            for s in [lost(), LinkState::Connecting, LinkState::Handshake, LinkState::Ready] {
+                assert!(told(&s, page, minutes(2), fresh).is_some(), "{s:?}, {page:?}");
+            }
+            for s in [LinkState::Handshake, LinkState::Ready] {
+                for telemetry in [None, fresh] {
+                    assert_eq!(told(&s, page, telemetry, fresh), None, "{s:?}, {page:?}");
+                }
+            }
+            for s in [LinkState::Ready, lost(), LinkState::Off] {
+                let mut hub = unknown_hub();
+                let d = &mut hub.devices[0];
+                (d.state, d.telemetry_at, d.settings_at) = (s, minutes(2), minutes(2));
+                assert_eq!(old_data(Lang::En, page, d), None, "unknown, {page:?}");
+            }
+        }
+    }
+
+    /// A device that is off and sent nothing says on every page what to do; while a connect is
+    /// tried, or the link is just up, the readings are awaited.
+    #[test]
+    fn a_device_that_is_off_is_not_waited_for() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let off = [
+            (Lang::En, "Disconnected: connect it on the Devices page", "Waiting for the first"),
+            (Lang::Uk, "Відключено: підключіть на сторінці «Пристрої»", "Чекаю на перші"),
+        ];
+        for (lang, want, waits) in off {
+            let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
+            let d = &mut app.hub.devices[0];
+            (d.settings, d.telemetry, d.info) = (None, None, None);
+            (d.settings_at, d.telemetry_at) = (None, None);
+            for page in device_pages() {
+                app.page = page;
+                app.hub.devices[0].state = LinkState::Off;
+                let all = drawn(&ctx, &mut app);
+                assert!(all.lines().any(|t| t == want), "{page:?}: {all}");
+                assert!(!all.contains(waits), "{page:?}: {all}");
+                for state in [LinkState::Connecting, lost(), LinkState::Handshake] {
+                    app.hub.devices[0].state = state;
+                    let all = drawn(&ctx, &mut app);
+                    assert!(!all.contains(want), "{page:?}: {all}");
+                    assert!(page == Page::Charts || all.contains(waits), "{page:?}: {all}");
+                }
+            }
+        }
+    }
+
+    /// Connect, from the search or in the battery's own row, shows that battery when the one
+    /// shown is off; not beside one that is connected or tries to be, nor while a write waits.
+    #[test]
+    fn connect_shows_the_battery_beside_one_that_is_off() {
+        use devices::Act;
+        let ctx = egui::Context::default();
+        let two = |shown: LinkState| {
+            let mut app = App::with(Lang::En, Page::Devices, demo_hub2(), Some(0));
+            app.hub.devices[0].state = shown;
+            app.hub.devices[1].state = LinkState::Off;
+            app
+        };
+        let third = || jkpulse::bt::Found { id: "demo-3".into(), ..other_found() };
+        let acts: [fn() -> Act; 2] = [|| Act::Reconnect(1), || Act::Connect(other_found())];
+        for act in acts {
+            let mut app = two(LinkState::Off);
+            app.on_devices(&ctx, Some(act()));
+            assert_eq!((app.cur, app.page), (Some(1), Page::Devices), "the one shown is off");
+            for on in [LinkState::Ready, LinkState::Connecting, LinkState::Handshake, lost()] {
+                let mut app = two(on.clone());
+                app.on_devices(&ctx, Some(act()));
+                assert_eq!(app.cur, Some(0), "{on:?}: it stays");
+            }
+            let mut app = two(LinkState::Off);
+            let mut e = demo_edit("balance_trigger_delta", "0.011");
+            e.sent(0x06, None);
+            app.edit = Some(e);
+            app.on_devices(&ctx, Some(act()));
+            assert!(app.cur == Some(0) && app.edit.is_some(), "a write waits: the page is held");
+        }
+        let mut app = two(LinkState::Off);
+        app.on_devices(&ctx, Some(Act::Connect(third())));
+        assert_eq!(app.cur, Some(2), "one the hub did not have");
+        let mut app = two(LinkState::Off);
+        app.on_devices(&ctx, Some(Act::Reconnect(0)));
+        assert_eq!(app.cur, Some(0), "itself");
+    }
+
+    /// The notice stands above the page: it does not move when the page is scrolled to its end.
+    #[test]
+    fn the_notice_stays_while_the_page_scrolls() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Status, demo_hub(), Some(0));
+        app.hub.devices[0].state = LinkState::Off;
+        let mut at = |end| {
+            app.hub.devices[0].telemetry_at = minutes(2);
+            app.scroll = Some(if end { Align::Max } else { Align::Min });
+            // The scroll shows some frames later.
+            (0..8).for_each(|_| drop(drawn_at(&ctx, &mut app, 600.0, vec![])));
+            let all = drawn_at(&ctx, &mut app, 600.0, vec![]);
+            let notice = all.iter().find(|(t, _)| t.starts_with("⚠ Data from"));
+            let page: Vec<_> = all.iter().map(|(t, _)| t.clone()).collect();
+            (notice.expect("the notice").1.top(), page)
+        };
+        let (top, end) = (at(false), at(true));
+        assert_eq!(top.0, end.0, "the notice's place");
+        assert_ne!(top.1, end.1, "the page is scrolled");
+    }
+
+    /// The notice is a live region: one node, named by the reason alone, so that a screen reader
+    /// reads it out once and not each second; the text with the age is not live.
+    #[test]
+    fn the_notice_is_a_live_region() {
+        use egui::accesskit::{Live, Role};
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        ctx.enable_accesskit();
+        let mut frame = eframe::Frame::_new_kittest();
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
+        let mut live = |app: &mut App| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.ui(ui, &mut frame));
+            out.textures_delta.clear(); // no painter takes them
+            let tree = out.platform_output.accesskit_update.expect("a tree");
+            let nodes = tree.nodes.into_iter();
+            let told: Vec<_> = nodes.filter(|(_, n)| n.live().is_some()).collect();
+            let old = told.iter().find(|(_, n)| n.live() == Some(Live::Polite)).cloned();
+            let quiet = told.iter().filter(|(_, n)| n.live() == Some(Live::Off));
+            let quiet: Vec<_> = quiet.map(|(_, n)| n.value().unwrap_or_default().into()).collect();
+            (told.len(), old, quiet)
+        };
+        assert_eq!(live(&mut app).0, 0, "fresh: nothing is live");
+        let mut ids = Vec::new();
+        for age in [7, 9] {
+            app.hub.devices[0].telemetry_at = minutes(age);
+            let (n, old, quiet): (_, _, Vec<String>) = live(&mut app);
+            let (id, node) = old.expect("a live node");
+            assert_eq!((n, node.role()), (2, Role::Status));
+            assert_eq!(node.label(), Some("Old data: connected, waiting for new data"));
+            assert!(quiet.len() == 1 && quiet[0].contains(&format!("{age} min ago")), "{quiet:?}");
+            ids.push(id);
+        }
+        assert_eq!(ids[0], ids[1], "the same node: nothing new to read out");
+    }
+
+    /// A field being typed into keeps the focus when the notice comes and when it goes.
+    #[test]
+    fn typing_goes_on_when_the_notice_comes() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::with(Lang::En, Page::Settings, demo_hub(), Some(0));
+        app.edit = Some(demo_edit("balance_trigger_delta", "0.01"));
+        app.group = app.edit.as_ref().and_then(group_of).expect("its group");
+        drawn_at(&ctx, &mut app, WHOLE, vec![]);
+        let all = drawn_at(&ctx, &mut app, WHOLE, vec![]);
+        let input = all.iter().find(|(t, _)| t == "0.01").expect("the input").1.center();
+        click_at(&ctx, &mut app, input);
+        let fresh = app.hub.devices[0].telemetry_at;
+        let old = minutes(2);
+        for (came, digit) in [(fresh, "1"), (old, "2"), (old, "3"), (fresh, "4")] {
+            app.hub.devices[0].telemetry_at = came;
+            drawn_at(&ctx, &mut app, WHOLE, vec![]);
+            drawn_at(&ctx, &mut app, WHOLE, vec![egui::Event::Text(digit.into())]);
+        }
+        let mut text: Vec<char> = app.edit.as_ref().unwrap().text.chars().collect();
+        text.sort_unstable();
+        assert_eq!(String::from_iter(text), ".0011234", "every digit typed");
     }
 
     /// Review Focus 2: another device becomes the current one, or none, while an edit is open
@@ -1244,6 +1565,8 @@ mod tests {
         assert!(app.closing.is_some());
         let shown = drawn(&ctx, &mut app);
         assert!(shown.contains("Closing once the BMS answers"), "{shown}");
+        // Held since a time to come: drawing may take the 10 s on a loaded computer.
+        app.closing = Some(Instant::now() + Duration::from_secs(3600));
         assert!(!logic(&mut app, &none).contains(&Cmd::Close), "still waiting");
         let status = Accepted;
         let answer = jkpulse::hub::WriteState::Answered { code: 0x06, status, certain: true };

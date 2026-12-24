@@ -979,6 +979,10 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(vec2(1600.0, 900.0)));
             }
         }
+        // The page just opened shows the edit's group: the shot's own a frame later, as by a click.
+        if let (1, Some(g)) = (t, s.group) {
+            self.group = g;
+        }
         let clock = s.page == Page::Device && !matches!(s.data, Data::Older | Data::Unknown);
         if let Some(d) = self.hub.devices.first_mut().filter(|_| clock) {
             // The vector's clock is hours old: the BMS 42 s ahead of this PC instead, in every

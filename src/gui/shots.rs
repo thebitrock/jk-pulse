@@ -301,6 +301,8 @@ struct Shot {
     /// The demo device's last failed connect (`connect-…`): a lasting one leaves it off, a
     /// passing one lost, trying again in 9 s.
     connect_error: Option<jkpulse::hub::ConnectError>,
+    /// Shift+Tab pressed so many times (`focus-…`): the focus on one of the last things.
+    back: u64,
 }
 
 /// An edit of `key` on the demo device, `text` typed.
@@ -414,7 +416,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
 /// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the marks of two
 /// batteries' faults (`alarm-…`), at both sizes; the batteries of an earlier run
-/// (`remembered-…`), at both sizes; the Settings page
+/// (`remembered-…`), at both sizes; the reasons in a line (`lost-…`, `connect-other-…`, `rec-…`,
+/// `result-…`, `held-…`), at both sizes; the Settings page
 /// with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
@@ -465,6 +468,7 @@ fn shot_list() -> Vec<Shot> {
             closing: false,
             no_dialog: false,
             connect_error: None,
+            back: 0,
         }
     };
     let mut v = Vec::new();
@@ -620,7 +624,7 @@ fn shot_list() -> Vec<Shot> {
         }
     }
     // The Devices page: nothing connected, a search running, what it found, two devices (the
-    // first recording), nothing found, a failed search; the Charts page recording.
+    // first recording), nothing found, a failed search.
     for theme in [Light, Dark] {
         for lang in [Lang::Uk, Lang::En] {
             let dev = |prefix: &str, devices, scan| {
@@ -633,8 +637,6 @@ fn shot_list() -> Vec<Shot> {
             v.push(dev("two-", 2, Scan::Found));
             v.push(dev("nothing-", 0, Scan::Nothing));
             v.push(dev("failed-", 0, Scan::Failed));
-            let rec = shot("rec-", Page::Charts, theme, lang, Vector, Align::Min, false);
-            v.push(Shot { rec: true, ..rec });
         }
     }
     for lang in [Lang::Uk, Lang::En] {
@@ -654,6 +656,33 @@ fn shot_list() -> Vec<Shot> {
             v.push(Shot { at: Align::Max, ..s });
         }
     }
+    // What stands in a line of its own, not on a hover: why the link is lost (the widest row too:
+    // a long name, faults, recording; the other device off), the details of a failed connect, the
+    // file of a recording, why the buttons beside a sent write wait, on its page and on another.
+    let other = jkpulse::hub::ConnectError {
+        reason: "discovery: service FFE0 has no characteristic FFE1".into(),
+        lasting: true,
+    };
+    for (small, min) in [(false, ""), (true, "min-")] {
+        for (theme, lang) in [Light, Dark].into_iter().flat_map(|t| [(t, Lang::Uk), (t, Lang::En)])
+        {
+            let on = |prefix: &str, page, data| {
+                shot(&format!("{min}{prefix}"), page, theme, lang, data, Align::Min, small)
+            };
+            let lost = on("lost-", Page::Devices, Stale);
+            let lost = Shot { devices: 2, alarms: [true, false], scan: Scan::Found, ..lost };
+            v.push(Shot { rec: true, long_name: true, ..lost });
+            let failed = on("connect-other-", Page::Devices, Vector);
+            v.push(Shot { scan: Scan::Found, connect_error: Some(other.clone()), ..failed });
+            v.push(Shot { rec: true, ..on("rec-", Page::Charts, Vector) });
+            let done = || {
+                let (_, w, back) = stages().into_iter().find(|s| s.0 == "done").expect("a stage");
+                Some(written(w, back))
+            };
+            v.push(Shot { edit: done(), ..on("result-", Page::Settings, Vector) });
+            v.push(Shot { edit: done(), ..on("held-", Page::Service, Vector) });
+        }
+    }
     // Why a connect failed, under the device's row: a module this program cannot use (the hub
     // gave up: red, the device off), and one not heard in time (it tries again: muted).
     let lasting = jkpulse::hub::ConnectError {
@@ -664,15 +693,10 @@ fn shot_list() -> Vec<Shot> {
         reason: "the device was not seen in 10 s".into(),
         lasting: false,
     };
-    let other = jkpulse::hub::ConnectError {
-        reason: "discovery: service FFE0 has no characteristic FFE1".into(),
-        lasting: true,
-    };
     for (theme, lang) in [(Light, Lang::Uk), (Dark, Lang::En)] {
         let kinds = [
             ("connect-lasting-", &lasting),
             ("connect-passing-", &passing),
-            ("connect-other-", &other),
         ];
         for (prefix, e) in kinds {
             let s = shot(prefix, Page::Devices, theme, lang, Vector, Align::Min, false);
@@ -761,6 +785,21 @@ fn shot_list() -> Vec<Shot> {
             v.push(Shot { help: Some("cell_ovp"), group: Some("Voltage"), ..s });
         }
     };
+    // The keyboard's focus, the page scrolled to it: on the last "Run…" (its «i» comes after it),
+    // and on Cancel of an open edit. The window's three buttons are the last of all.
+    let focus = |v: &mut Vec<Shot>, small| {
+        let prefix = if small { "min-focus-" } else { "focus-" };
+        for (theme, lang) in [Light, Dark].into_iter().flat_map(|t| [(t, Lang::Uk), (t, Lang::En)])
+        {
+            let run = shot(prefix, Page::Service, theme, lang, Vector, Align::Min, small);
+            let edit = demo_edit("power_off_voltage", "2.610");
+            let edit = on(prefix, Page::Settings, theme, lang, edit, small);
+            for (s, back) in [(run, 2), (edit, 1)] {
+                v.push(Shot { back: back + if frame::OWN { 3 } else { 0 }, ..s });
+            }
+        }
+    };
+    focus(&mut v, false);
     older(&mut v, false);
     // Before the small ones, which keep the window small.
     let wide = shot("wide-long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
@@ -787,10 +826,6 @@ fn shot_list() -> Vec<Shot> {
         v.push(Shot { unlisted: true, ..none });
         let two = shot("min-two-", Page::Devices, Light, lang, Vector, Align::Min, true);
         v.push(Shot { devices: 2, scan: Scan::Found, rec: true, ..two });
-        // The widest row: a long name, faults, its link lost, recording; the other device off.
-        let lost = shot("min-lost-", Page::Devices, Light, lang, Data::Stale, Align::Min, true);
-        let lost = Shot { devices: 2, alarms: [true, false], scan: Scan::Found, ..lost };
-        v.push(Shot { rec: true, long_name: true, ..lost });
         let name = "min-connect-lasting-";
         let gave_up = shot(name, Page::Devices, Light, lang, Vector, Align::Min, true);
         v.push(Shot { scan: Scan::Found, connect_error: Some(lasting.clone()), ..gave_up });
@@ -801,6 +836,7 @@ fn shot_list() -> Vec<Shot> {
         let list = on("min-list-uart1_protocol-", Page::Settings, Light, lang, e, true);
         v.push(Shot { at: Align::Max, ..list });
     }
+    focus(&mut v, true);
     older(&mut v, true);
     stale(&mut v, true);
     alarm(&mut v, true);
@@ -869,7 +905,8 @@ impl App {
             }
             if s.data == Data::Stale {
                 d.settings_at = Some(Came::ago(Duration::from_secs(300)));
-                let (reason, retry_at) = ("demo".into(), Instant::now() + Duration::from_secs(9));
+                let reason = jkpulse::hub::LOST.into();
+                let retry_at = Instant::now() + Duration::from_secs(9);
                 d.state = LinkState::Lost { reason, retry_at };
             }
             d.connect_error = s.connect_error.clone();
@@ -878,7 +915,7 @@ impl App {
                     true => LinkState::Off,
                     false => {
                         let retry_at = Instant::now() + Duration::from_secs(9);
-                        LinkState::Lost { reason: "demo".into(), retry_at }
+                        LinkState::Lost { reason: e.reason.clone(), retry_at }
                     }
                 };
             }
@@ -956,6 +993,12 @@ impl App {
             Some(key) if t > 0 => egui::Popup::open_id(ctx, help::id(key)),
             _ if t == 0 => egui::Popup::close_all(ctx),
             _ => {}
+        }
+        // Each step takes a frame more.
+        if t == 1 {
+            ctx.memory_mut(|m| m.focused().into_iter().for_each(|id| m.surrender_focus(id)));
+        } else if t > 0 && t % 2 == 0 && t / 2 <= s.back {
+            ctx.memory_mut(|m| m.move_focus(egui::FocusDirection::Previous));
         }
         if t == 15 {
             let path = dir.join(format!("{}.ppm", s.name));

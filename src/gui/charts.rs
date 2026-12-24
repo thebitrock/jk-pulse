@@ -3,9 +3,8 @@
 //! current, SOC, cell spread, temperatures; and the CSV recording (rfd's save dialog, then
 //! `Hub::record`), its state, its file and Stop.
 
-use super::devices::called;
 use super::i18n::Lang;
-use super::settings::button;
+use super::settings::{button, called};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary};
 use super::waiting;
 use eframe::egui::{self, Align, Color32, Layout, RichText, Sense, Shape, Stroke, pos2, vec2};

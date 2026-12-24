@@ -3,7 +3,7 @@
 //! Show (the device the pages show), Disconnect or Connect again. Several at once.
 
 use super::i18n::Lang;
-use super::settings::{boxed, small};
+use super::settings::{boxed, called, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
 use super::{Faults, link_words, rssi, signal};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
@@ -262,15 +262,6 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang) {
     );
     note(ui, p, format!("JK Pulse {} · {unofficial}", env!("CARGO_PKG_VERSION")), 12.0);
     note(ui, p, env!("CARGO_PKG_REPOSITORY"), 12.0);
-}
-
-/// `add`, whose first widget a screen reader names `name`: a button that repeats on the page says
-/// its row ("Connect: JK-TEST"), a field its label.
-pub(super) fn called<R>(ui: &mut egui::Ui, name: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let id = ui.next_auto_id();
-    let r = add(ui);
-    ui.ctx().accesskit_node_builder(id, |n| n.set_label(name));
-    r
 }
 
 /// A card's title, `right` at its right (added right to left).

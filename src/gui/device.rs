@@ -5,14 +5,13 @@
 //! `clock` command, confirmed as every command is.
 
 use super::{Page, tell_us, waiting};
-use super::devices::called;
 use super::edit::Edit;
 use super::help;
 use super::i18n::Lang;
 use super::model::{older, value_of};
 use super::service;
 use super::settings::{
-    self, Act, change, closed_note, editing, label, off, show_hide, small, unknown,
+    self, Act, called, change, closed_note, editing, label, locked, off, show_hide, small, unknown,
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
@@ -167,7 +166,12 @@ pub fn show(
     let has_clock = sent || settings::closed(d).is_none();
     let ready = d.state == LinkState::Ready;
     let (off, lock) = (off(l, d, edit), settings::lock(l, d, i, edit));
-    closed_note(ui, p, l, d);
+    // The Clock card's Sync and the fields of the info frame that have a row.
+    let here = |e: &&Edit| {
+        let mine = |f: &Field| NAMES.contains(&f.key) || f.secret || f.group == "Device";
+        e.key == "clock" || e.field().is_some_and(mine)
+    };
+    closed_note(ui, p, l, d, locked(edit, i).filter(|e| !here(e)));
     if unknown {
         tell_us(ui, p, l.t(
             "Please tell us about this BMS, with the model and the versions below:",
@@ -299,8 +303,7 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
         }
         None => help::row(ui, p, l, &label(l, f), f.key, last, |ui| {
             let (name, lock) = (label(l, f), cx.lock.as_deref());
-            let edit = format!("{}: {name}", l.t("Edit", "Змінити"));
-            if f.write.is_some() && called(ui, &edit, |ui| change(ui, p, l, lock)) {
+            if f.write.is_some() && change(ui, p, l, &name, lock) {
                 cx.act = Some(Act::Start(Edit::new(i, f, &f.read(cx.info))));
             }
             let t = show_hide(l, shown);

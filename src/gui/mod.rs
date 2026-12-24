@@ -1747,7 +1747,8 @@ mod tests {
                 draw(&mut app);
             }
             app.hub.record(0, None).unwrap();
-            app.hub.devices[0].csv_error = Some("no space left on device".into());
+            let full = (io::ErrorKind::StorageFull, "no space left on device".into());
+            app.hub.devices[0].csv_error = Some(full);
             draw(&mut app);
             for e in [io::ErrorKind::AlreadyExists, io::ErrorKind::PermissionDenied] {
                 app.record_error = Some((0, e.into()));
@@ -1887,13 +1888,13 @@ mod tests {
         type Case = (fn() -> Hub, Page, [&'static str; 2], [&'static str; 2]);
         let cases: [Case; 6] = [
             (balancer_off_hub, Page::Overview, ["Balancer off", "Балансир вимкнено"],
-                ["Balancer idle", "Баланс чекає"]),
-            (balancer_off_hub, Page::Cells, ["off", "вимкнено"], ["idle", "чекає"]),
+                ["Balancer idle", "Балансир у спокої"]),
+            (balancer_off_hub, Page::Cells, ["off", "вимкнено"], ["idle", "у спокої"]),
             (|| balancer_doing(0, false), Page::Overview, ["Balancer off", "Балансир вимкнено"],
-                ["Balancer idle", "Балансир чекає"]),
-            (demo_hub, Page::Overview, ["Balancer idle", "Баланс чекає"],
+                ["Balancer idle", "Балансир у спокої"]),
+            (demo_hub, Page::Overview, ["Balancer idle", "Балансир у спокої"],
                 ["Balancer off", "Балансир вимкнено"]),
-            (demo_hub, Page::Cells, ["idle", "чекає"], ["off", "вимкнено"]),
+            (demo_hub, Page::Cells, ["idle", "у спокої"], ["off", "вимкнено"]),
             (|| balancer_doing(1, false), Page::Overview, ["Balancing", "Балансує"],
                 ["Balancer off", "Балансир вимкнено"]),
         ];

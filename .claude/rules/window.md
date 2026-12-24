@@ -198,6 +198,9 @@ gave up: the device is Disconnected, Connect tries again) red, a sentence of our
 should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
 module or adapter as it is, blaming neither (a raw OS error can be lasting too)), under it
 the transport's text in a muted line, unless the sentence says the same. Never the library's name. Shots `connect-…`.
+Bluetooth's usual errors (failed connect, lost link, failed search) read in Ukrainian with the system's words
+on hover (`devices.rs` `system`, matched on the transports' words: keep the two in step); the recording's
+errors the same way, by their kind (`charts.rs` `refused`).
 
 ## Screenshots (shot mode, debug builds only)
 

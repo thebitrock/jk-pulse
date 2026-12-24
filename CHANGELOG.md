@@ -43,6 +43,16 @@ the text of its GitHub release.
 - The window works from the keyboard: the button that Enter will press has a blue ring, and the page follows it. The window's own buttons come last; on Linux Tab, Tab, Enter no longer closes the window.
 - Page Down, Page Up, Home and End scroll the page. Esc closes an open help, then cancels an edit that was not sent.
 - A button shows that the mouse is over it, and a typed value stands in the middle of its box.
+- A search ends in time and says why when the system's Bluetooth does not answer, and Stop ends it at any moment. It takes the adapter that is on and never switches one on.
+- On Linux a battery out of range, or an adapter that is off, is said in words within 15 seconds.
+- Temperature limits that contradict each other are warned about, like the voltage limits.
+- A battery never has two links at once, and a Bluetooth name changed to a shorter one stays.
+- A line the Bluetooth module sends between the halves of a reading no longer shifts the values.
+- `jkpulse watch` stays with the battery it began with, also when another has the same name, and leaves no empty CSV file when it finds none.
+- The time to full, and "x of y Ah" on the Overview, count with the capacity the BMS measured, not with the one that was set.
+- The Ukrainian texts read naturally, and a failed recording or a usual Bluetooth error is said in Ukrainian, with the system's words on the hover.
+- The Status page shows the uptime and the time to sleep in days, hours and minutes, and the BMS's clock as a date and time.
+- The help says how a BMS wakes after it switched itself off, what an inverter showed for two battery addresses, and why `uart4_protocol` may read 161.
 
 ## 0.2.0
 

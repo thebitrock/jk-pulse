@@ -264,6 +264,7 @@ pub(super) fn label(l: Lang, f: &Field) -> String {
 pub(super) fn shown(l: Lang, f: &Field, v: &Value) -> String {
     match v {
         _ if f.secret => "••••••".into(),
+        Value::Text(s) if s.is_empty() => "—".into(),
         Value::Text(s) => s.clone(),
         &Value::Num(n) if f.words().is_some() => f.text(n, l == Lang::Uk).unwrap_or_default(),
         Value::Num(_) if f.unit.is_empty() => l.shown(&plain(f, v), ""),

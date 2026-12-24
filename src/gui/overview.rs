@@ -91,7 +91,7 @@ fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     let (word, color) = match c.balancing {
         true => (l.t("Balancing", "Балансує"), p.warn),
         false if c.balancer_off => (l.t("Balancer off", "Балансир вимкнено"), p.muted),
-        false => (l.t("Balancer idle", "Балансир чекає"), p.muted),
+        false => (l.t("Balancer idle", "Балансир у спокої"), p.muted),
     };
     let way = match c.balance {
         Balance::MaxDischarging => {
@@ -144,7 +144,7 @@ fn soc(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, percent: f64) {
     let (flow, eta) = match o.flow {
         Some(Flow::Charging) => (l.t("Charging", "Заряджається"), l.t("to full", "до повного")),
         Some(Flow::Discharging) => {
-            (l.t("Discharging", "Розряджається"), l.t("to empty", "до порожнього"))
+            (l.t("Discharging", "Розряджається"), l.t("to empty", "до розряду"))
         }
         Some(Flow::Idle) => (l.t("Idle", "Спокій"), ""),
         None => ("—", ""),
@@ -186,8 +186,10 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     let title = RichText::new(l.t("Temperatures", "Температури")).size(16.0).family(bold());
     ui.label(title.color(p.text));
     ui.add_space(6.0);
-    // `temps` is T1..T5, then the MOSFET; an absent sensor is "NA".
-    let one = |t: Option<f64>| t.map_or("NA".into(), |c| signed(c, 1).replace('+', ""));
+    // `temps` is T1..T5, then the MOSFET; an absent sensor is "NA" («немає»).
+    let one = |t: Option<f64>| {
+        t.map_or_else(|| l.t("NA", "немає").into(), |c| signed(c, 1).replace('+', ""))
+    };
     let three = |i: [usize; 3]| match i.map(|i| o.temps[i]) {
         [None, None, None] => "—".into(),
         t => format!("{} °C", t.map(|t| or_dash(t, one)).join(" / ")),
@@ -268,7 +270,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
             ui.set_width(ui.available_width());
             let mut text = format!("⚠ {}", l.t(&a.en, &a.uk));
             if let Some(s) = a.release_s {
-                let (in_, s_) = (l.t("releases in", "знімається через"), l.unit("s"));
+                let (in_, s_) = (l.t("releases in", "зніметься через"), l.unit("s"));
                 text += &format!(" · {in_} {s} {s_}");
             }
             ui.label(RichText::new(text).size(13.5).color(p.warn));
@@ -296,12 +298,12 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         }
     };
     let balancer = if c.balancing {
-        let text = format!("{} {}", l.t("Balancing", "Баланс"), c.balance_amps(l));
+        let text = format!("{} {}", l.t("Balancing", "Балансування"), c.balance_amps(l));
         (text, p.warn, p.warn_bg, None)
     } else if c.balancer_off {
         (l.t("Balancer off", "Балансир вимкнено").into(), p.muted, p.grey_bg, None)
     } else {
-        (l.t("Balancer idle", "Баланс чекає").into(), p.muted, p.grey_bg, None)
+        (l.t("Balancer idle", "Балансир у спокої").into(), p.muted, p.grey_bg, None)
     };
     let precharge = o.precharge.then(|| {
         (l.t("Pre-charge", "Передзаряд").to_string(), p.warn, p.warn_bg, None)
@@ -310,20 +312,20 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
         Some(mos(o.charge_mos, [
             ("Charge", "Заряд"),
             ("Charge off", "Заряд вимкн."),
-            ("Charge MOSFET on", "MOSFET заряду відкритий"),
-            ("Charge MOSFET off", "MOSFET заряду закритий"),
+            ("Charge MOSFET on", "MOSFET заряду увімкнений"),
+            ("Charge MOSFET off", "MOSFET заряду вимкнений"),
         ])),
         Some(mos(o.discharge_mos, [
             ("Discharge", "Розряд"),
             ("Discharge off", "Розряд вимкн."),
-            ("Discharge MOSFET on", "MOSFET розряду відкритий"),
-            ("Discharge MOSFET off", "MOSFET розряду закритий"),
+            ("Discharge MOSFET on", "MOSFET розряду увімкнений"),
+            ("Discharge MOSFET off", "MOSFET розряду вимкнений"),
         ])),
         precharge,
         Some(balancer),
     ];
     let pills: Vec<_> = pills.into_iter().flatten().collect();
-    let label = l.t("Switches", "Ключі");
+    let label = l.t("Switches", "MOSFET і балансир");
     // The «i» and its gap.
     let i = help::SIZE + ui.spacing().item_spacing.x;
     // A pill is its text and 9 px on each side; 16 px at least between the label and them.
@@ -380,6 +382,20 @@ fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) {
     }
 }
 
+/// "Cells 16", «16 комірок»: the word follows the number in Ukrainian.
+fn cell_count(l: Lang, n: u32) -> String {
+    let word = match (n % 10, n % 100) {
+        (_, 11..=14) => "комірок",
+        (1, _) => "комірка",
+        (2..=4, _) => "комірки",
+        _ => "комірок",
+    };
+    match l {
+        Lang::En => format!("Cells {n}"),
+        Lang::Uk => format!("{n} {word}"),
+    }
+}
+
 /// The model and versions (once the device info is read), an older protocol by its name; the
 /// cell count, the cell type the OVP suggests and the rated capacity, each if it is sent.
 fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>) {
@@ -389,10 +405,10 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>)
         note(ui, p, format!("{m}  ·  {hw} / {fw}{older}"), 14.0);
     }
     let parts = [
-        o.cells.map(|n| format!("{} {n}", l.t("Cells", "Комірок"))),
+        o.cells.map(|n| cell_count(l, n)),
         o.cell_type.map(|t| format!("{} {t}", l.t("likely", "ймовірно"))),
         o.nominal_ah.map(|n| {
-            let rated = l.t("rated capacity", "ємність за паспортом");
+            let rated = l.t("rated capacity", "номінальна ємність");
             format!("{rated} {n:.0} {}", l.unit("Ah"))
         }),
     ];
@@ -403,6 +419,22 @@ fn about(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, info: Option<&Frame>)
 mod tests {
     use super::*;
     use crate::gui::testing::*;
+
+    #[test]
+    fn the_cell_count_in_ukrainian_plurals() {
+        let uk = |n| cell_count(Lang::Uk, n);
+        for (n, want) in [
+            (1, "1 комірка"),
+            (4, "4 комірки"),
+            (11, "11 комірок"),
+            (16, "16 комірок"),
+            (21, "21 комірка"),
+            (24, "24 комірки"),
+        ] {
+            assert_eq!(uk(n), want);
+        }
+        assert_eq!(cell_count(Lang::En, 1), "Cells 1");
+    }
 
     /// The cells row's chart, difference and «›» are one button, which shows the mouse and the
     /// keyboard's focus; the row's other stop is its «i».

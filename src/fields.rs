@@ -155,20 +155,20 @@ const RULES: [&[Place]; 6] = [
     &[
         ("charge_utp", ("charge under-temperature", "занизька температура для заряду")),
         ("charge_utp_recovery",
-            ("charge under-temperature recovery", "відновлення після холоду заряду")),
+            ("charge under-temperature recovery", "відновлення заряду після холоду")),
         ("charge_otp_recovery",
-            ("charge over-temperature recovery", "відновлення після перегріву заряду")),
+            ("charge over-temperature recovery", "відновлення заряду після перегріву")),
         ("charge_otp", ("charge over-temperature", "перегрів під час заряду")),
     ],
     &[
         ("discharge_otp_recovery",
-            ("discharge over-temperature recovery", "відновлення після перегріву розряду")),
+            ("discharge over-temperature recovery", "відновлення розряду після перегріву")),
         ("discharge_otp", ("discharge over-temperature", "перегрів під час розряду")),
     ],
     &[
         ("discharge_utp", ("discharge under-temperature", "занизька температура для розряду")),
         ("discharge_utp_recovery",
-            ("discharge under-temperature recovery", "відновлення після холоду розряду")),
+            ("discharge under-temperature recovery", "відновлення розряду після холоду")),
     ],
     &[
         ("mos_otp_recovery",
@@ -312,11 +312,11 @@ impl Warning {
                 format!("Більше, ніж підтримує ця BMS: до {max} комірок")
             }
             (Warning::WireSlotPastCells { cells }, false) => format!(
-                "This slot is past the cell count ({cells}): such a write once coincided with \
-                 both MOS switching off for a second"
+                "This number is above the cell count ({cells}): such a write once coincided \
+                 with both MOS switching off for a second"
             ),
             (Warning::WireSlotPastCells { cells }, true) => format!(
-                "Слот виходить за межі {cells} комірок: такий запис одного разу збігся з \
+                "Номер більший за кількість комірок ({cells}): такий запис одного разу збігся з \
                  вимкненням обох MOS на секунду"
             ),
             (Warning::NotOffered { value }, false) => format!(
@@ -1049,7 +1049,7 @@ const GPS_DISCHARGE: Guard = Guard::Careful { why: (
 const EMERGENCY: Guard = Guard::Service { why: (
     "Writing this value arms the emergency start for that time at once (the discharge MOSFET \
      turns on even while a protection is active); cancel it on the Service page.",
-    "Запис цього значення одразу вмикає аварійний пуск на цей час (розрядний ключ відкривається \
+    "Запис цього значення одразу вмикає аварійний пуск на цей час (MOS розряду вмикається \
      навіть під час захисту); скасувати — на сторінці «Сервіс».",
 ) };
 const PASSCODE: Guard = Guard::Careful { why: (
@@ -1191,21 +1191,21 @@ pub static FIELDS: &[Field] = &[
         coded: Some(Words::Bits(USER_ALARMS_2)), ..TEL },
     Field { key: "discharge_ocp_release", addr: 0x12C4, kind: U16, unit: "s",
         label: ("Discharge over-current protection ends in",
-            "Захист від струму розряду знімається через"), group: STATUS, ..TEL },
+            "Захист від перевищення струму розряду зніметься через"), group: STATUS, ..TEL },
     Field { key: "discharge_scp_release", addr: 0x12C6, kind: U16, unit: "s",
         label: ("Discharge short-circuit protection ends in",
-            "Захист від КЗ розряду знімається через"), group: STATUS, ..TEL },
+            "Захист від КЗ розряду зніметься через"), group: STATUS, ..TEL },
     Field { key: "charge_ocp_release", addr: 0x12C8, kind: U16, unit: "s",
         label: ("Charge over-current protection ends in",
-            "Захист від струму заряду знімається через"), group: STATUS, ..TEL },
+            "Захист від перевищення струму заряду зніметься через"), group: STATUS, ..TEL },
     Field { key: "charge_scp_release", addr: 0x12CA, kind: U16, unit: "s",
         label: ("Charge short-circuit protection ends in",
-            "Захист від КЗ заряду знімається через"), group: STATUS, ..TEL },
+            "Захист від КЗ заряду зніметься через"), group: STATUS, ..TEL },
     Field { key: "uvp_release", addr: 0x12CC, kind: U16, unit: "s",
-        label: ("Under-voltage protection ends in", "Захист від недонапруги знімається через"),
+        label: ("Under-voltage protection ends in", "Захист від недонапруги зніметься через"),
         group: STATUS, ..TEL },
     Field { key: "ovp_release", addr: 0x12CE, kind: U16, unit: "s",
-        label: ("Over-voltage protection ends in", "Захист від перенапруги знімається через"),
+        label: ("Over-voltage protection ends in", "Захист від перенапруги зніметься через"),
         group: STATUS, ..TEL },
     Field { key: "emergency_time_left", addr: 0x12D4, kind: U16, unit: "s",
         label: ("Emergency start time left", "Залишок аварійного пуску"), group: STATUS, ..TEL },
@@ -1377,7 +1377,8 @@ pub static FIELDS: &[Field] = &[
         group: CURRENT,
         write: Some(w(0x0D, 2.0, 600.0)), ..SET },
     Field { key: "charge_ocp_recovery", addr: 0x1034, unit: "s",
-        label: ("Charge over-current recovery time", "Час відновлення після струму заряду"),
+        label: ("Charge over-current recovery time", "Час відновлення після перевищення струму \
+        заряду"),
         group: CURRENT,
         write: Some(w(0x0E, 2.0, 600.0)), ..SET },
     Field { key: "discharge_ocp", addr: 0x1038, scale: 0.001, unit: "A",
@@ -1388,7 +1389,8 @@ pub static FIELDS: &[Field] = &[
         group: CURRENT,
         write: Some(w(0x10, 10.0, 600.0)), ..SET },
     Field { key: "discharge_ocp_recovery", addr: 0x1040, unit: "s",
-        label: ("Discharge over-current recovery time", "Час відновлення після струму розряду"),
+        label: ("Discharge over-current recovery time", "Час відновлення після перевищення \
+        струму розряду"),
         group: CURRENT,
         write: Some(w(0x11, 2.0, 600.0)), ..SET },
     Field { key: "precharge_time", addr: 0x110C, unit: "s",
@@ -1417,11 +1419,11 @@ pub static FIELDS: &[Field] = &[
         group: TEMPERATURE,
         write: Some(temp(0x14, 30.0, 100.0)), ..SET },
     Field { key: "charge_otp_recovery", addr: 0x1050, kind: I32, scale: 0.1, unit: "°C",
-        label: ("Charge over-temperature recovery", "Відновлення після перегріву заряду"),
+        label: ("Charge over-temperature recovery", "Відновлення заряду після перегріву"),
         group: TEMPERATURE,
         write: Some(temp(0x15, 30.0, 100.0)), ..SET },
     Field { key: "charge_utp_recovery", addr: 0x1060, kind: I32, scale: 0.1, unit: "°C",
-        label: ("Charge under-temperature recovery", "Відновлення після холоду заряду"),
+        label: ("Charge under-temperature recovery", "Відновлення заряду після холоду"),
         group: TEMPERATURE,
         write: Some(temp(0x19, -45.0, 20.0)), ..SET },
     Field { key: "charge_utp", addr: 0x105C, kind: I32, scale: 0.1, unit: "°C",
@@ -1433,11 +1435,11 @@ pub static FIELDS: &[Field] = &[
         group: TEMPERATURE,
         write: Some(temp(0x16, 30.0, 100.0)), ..SET },
     Field { key: "discharge_otp_recovery", addr: 0x1058, kind: I32, scale: 0.1, unit: "°C",
-        label: ("Discharge over-temperature recovery", "Відновлення після перегріву розряду"),
+        label: ("Discharge over-temperature recovery", "Відновлення розряду після перегріву"),
         group: TEMPERATURE,
         write: Some(temp(0x17, 30.0, 100.0)), ..SET },
     Field { key: "discharge_utp_recovery", addr: 0x1123, kind: I8, unit: "°C",
-        label: ("Discharge under-temperature recovery", "Відновлення після холоду розряду"),
+        label: ("Discharge under-temperature recovery", "Відновлення розряду після холоду"),
         group: TEMPERATURE,
         write: Some(celsius8(0x3B)), ..SET },
     Field { key: "discharge_utp", addr: 0x1122, kind: I8, unit: "°C",

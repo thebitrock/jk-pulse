@@ -650,7 +650,7 @@ Hours without current before the board may sleep. Range 1–100 h; the presets s
 
 `device_address`
 
-The pack's address, set by the four DIP switches on the board (all off = 0); the two digits at the end of the Bluetooth name are the same number. By summaries of the vendor manual and owners' reports, 0 is a single battery or the host of a parallel set and 1–15 the others, the host being the one wired to the inverter. This BMS does not take the address over Bluetooth: V19.30 answered "not supported" to the write. Change it with the DIP switches.
+The pack's address, set by the four DIP switches on the board (all off = 0); the two digits at the end of the Bluetooth name are the same number. By summaries of the vendor manual and owners' reports, 0 is a single battery or the host of a parallel set and 1–15 the others, the host being the one wired to the inverter. This BMS does not take the address over Bluetooth: V19.30 answered "not supported" to the write. Change it with the DIP switches. On another installation, with two packs at the addresses 0 and 1 on one inverter, the inverter showed the mean charge level of both (51 % with packs at 55 % and 47 %).
 
 <sub>write: Careful, not verified · register 0x1108, code 0x24 · meaning: seen on a device</sub>
 
@@ -835,7 +835,7 @@ The protocol of the third serial port, chosen from the list this BMS allows for 
 
 `uart4_protocol`
 
-The protocol of a fourth serial port, as the JK app reads and writes it (code 0xB8). The register map sees this byte as part of a RAM copy of the settings instead, so what it is on this board is not confirmed. V19.30 does not list the code: a write may be answered "not supported".
+The protocol of a fourth serial port, as the JK app reads and writes it (code 0xB8). The register map sees this byte as a copy of a settings byte instead: 0 after a start, it takes a value when a setting next changes (161 on the test device). So what it is on this board is not confirmed. V19.30 does not list the code: a write may be answered "not supported".
 
 <details>
 <summary>Values (22)</summary>
@@ -1325,7 +1325,7 @@ The seconds spent in the current charge stage: 0 in Bulk, and the count starts a
 
 `run_time`
 
-The run time, in seconds, as the BMS counts it.
+The run time, as the BMS counts it, in seconds; the Status page shows it in days, hours and minutes.
 
 <sub>unit s · read only · register 0x12BC · meaning: seen on a device</sub>
 
@@ -1333,7 +1333,7 @@ The run time, in seconds, as the BMS counts it.
 
 `sleep_time_left`
 
-The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 per second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A write of the delay restarts it.
+The smart-sleep countdown, in seconds (the Status page shows days, hours and minutes). While smart sleep is on it counts down 1 per second; while it is off it rests at the smart sleep delay × 3600 (86400 for 24 h). A write of the delay restarts it.
 
 <sub>unit s · read only · register 0x1308 · meaning: seen on a device</sub>
 
@@ -1341,7 +1341,7 @@ The smart-sleep countdown, in seconds. While smart sleep is on it counts down 1 
 
 `rtc`
 
-The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Device page shows it in UTC, taking UTC+8 as the base, and can set it to this PC's time. It stamps the event log.
+The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as the base; the Device page can set it to this PC's time. It stamps the event log.
 
 <sub>unit s · read only · register 0x1300 · meaning: seen on a device</sub>
 
@@ -1773,7 +1773,7 @@ Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restar
 
 `shutdown`
 
-Turns the BMS off about a second after the command (from the firmware): the load loses power. Over Bluetooth the code is not in V19.30's command list and has not been tried.
+Turns the BMS off about a second after the command (from the firmware): the load loses power. Over Bluetooth the code is not in V19.30's command list and has not been tried. A BMS that switched itself off at the power-off voltage wakes with its button or a charger; after this command the same is expected, not tried.
 
 <sub>Service command, not verified · code 0x65 · meaning: not checked on a device</sub>
 

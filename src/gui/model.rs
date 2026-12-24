@@ -2,7 +2,8 @@
 //! egui in here: the V19.30 vectors test it.
 
 use super::i18n::{Lang, signed};
-use jkpulse::fields::{Block, FIELDS, Field, Value, field};
+use super::device::utc;
+use jkpulse::fields::{Block, CLOCK_EPOCH, FIELDS, Field, Value, field};
 use jkpulse::frame::Frame;
 use jkpulse::hub::{Device, LinkState};
 use jkpulse::proto::Protocol;
@@ -356,21 +357,31 @@ pub fn faults(d: &Device) -> Vec<Alarm> {
     all.into_iter().flatten().filter(|a| a.fault).collect()
 }
 
-/// The telemetry fields this BMS sends, in table order with their values as the page shows them
-/// (`value_of`), without the `Cells` group: the Cells page shows those.
+/// The telemetry fields this BMS sends, in table order with their values as the Status page shows
+/// them (`value_of`, the uptime and the time to sleep in days, hours and minutes, the BMS's clock
+/// as the Device page writes it), without the `Cells` group: the Cells page shows those.
 pub fn status_rows(t: &Frame, l: Lang) -> Vec<(&'static Field, String)> {
     let rows = FIELDS.iter().filter(|f| f.block == Block::Telemetry && f.group != "Cells");
-    rows.filter(|f| t.reports(f)).map(|f| (f, value_of(l, f, t))).collect()
+    let shown = |f: &Field| match (f.key, f.read(t)) {
+        ("run_time" | "sleep_time_left", Value::Num(n)) => {
+            l.dur(Duration::from_secs_f64(n.max(0.0)))
+        }
+        ("rtc", Value::Num(n)) => utc(n as i64 + CLOCK_EPOCH as i64),
+        _ => value_of(l, f, t),
+    };
+    rows.filter(|f| t.reports(f)).map(|f| (f, shown(f))).collect()
 }
 
 /// A field's value in `frame` as a page's row shows it: a code in words (`Field::text`: "On",
 /// "4 — PACE_RS485_Modbus_V1.3", the set bits), else `Field::show` with this language's unit
-/// ("NA" for an absent sensor); a text as it is, a passcode masked.
+/// ("NA" for an absent sensor, «немає» in Ukrainian); a text as it is, "—" for an empty one, a
+/// passcode masked.
 pub fn value_of(l: Lang, f: &Field, frame: &[u8; 300]) -> String {
     match f.read(frame) {
         Value::Num(n) => f
             .text(n, l == Lang::Uk)
             .unwrap_or_else(|| l.shown(&f.show(frame, false), f.unit)),
+        Value::Text(t) if t.is_empty() => "—".into(),
         Value::Text(_) => f.show(frame, false),
     }
 }
@@ -770,6 +781,9 @@ mod tests {
             assert_eq!((row(T, Lang::En, key), row(T, Lang::Uk, key)), (en.into(), uk.into()));
         }
         assert_eq!(row(T, Lang::Uk, "pack_voltage"), "53.229 В");
+        let t = with(T, "run_time", &1_133_293u32.to_le_bytes());
+        assert_eq!(row(&t, Lang::Uk, "run_time"), "13 д 2 год");
+        assert_eq!(row(T, Lang::En, "rtc"), "2026-12-20 09:57:13");
         assert_eq!(row(T, Lang::En, "startup_flag"), "1");
         let t = with(T, "alarms", &(1u32 << 4 | 1 << 13).to_le_bytes());
         assert_eq!(row(&t, Lang::En, "alarms"), "Fully charged, Discharge over-current");

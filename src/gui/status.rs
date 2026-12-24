@@ -20,7 +20,12 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame) {
     card(ui, p, |ui| {
         for (i, (f, v)) in rows.iter().enumerate() {
             let last = i + 1 == rows.len();
-            help::row(ui, p, l, l.t(f.label.0, f.label.1), f.key, last, |ui| {
+            // The clock reads as a time here, so its label is the Device page's.
+            let label = match f.key {
+                "rtc" => ("BMS clock, UTC", "Годинник BMS, UTC"),
+                _ => f.label,
+            };
+            help::row(ui, p, l, l.t(label.0, label.1), f.key, last, |ui| {
                 // A bitmask's names wrap: none is cut off.
                 match f.words() {
                     Some(Words::Bits(_) | Words::Indexes { .. }) => value_wrap(ui, p, v),
@@ -51,7 +56,7 @@ fn states(ui: &mut egui::Ui, p: Pal, l: Lang, alarms: &[Alarm]) {
                     r.on_hover_text(format!("0x{:04X}, {} {}", a.addr, l.t("bit", "біт"), a.bit));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(s) = a.release_s {
-                            let in_ = l.t("releases in", "знімається через");
+                            let in_ = l.t("releases in", "зніметься через");
                             let text = format!("{in_} {s} {}", l.unit("s"));
                             ui.label(RichText::new(text).size(14.5).color(p.muted));
                         }

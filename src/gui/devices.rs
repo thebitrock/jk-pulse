@@ -5,7 +5,7 @@
 use super::i18n::Lang;
 use super::settings::{boxed, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
-use super::{link_words, rssi, signal};
+use super::{Faults, link_words, rssi, signal};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use jkpulse::bt::{Found, SEPARATE_FFE1};
 use jkpulse::fields::{Value, field};
@@ -254,25 +254,34 @@ fn title(ui: &mut egui::Ui, p: Pal, text: &str, right: impl FnOnce(&mut egui::Ui
     });
 }
 
-/// A device's row: its `name` and RSSI at the left (`frozen`: the search's, while connected),
-/// `right` at the right (added right to left).
+/// A device's row: its `name`, the mark of its `faults` (and its text) and RSSI at the left
+/// (`frozen`: the search's, while connected), `right` at the right (added right to left).
 fn device_row(
     ui: &mut egui::Ui,
     p: Pal,
     l: Lang,
-    (f, name, frozen): (&Found, &str, bool),
+    (f, name, faults, frozen): (&Found, &str, Option<(Faults, String)>, bool),
     right: impl FnOnce(&mut egui::Ui),
 ) {
     ui.horizontal(|ui| {
         ui.set_min_height(34.0);
         ui.label(RichText::new(name).size(14.5).family(bold()).color(p.text));
-        if let Some(r) = f.rssi {
-            match frozen {
-                true => signal(ui, p, l, r),
-                false => {
-                    ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
-                }
+        // What is left out keeps its place among the ids: the buttons' focus stays.
+        match &faults {
+            Some((x, text)) => {
+                let (fg, bg) = x.colours(p);
+                ui.scope(|ui| pill(ui, text, fg, bg)).response.on_hover_text(x.hover());
             }
+            None => ui.skip_ahead_auto_ids(1),
+        }
+        // The widest row (a link lost, at 900 px) has no room for both.
+        let room = !faults.is_some_and(|(x, _)| x.is_old());
+        match f.rssi.filter(|_| room) {
+            Some(r) if frozen => signal(ui, p, l, r),
+            Some(r) => {
+                ui.label(RichText::new(rssi(l, r)).size(13.0).color(p.muted));
+            }
+            None => ui.skip_ahead_auto_ids(1),
         }
         ui.with_layout(Layout::right_to_left(Align::Center), right);
     });
@@ -349,8 +358,14 @@ fn connected(
     }
     let names = names(l, hub);
     for (i, d) in hub.devices.iter().enumerate() {
+        // A lost link's pill says already that the readings are old.
+        let lost = matches!(d.state, LinkState::Lost { .. });
+        let faults = Faults::of(l, d).map(|x| {
+            let text = if lost { x.count() } else { x.or_old(l, x.count()) };
+            (x, text)
+        });
         // Its RSSI is the search's: never updated while connected.
-        device_row(ui, p, l, (&d.found, &names[i], true), |ui| {
+        device_row(ui, p, l, (&d.found, &names[i], faults, true), |ui| {
             let (t, go) = match d.state {
                 LinkState::Off => (l.t("Connect", "Підключити"), Act::Reconnect(i)),
                 _ => (l.t("Disconnect", "Відключити"), Act::Disconnect(i)),
@@ -424,7 +439,7 @@ fn nearby(
     let items: Vec<_> = found.iter().map(|f| (named(l, f), f.id.as_str(), None)).collect();
     let names = apart(&items);
     for (n, f) in found.iter().enumerate() {
-        device_row(ui, p, l, (f, &names[n], false), |ui| {
+        device_row(ui, p, l, (f, &names[n], None, false), |ui| {
             let on = hub.devices.iter().find(|d| d.found.id == f.id);
             match on.filter(|d| d.state != LinkState::Off) {
                 Some(d) => state(ui, p, l, &d.state),

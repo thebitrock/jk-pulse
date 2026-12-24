@@ -21,7 +21,7 @@ mod status;
 mod testing;
 mod theme;
 
-use bar::{link_words, rssi, signal};
+use bar::{Faults, link_words, rssi, signal};
 use edit::{Edit, Stage};
 use eframe::egui::{
     self, Align, Frame, Layout, Margin, Rect, RichText, Sense, Stroke, UiBuilder, pos2, vec2,
@@ -107,6 +107,12 @@ struct App {
     /// A close held since then for the answer to a request sent (M9): the window closes once it
     /// comes, 10 s at most, or at a second close.
     closing: Option<Instant>,
+    /// The faults of each device's last readings, by name (`raise`): one not among them is new.
+    faults: Vec<Vec<String>>,
+    /// The window's title has the "⚠".
+    marked: bool,
+    /// Attention was asked for, and the window had no focus since.
+    asked: bool,
     /// Why the last recording of this device could not start.
     record_error: Option<(usize, io::Error)>,
     /// `JKPULSE_SHOTS`' folder.
@@ -174,6 +180,9 @@ impl App {
             search: devices::Search::Idle,
             save: None,
             closing: None,
+            faults: Vec::new(),
+            marked: false,
+            asked: false,
             record_error: None,
             #[cfg(debug_assertions)]
             shots: None,
@@ -346,6 +355,49 @@ impl App {
         }
     }
 
+    /// A new fault of a connected battery asks for the user's attention, once; while a battery
+    /// has one, a "⚠" stands in front of the window's title. In `logic`: a hidden window's too.
+    /// New is a fault the battery's readings before did not have, also across a reconnect; one in
+    /// readings that are old is not told until fresh ones have it.
+    fn raise(&mut self, ctx: &egui::Context) {
+        use egui::{UserAttentionType, ViewportCommand};
+        // The shots' devices come and go.
+        if self.shooting() {
+            return;
+        }
+        let (mut any, mut new) = (false, false);
+        self.faults.resize(self.hub.devices.len(), Vec::new());
+        for (d, had) in self.hub.devices.iter().zip(&mut self.faults) {
+            // Off, it has no mark; what it had is kept, as its last readings are.
+            if d.state == LinkState::Off {
+                continue;
+            }
+            // By the Ukrainian name: the same for a fault both alarm words have (`model::alarms`).
+            let has: Vec<String> = model::faults(d).into_iter().map(|a| a.uk).collect();
+            any |= !has.is_empty();
+            if d.fresh() {
+                new |= has.iter().any(|f| !had.contains(f));
+                *had = has;
+            } else {
+                had.retain(|f| has.contains(f));
+            }
+        }
+        let ask = |a| ctx.send_viewport_cmd(ViewportCommand::RequestUserAttention(a));
+        if new {
+            ask(UserAttentionType::Critical);
+            self.asked = true;
+        } else if self.asked && ctx.input(|i| i.viewport().focused == Some(true)) {
+            // X11 does not end it by itself.
+            ask(UserAttentionType::Reset);
+            self.asked = false;
+        }
+        if self.marked != any {
+            self.marked = any;
+            let title = if any { "⚠ JK Pulse" } else { "JK Pulse" };
+            ctx.send_viewport_cmd(ViewportCommand::Title(title.into()));
+        }
+    }
+
     /// The page shown; `window` is the save dialog's parent (the Charts page).
     fn page(&mut self, ui: &mut egui::Ui, p: Pal, window: &eframe::Frame) {
         let l = self.lang;
@@ -486,16 +538,21 @@ fn old_data(l: Lang, page: Page, d: &Device) -> Option<(Duration, &'static str)>
     Some((age, why))
 }
 
+/// `old_data` in words: "Data from 42 s ago, link lost".
+fn data_from(l: Lang, (age, why): (Duration, &str)) -> String {
+    let age = match age.as_secs() {
+        s if s < 60 => format!("{s} {}", l.unit("s")),
+        _ => l.dur(age),
+    };
+    format!("{} {age} {}, {why}", l.t("Data from", "Дані"), l.t("ago", "тому"))
+}
+
 /// The notice above a page whose data is old (`old_data`), in the warning colour. Repaints each
 /// second, so the age counts on. A live region for a screen reader, by a name without the age:
 /// it is read out when the notice comes and when the reason changes, not every second.
 fn stale(ui: &mut egui::Ui, p: Pal, l: Lang, at: Rect, (age, why): (Duration, &str)) {
     use egui::accesskit::{Live, Role};
-    let age = match age.as_secs() {
-        s if s < 60 => format!("{s} {}", l.unit("s")),
-        _ => l.dur(age),
-    };
-    let text = format!("⚠ {} {age} {}, {why}", l.t("Data from", "Дані"), l.t("ago", "тому"));
+    let text = format!("⚠ {}", data_from(l, (age, why)));
     let name = format!("{} {why}", l.t("Old data:", "Старі дані:"));
     let b = UiBuilder::new().max_rect(at).layout(Layout::top_down(Align::Min));
     ui.scope_builder(b.accessibility_role(Role::Status).accessibility_label(name), |ui| {
@@ -546,6 +603,7 @@ impl eframe::App for App {
         self.saved();
         self.feed();
         self.see();
+        self.raise(ctx);
         self.hold_close(ctx);
         let waits = self.search.running() || self.save.is_some() || self.closing.is_some();
         if waits || self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
@@ -947,6 +1005,144 @@ mod tests {
         let mut text: Vec<char> = app.edit.as_ref().unwrap().text.chars().collect();
         text.sort_unstable();
         assert_eq!(String::from_iter(text), ".0011234", "every digit typed");
+    }
+
+    /// The commands `logic` sends to the window, run alone as for a hidden one, which has the
+    /// focus or not.
+    fn commands(app: &mut App, focused: bool) -> Vec<egui::ViewportCommand> {
+        let mut input = egui::RawInput::default();
+        let info = egui::ViewportInfo { focused: Some(focused), ..Default::default() };
+        input.viewports.insert(egui::ViewportId::ROOT, info);
+        let mut frame = eframe::Frame::_new_kittest();
+        let ctx = egui::Context::default();
+        let out = ctx.run_logic(&input, |ctx| app.logic(ctx, &mut frame));
+        out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+    }
+
+    /// A fault of a battery is marked on every page, whichever battery is shown: by the count for
+    /// the one shown, by its name for another, by the count in its row. "Fully charged" is no
+    /// fault; a battery that is off has no mark, nor has one that sends no alarm word.
+    #[test]
+    fn a_fault_is_marked_on_every_page() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let marks = |app: &mut App| {
+            let all = drawn_at(&ctx, app, 860.0, vec![]).into_iter().map(|(t, _)| t);
+            all.filter(|t| t.starts_with('⚠')).collect::<Vec<_>>()
+        };
+        for (lang, page) in [Lang::En, Lang::Uk].iter().flat_map(|l| Page::ALL.map(|p| (*l, p))) {
+            // Without the Overview's own lines, a fault of the battery shown by its name each.
+            let mark = |app: &mut App| {
+                let all = app.cur.map(|i| model::faults(&app.hub.devices[i])).unwrap_or_default();
+                let named = |t: &str| all.iter().any(|a| t == a.en || t == a.uk);
+                let mut marks = marks(app);
+                marks.retain(|t| !named(t.trim_start_matches("⚠ ")));
+                marks
+            };
+            let row = |marks: &[&str], n: &str| {
+                let mut all: Vec<String> = marks.iter().map(|t| t.to_string()).collect();
+                all.extend((page == Page::Devices).then(|| n.to_string()));
+                all
+            };
+            let mut app = App::with(lang, page, demo_hub2(), Some(0));
+            alarm(&mut app, 0, "alarms", 1 << 4);
+            assert_eq!(mark(&mut app), [""; 0], "{page:?}: fully charged");
+            alarm(&mut app, 1, "alarms", 1 << 4 | 1 << 5 | 1 << 12);
+            alarm(&mut app, 1, "user_alarms_2", 1 << 9);
+            assert_eq!(mark(&mut app), row(&["⚠ JK-TEST-2"], "⚠ 3"), "{page:?}: another one");
+            app.cur = Some(1);
+            assert_eq!(mark(&mut app), row(&["⚠ 3"], "⚠ 3"), "{page:?}: the one shown");
+            app.cur = None;
+            let none = mark(&mut app);
+            assert_eq!(none, row(&["⚠ JK-TEST-2"], "⚠ 3"), "{page:?}: none is shown");
+            app.hub.devices[1].state = LinkState::Off;
+            assert_eq!(mark(&mut app), [""; 0], "{page:?}: off");
+        }
+        let mut app = App::with(Lang::En, Page::Devices, balancer_hub(), Some(0));
+        assert_eq!(marks(&mut app), [""; 0], "a JK04 sends no alarm word");
+    }
+
+    /// The marks of a battery whose readings are old say so.
+    #[test]
+    fn a_mark_from_old_readings_says_so() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (lang, old) in [(Lang::En, "old data"), (Lang::Uk, "старі дані")] {
+            let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
+            alarm(&mut app, 1, "alarms", 1 << 5);
+            app.hub.devices[1].telemetry_at = Some(Came::ago(FRESH));
+            let all = drawn(&ctx, &mut app);
+            for want in [format!("⚠ JK-TEST-2 · {old}"), format!("⚠ 1 · {old}")] {
+                assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+            }
+            // The widest row: its lost link is told beside the mark, once, and the RSSI of the
+            // search makes room.
+            app.hub.devices[1].state = lost();
+            let all = drawn(&ctx, &mut app);
+            for want in [&format!("⚠ JK-TEST-2 · {old}"), "⚠ 1"] {
+                assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
+            }
+            assert!(!all.contains("\u{2212}72"), "{all}");
+        }
+    }
+
+    /// A new fault of any battery asks for attention once, and the window's title has the mark
+    /// while a battery has a fault; also while the window is hidden (`logic` alone).
+    #[test]
+    fn a_new_fault_asks_for_attention_once() {
+        use egui::UserAttentionType::{Critical, Reset};
+        use egui::ViewportCommand::{RequestUserAttention as Ask, Title};
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub2(), Some(0));
+        let (on, off) = (|| Title("⚠ JK Pulse".into()), || Title("JK Pulse".into()));
+        assert_eq!(commands(&mut app, false), [], "no fault");
+        alarm(&mut app, 1, "alarms", 1 << 4);
+        assert_eq!(commands(&mut app, false), [], "fully charged");
+        alarm(&mut app, 1, "alarms", 1 << 4 | 1 << 6);
+        assert_eq!(commands(&mut app, false), [Ask(Critical), on()], "a fault");
+        for _ in 0..3 {
+            assert_eq!(commands(&mut app, false), [], "not one a frame");
+        }
+        alarm(&mut app, 1, "user_alarms_2", 1 << 6);
+        assert_eq!(commands(&mut app, false), [], "the same fault in the other word");
+        alarm(&mut app, 0, "alarms", 1 << 6);
+        assert_eq!(commands(&mut app, false), [Ask(Critical)], "the first battery's too");
+        alarm(&mut app, 1, "alarms", 1 << 6 | 1 << 5);
+        assert_eq!(commands(&mut app, false), [Ask(Critical)], "another one of the second");
+        assert_eq!(commands(&mut app, true), [Ask(Reset)], "seen: X11 keeps asking otherwise");
+        assert_eq!(commands(&mut app, true), []);
+        for i in 0..2 {
+            alarm(&mut app, i, "alarms", 0);
+            alarm(&mut app, i, "user_alarms_2", 0);
+            assert_eq!(commands(&mut app, false), if i == 0 { vec![] } else { vec![off()] });
+        }
+        alarm(&mut app, 1, "alarms", 1 << 6);
+        assert_eq!(commands(&mut app, false), [Ask(Critical), on()], "it came back: new again");
+    }
+
+    /// The same fault after a reconnect is not new; a battery that is off does not hold the title;
+    /// an old reading raises nothing, and its fault is new once a fresh one has it.
+    #[test]
+    fn a_reconnect_and_an_old_reading_raise_nothing() {
+        use egui::UserAttentionType::Critical;
+        use egui::ViewportCommand::{RequestUserAttention as Ask, Title};
+        let mut app = App::with(Lang::En, Page::Overview, demo_hub2(), Some(0));
+        let fresh = app.hub.devices[1].telemetry_at;
+        let (on, off) = (|| Title("⚠ JK Pulse".into()), || Title("JK Pulse".into()));
+        alarm(&mut app, 1, "alarms", 1 << 6);
+        assert_eq!(commands(&mut app, false), [Ask(Critical), on()]);
+        for state in [lost(), LinkState::Connecting, LinkState::Handshake, LinkState::Ready] {
+            app.hub.devices[1].state = state;
+            assert_eq!(commands(&mut app, false), [], "a reconnect");
+        }
+        app.hub.devices[1].state = LinkState::Off;
+        assert_eq!(commands(&mut app, false), [off()], "off");
+        app.hub.devices[1].state = LinkState::Ready;
+        assert_eq!(commands(&mut app, false), [on()], "connected again: the fault it had");
+        alarm(&mut app, 1, "alarms", 1 << 6 | 1 << 5);
+        app.hub.devices[1].telemetry_at = Some(Came::ago(FRESH));
+        assert_eq!(commands(&mut app, false), [], "an old reading");
+        app.hub.devices[1].telemetry_at = fresh;
+        assert_eq!(commands(&mut app, false), [Ask(Critical)], "a fresh one");
     }
 
     /// Review Focus 2: another device becomes the current one, or none, while an edit is open

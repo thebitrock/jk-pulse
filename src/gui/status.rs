@@ -1,4 +1,4 @@
-//! The Status page: every set bit of the alarm word in words, with the release countdowns, on
+//! The Status page: every set bit of the alarm words in words, with the release countdowns, on
 //! top; then every telemetry field the BMS sends and the Cells page does not show (the app's
 //! status tab).
 
@@ -45,10 +45,10 @@ fn states(ui: &mut egui::Ui, p: Pal, l: Lang, alarms: &[Alarm]) {
                 ui.horizontal(|ui| {
                     ui.set_min_height(34.0);
                     // A fault in the warning colour; a state ("fully charged") as plain text.
-                    let (fg, name) = (if a.fault { p.warn } else { p.text }, l.t(a.en, a.uk));
+                    let (fg, name) = (if a.fault { p.warn } else { p.text }, l.t(&a.en, &a.uk));
                     let fam = if a.fault { bold() } else { egui::FontFamily::Proportional };
                     let r = ui.label(RichText::new(name).size(14.5).family(fam).color(fg));
-                    r.on_hover_text(format!("0x12A0, {} {}", l.t("bit", "біт"), a.bit));
+                    r.on_hover_text(format!("0x{:04X}, {} {}", a.addr, l.t("bit", "біт"), a.bit));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if let Some(s) = a.release_s {
                             let in_ = l.t("releases in", "знімається через");

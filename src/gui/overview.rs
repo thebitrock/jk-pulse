@@ -253,7 +253,7 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
         let fill = egui::Frame::new().fill(p.warn_bg).corner_radius(theme::R_BUTTON);
         fill.inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            let mut text = format!("⚠ {}", l.t(a.en, a.uk));
+            let mut text = format!("⚠ {}", l.t(&a.en, &a.uk));
             if let Some(s) = a.release_s {
                 let (in_, s_) = (l.t("releases in", "знімається через"), l.unit("s"));
                 text += &format!(" · {in_} {s} {s_}");
@@ -272,15 +272,15 @@ const SWITCHES: &str = "charge_mos_on";
 /// line of their own under it.
 fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     type Pair = (&'static str, &'static str);
-    // A MOSFET's pill: its name, the hover when on and when off.
-    let mos = |on: Option<bool>, [name, yes, no]: [Pair; 3]| {
-        let name = l.t(name.0, name.1);
-        let (fg, bg, hover) = match on {
-            Some(true) => (p.green, p.green_bg, yes),
-            Some(false) => (p.danger, p.grey_bg, no),
-            None => return (format!("{name} —"), p.muted, p.grey_bg, None),
-        };
-        (name.to_string(), fg, bg, Some(l.t(hover.0, hover.1)))
+    // A MOSFET's pill: its name, the same when off (in words, not by the colour alone), the hover
+    // when on and when off.
+    let mos = |on: Option<bool>, [name, off, yes, no]: [Pair; 4]| {
+        let t = |x: Pair| l.t(x.0, x.1);
+        match on {
+            Some(true) => (t(name).into(), p.green, p.green_bg, Some(t(yes))),
+            Some(false) => (t(off).into(), p.danger, p.grey_bg, Some(t(no))),
+            None => (format!("{} —", t(name)), p.muted, p.grey_bg, None),
+        }
     };
     let balancer = if c.balancing {
         let text = format!("{} {}", l.t("Balancing", "Баланс"), c.balance_amps(l));
@@ -296,11 +296,13 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     let pills = [
         Some(mos(o.charge_mos, [
             ("Charge", "Заряд"),
+            ("Charge off", "Заряд вимкн."),
             ("Charge MOSFET on", "MOSFET заряду відкритий"),
             ("Charge MOSFET off", "MOSFET заряду закритий"),
         ])),
         Some(mos(o.discharge_mos, [
             ("Discharge", "Розряд"),
+            ("Discharge off", "Розряд вимкн."),
             ("Discharge MOSFET on", "MOSFET розряду відкритий"),
             ("Discharge MOSFET off", "MOSFET розряду закритий"),
         ])),
@@ -460,6 +462,55 @@ mod tests {
             assert!(all.lines().any(|t| t == word), "{code}: {all}");
             let ways = ["Discharging the highest cell", "Charging the lowest cell"];
             assert_eq!(all.lines().find(|t| ways.contains(t)), way, "{code}: {all}");
+        }
+    }
+
+    /// An alarm of the second word alone is on the Overview as on the Status page.
+    #[test]
+    fn overview_and_status_agree_on_the_second_alarm_word() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (lang, want, none) in [
+            (Lang::En, "Cell voltage too high", ["none", "No alarms"]),
+            (Lang::Uk, "Зависока напруга комірки", ["немає", "Тривог немає"]),
+        ] {
+            let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
+            alarm(&mut app, 0, "user_alarms_2", 1 << 3);
+            for page in [Page::Overview, Page::Status] {
+                app.page = page;
+                let all = drawn(&ctx, &mut app);
+                // Status has a row a word too: its "none" of 0x12A0 is right there.
+                let none = none[usize::from(page == Page::Status)];
+                assert!(!all.lines().any(|t| t == none), "{page:?}: {all}");
+                let named = all.lines().filter(|t| t.trim_start_matches("⚠ ") == want).count();
+                assert_eq!(named, if page == Page::Status { 2 } else { 1 }, "{page:?}: {all}");
+            }
+        }
+    }
+
+    /// A MOSFET that is off says so in words, not by the colour alone.
+    #[test]
+    fn a_mosfet_that_is_off_says_so() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        for (lang, on, off) in [
+            (Lang::En, ["Charge", "Discharge"], ["Charge off", "Discharge off"]),
+            (Lang::Uk, ["Заряд", "Розряд"], ["Заряд вимкн.", "Розряд вимкн."]),
+        ] {
+            for bits in 0..4u8 {
+                let mut app = App::with(lang, Page::Overview, demo_hub(), Some(0));
+                let mut t = *TELEMETRY;
+                poke(&mut t, "charge_mos_on", &[bits & 1]);
+                poke(&mut t, "discharge_mos_on", &[bits >> 1]);
+                app.hub.devices[0].telemetry = Some(t.into());
+                let all = drawn(&ctx, &mut app);
+                for k in 0..2 {
+                    let is_on = bits >> k & 1 == 1;
+                    let (want, not) = if is_on { (on[k], off[k]) } else { (off[k], on[k]) };
+                    assert!(all.lines().any(|t| t == want), "{bits:02b}, no {want:?}: {all}");
+                    assert!(!all.lines().any(|t| t == not), "{bits:02b}, {not:?}: {all}");
+                }
+            }
         }
     }
 }

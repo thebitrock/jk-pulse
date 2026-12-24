@@ -231,26 +231,12 @@ pub(super) fn busy(l: Lang, d: &Device) -> Option<&'static str> {
     }
 }
 
-/// `d`'s telemetry while it is fresh (the link up, `Device::fresh`) and not from before an
-/// emergency command: what a command is judged by (`Edit::check`) and the present readings a
-/// calibration replaces.
+/// `d`'s telemetry while it is fresh (the link up, `Device::fresh`) and not from before a request
+/// that may have started or stopped the emergency start (`Device::before_emergency`): what a
+/// command is judged by (`Edit::check`) and the present readings a calibration replaces.
 pub(super) fn fresh(d: &Device) -> Option<&frame::Frame> {
-    let fresh = d.state == LinkState::Ready && d.fresh() && !before_emergency(d);
+    let fresh = d.state == LinkState::Ready && d.fresh() && !d.before_emergency();
     d.telemetry.as_ref().filter(|_| fresh)
-}
-
-/// Whether the last request to `d` was a 0x6B and no telemetry has come since its answer (or since
-/// the link dropped): the time left is from before it, and tells neither what it did nor which way
-/// the next one goes.
-pub(super) fn before_emergency(d: &Device) -> bool {
-    use WriteState::{Answered, Lost, NoAnswer, Sent};
-    match d.write {
-        Some(Sent { code: 0x6B }) => true,
-        Some(Answered { code: 0x6B, .. } | NoAnswer { code: 0x6B } | Lost { code: 0x6B }) => {
-            d.frame_no[1] <= d.answer_no
-        }
-        _ => false,
-    }
 }
 
 /// The emergency start's time left from `fresh` telemetry, if the BMS sends it; `None` otherwise:

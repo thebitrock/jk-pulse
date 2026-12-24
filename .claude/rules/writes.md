@@ -81,10 +81,12 @@ that pin them.
   (`fields.md`).
 - The emergency start: On and Off side by side with the time left from telemetry; each enabled only in
   its direction (`toggle_ok`), both off without fresh telemetry, the reason on hover.
-- After a 0x6B a reading from before its answer (or from before the link dropped) tells nothing of what it
-  did: `settings::before_emergency`, which `settings::fresh` asks, so neither button nor the send gate goes
-  by it, also after Close. «Залишилось» is «—» then; while the command is open it shows only a fresh reading
-  that came after the answer, and the outcome says to wait for one before it says to check «Залишилось».
+- After a request that may start or stop the emergency start (0x6B; a write of `emergency_duration`, 0xB5,
+  which starts it at once) a reading from before its answer, or from before the link dropped, tells nothing
+  of what it did: `Device::before_emergency` (`hub.md`), which `settings::fresh` asks, so neither button nor
+  the send gate goes by it, also after Close and whatever else was asked since. «Залишилось» is «—» then.
+  While that edit is open it shows only a fresh reading, and the command's outcome says to wait for one
+  before it says to check «Залишилось».
 - Every command shows "not verified" until verified on a device, and "not listed by this BMS" when the
   command map lacks it (a warning, never a refusal). 0x6D and 0x70 stay offered (the user's decision,
   2026-12-21), behind the name and the tick; V19.30 answered "not supported" to both.

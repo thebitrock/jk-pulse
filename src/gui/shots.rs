@@ -920,6 +920,9 @@ impl App {
             // Settings page reads nothing.
             let d = &mut self.hub.devices[0];
             d.telemetry = Some(tel.into());
+            // The command sent in a picture is over; only `Data::Emergency` came after it.
+            let commanded = |e: &Edit| e.key == "emergency_on" && e.stage != Stage::Editing;
+            d.emergency_no = self.edit.as_ref().filter(|e| commanded(e)).map(|_| 0);
             d.state = LinkState::Ready;
             d.found = demo_found();
             d.info = Some(if s.unlisted { unlisted_info() } else { *INFO }.into());

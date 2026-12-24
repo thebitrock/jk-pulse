@@ -29,7 +29,9 @@ paths:
   start go by it), never `elapsed()` of a frame's time. The two-hour history alone counts the time awake.
 - Kept per device: the last frame of each type with its time (`telemetry_at`, `settings_at`, `info_at`), the
   counters `frame_no` and `answer_no` that match a read-back to its write, the write's state, the request that
-  ended last (`ended`; the session's own too: 0x96 after a write's answer ends its read-back), and a history
+  ended last (`ended`; the session's own too: 0x96 after a write's answer ends its read-back), the end of
+  the last one that may have started or stopped the emergency start (`emergency_no`: a new code that does goes
+  into `EMERGENCY`; the telemetry of before it tells nothing of it, `before_emergency`), and a history
   of the `HISTORY_KEYS` (pack V / A / W, SOC, cell spread, MOS, T1, T2) bounded to 2 hours (a test pins it).
 - The advertised name: after a Bluetooth-name write the next Info frame renames the device, keeping a
   `-NN` suffix (`renamed`); a later Connect from an older search does not bring the old name back: a search's

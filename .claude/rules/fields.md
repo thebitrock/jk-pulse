@@ -35,6 +35,12 @@ paths:
   any other unit is refused with the expected one named, never converted. A command's `unit` is the one its
   label names (a test holds it). A read only field says so before its value is looked at.
 - A command's value is whole: `Command::parse` refuses a `,` or `.` in it (`53,000 mV` would go as 53 mV).
+- Every refusal begins with the key and says what is taken, in the unit it is typed in: a switch 0 or 1,
+  whatever was typed; a number the request cannot hold its range (`encode`'s `misfit`; the raw number is
+  never shown); the clock unix time.
+- A number in a text has the field's decimals (`Field::digits`, `Field::shown`) and the sign `−`: the
+  warnings and `Command::compared`. `Warning` keeps no field: `Warning::field` finds it by the range or the
+  rule. The CLI turns the sign back into `-` (`plain`), as `get` prints it.
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
 - `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,

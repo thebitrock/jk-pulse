@@ -24,9 +24,13 @@ The window says so under the search, and `jkpulse scan` says `no JK-BMS seen`. C
 
 ## "Could not connect"
 
-The Devices page says why the last connect failed under the battery's row, in the transport's own
-words (English). Grey: a failure that may pass (not found in time, a timeout, a dropped link, a discovery that came
-back empty): JK Pulse tries again by itself, after 3 s, 10 s, then every 30 s. Red: one that will not:
+The Devices page says under the battery's row why the last connect failed. The usual reasons are in
+words: the BMS is out of range or another program holds it, the adapter is off, there was no answer
+in time, the link dropped. Any other reason is the system's own text, in English. (The Ukrainian
+window translates the usual ones and keeps the system's text on the hover.)
+
+Grey is a failure that may pass (not found in time, a timeout, a dropped link, a discovery that came
+back empty): JK Pulse tries again by itself, after 3 s, 10 s, then every 30 s. Red is one that will not:
 the module itself shows that this program cannot use it as it stands (an `FFE0` service with no
 characteristic `FFE1`, or no `FFE1` to write with or to notify with), or the system says the adapter
 does not support what is asked. JK Pulse then says so in words, with the system's own text under

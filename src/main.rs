@@ -107,7 +107,6 @@ const RETRY: Duration = Duration::from_secs(2);
 const ATTEMPTS: usize = 4;
 /// `with_retries`' `n` for "until Ctrl-C".
 const FOREVER: usize = usize::MAX;
-const UNKNOWN: &str = "the write may or may not have been applied: read it back";
 /// What `Field::show` prints for a passcode.
 const MASK: &str = "••••••";
 
@@ -364,8 +363,55 @@ fn key_help(key: &str) -> Result<String, String> {
     Ok(format!("{key}: {label}\n{}\n{}", h.text.0, facts(key, false).unwrap_or_default()))
 }
 
+/// The field `key`; a command's key is told with how that is sent.
 fn known(key: &str) -> Result<&'static Field, String> {
-    field(key).ok_or_else(|| format!("unknown key {key:?} (`jkpulse keys` lists them)"))
+    field(key).ok_or_else(|| {
+        let Some(c) = fields::command(key) else {
+            return format!("unknown key {key:?} (`jkpulse keys` lists them)");
+        };
+        let value = match c.enc {
+            None => "",
+            Some(_) if key == "clock" => " [VALUE]",
+            Some(_) => " VALUE",
+        };
+        format!("{key} is a command, not a field: `jkpulse cmd NAME {key}{value} --service NAME`")
+    })
+}
+
+/// `known` for `get`: who reads is told what to read, never how to send the command.
+fn readable(key: &str) -> Result<&'static Field, String> {
+    let Some(c) = fields::command(key) else { return known(key) };
+    let reads = match c.key {
+        "clock" => Some("rtc"),
+        "emergency_on" | "emergency_off" => Some("emergency_time_left"),
+        _ => c.reading,
+    };
+    let how = match reads {
+        Some(f) => format!("`jkpulse get NAME {f}` reads what it sets"),
+        None => "it has nothing to read".into(),
+    };
+    Err(format!("{key} is a command, not a field: {how}"))
+}
+
+/// The command `key`; a field's key is told with how that is set or read.
+fn known_command(key: &str) -> Result<&'static Command, String> {
+    fields::command(key).ok_or_else(|| match field(key) {
+        None => format!("unknown command {key:?} (`jkpulse keys` lists them)"),
+        Some(f) if f.write.is_some() => {
+            format!("{key} is a setting, not a command: `jkpulse set NAME {key} VALUE`")
+        }
+        Some(_) => format!("{key} is read only, not a command: `jkpulse get NAME {key}`"),
+    })
+}
+
+/// How the value of `f` is read by hand after a write that ended without its read-back. `get`
+/// masks a passcode.
+fn read_back(f: &Field) -> String {
+    let how = match f.secret {
+        true => "info NAME --show-passcodes".into(),
+        false => format!("get NAME {}", f.key),
+    };
+    format!("read it back: `jkpulse {how}`")
 }
 
 /// A connected BMS: its driver thread's channels and what came from it so far.
@@ -592,6 +638,12 @@ impl Dev {
         write: Option<(&Field, &Value)>,
     ) -> Result<(), String> {
         let code = req.code();
+        let in_doubt = || match write {
+            Some((f, _)) => {
+                format!("the write may or may not have been applied; {}", read_back(f))
+            }
+            None => "whether the BMS ran it is unknown: check the BMS".into(),
+        };
         self.tx.send(req).map_err(|_| "link lost before the request was sent")?;
         let until = Instant::now() + ANSWER_WAIT;
         let (answer, certain) = loop {
@@ -607,8 +659,8 @@ impl Dev {
                 Some(DeviceEvent::Refused { code: c, why }) if c == code => {
                     return Err(closed(why));
                 }
-                Some(DeviceEvent::Lost { .. }) => return Err(format!("link lost; {UNKNOWN}")),
-                None => return Err(format!("no answer in time; {UNKNOWN}")),
+                Some(DeviceEvent::Lost { .. }) => return Err(format!("link lost; {}", in_doubt())),
+                None => return Err(format!("no answer in time; {}", in_doubt())),
                 Some(_) => {}
             }
         };
@@ -650,10 +702,11 @@ impl Dev {
             match self.before(until) {
                 Some(DeviceEvent::Session(Event::Frame(fr))) if fr[4] == f.block as u8 => break fr,
                 Some(DeviceEvent::Session(Event::NoAnswer { code: 0x96 })) | None => {
-                    return Err(format!("{said}, but nothing was read back: read it back"));
+                    return Err(format!("{said}, but nothing was read back; {}", read_back(f)));
                 }
                 Some(DeviceEvent::Lost { .. }) => {
-                    return Err(format!("{said}, but the link was lost before the read-back"));
+                    let lost = "but the link was lost before the read-back";
+                    return Err(format!("{said}, {lost}; {}", read_back(f)));
                 }
                 Some(_) => {}
             }
@@ -736,14 +789,15 @@ fn needs(m: Missing, key: &str, name: &str) -> String {
     }
 }
 
-/// A typed value as `show` prints one: with its unit, a passcode masked.
+/// A typed value as `show` prints one: with its decimals and unit, a passcode masked.
 fn shown(f: &Field, v: &Value) -> String {
-    match v {
-        _ if f.secret => MASK.into(),
-        Value::Text(s) => s.clone(),
-        Value::Num(n) if f.unit.is_empty() => n.to_string(),
-        Value::Num(n) => format!("{n} {}", f.unit),
-    }
+    if f.secret { MASK.into() } else { f.shown(v) }
+}
+
+/// A line of the texts the window shows too, with the minus sign `get` and `info` print: one sign
+/// in all that a command says, and one a script reads as a number.
+fn plain(text: String) -> String {
+    text.replace('−', "-")
 }
 
 /// `shown` (`v` as shown) with `v`'s name after it when it is a code: "21 (Not in the JK
@@ -791,7 +845,7 @@ fn info_lines(d: &Dev, reveal: bool) -> (Vec<String>, Result<(), String>) {
 }
 
 fn get(radio: &dyn Radio, out: Out, name: &str, keys: &[&str]) -> Result<(), String> {
-    let fs = keys.iter().map(|k| known(k)).collect::<Result<Vec<_>, _>>()?;
+    let fs = keys.iter().map(|k| readable(k)).collect::<Result<Vec<_>, _>>()?;
     // The info frame too: a refusal names the firmware.
     let need: Vec<Block> = fs.iter().map(|f| f.block).chain([Block::Info]).collect();
     let d = connect_ready(radio, name, &need, false)?;
@@ -876,7 +930,7 @@ fn before_set(
         lines.push(format!("note: write 0x{:02X} is not verified on a device yet", w.code));
     }
     lines.extend(consequence(w.guard));
-    lines.extend(warnings.iter().map(|x| format!("warning: {}", x.text(false))));
+    lines.extend(warnings.iter().map(|x| plain(format!("warning: {}", x.text(false)))));
     let ok = guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, f.key, name));
     (lines, ok)
 }
@@ -894,8 +948,7 @@ fn cmd(
     confirm: Option<&str>,
     service: Option<&str>,
 ) -> Result<(), String> {
-    let c = COMMANDS.iter().find(|c| c.key == key);
-    let c = c.ok_or_else(|| format!("unknown command {key:?} (`jkpulse keys` lists them)"))?;
+    let c = known_command(key)?;
     let v = value.map(|s| c.parse(s)).transpose()?;
     // `clock` with no value: now, taken when it is sent.
     let request = || match (c.key, &v) {
@@ -952,7 +1005,7 @@ fn before_cmd(
     let warnings = c.warnings(v, info, telemetry);
     let mut lines = vec![format!("{}: {}", c.key, c.label.0)];
     let compared = v.and_then(|v| c.compared(v, telemetry, false));
-    lines.extend(compared.map(|x| format!("to send: {x}")));
+    lines.extend(compared.map(|x| plain(format!("to send: {x}"))));
     if c.code == 0x6B {
         let left = match left {
             None => "unknown".into(),
@@ -961,7 +1014,7 @@ fn before_cmd(
         };
         lines.push(format!("time left: {left}"));
     }
-    lines.extend(warnings.iter().map(|x| format!("warning: {}", x.text(false))));
+    lines.extend(warnings.iter().map(|x| plain(format!("warning: {}", x.text(false)))));
     if !c.verified {
         lines.push("note: this command is not verified on a device yet".into());
     }
@@ -1566,7 +1619,8 @@ mod tests {
         assert!(write_010(vec![no_answer, settings(10)]).is_err());
         // The link dies with the write in flight: unknown, never "accepted".
         let e = write_010(vec![DeviceEvent::Lost { in_flight: Some(0x06) }]).unwrap_err();
-        assert!(e.contains("may or may not have been applied: read it back"), "{e}");
+        let how = "read it back: `jkpulse get NAME balance_trigger_delta`";
+        assert_eq!(e, format!("link lost; the write may or may not have been applied; {how}"));
         // Accepted, then lost before the read-back.
         let lost = DeviceEvent::Lost { in_flight: Some(0x96) };
         assert!(write_010(vec![ack(0x06, ok), lost]).is_err());
@@ -1585,7 +1639,8 @@ mod tests {
         let e = write_010(vec![refused(), settings(10)]).unwrap_err();
         assert_eq!(e, "out of range, though the value read back is the one written");
         let e = write_010(vec![refused()]).unwrap_err();
-        assert_eq!(e, "out of range, but the link was lost before the read-back");
+        let lost = "out of range, but the link was lost before the read-back";
+        assert_eq!(e, format!("{lost}; {how}"));
     }
 
     /// What `set` prints and how it ends when the BMS refuses, or gives an answer the program
@@ -1618,6 +1673,31 @@ mod tests {
         assert_eq!(said[said.len() - 1], "BMS: unknown answer 03 07");
         let unknown = "whether the BMS ran it is unknown: it gave an unknown answer; check the BMS";
         assert_eq!(ended, unknown);
+    }
+
+    /// A write that ends without its read-back says how to read the value: a passcode's `get` is
+    /// masked. A command has none to read.
+    #[test]
+    fn a_write_not_read_back_says_how_to_read_it() {
+        let ok = AckStatus::Accepted;
+        let lost = |code| DeviceEvent::Lost { in_flight: Some(code) };
+        let none = |code| DeviceEvent::Session(Event::NoAnswer { code });
+        let how = "read it back: `jkpulse get NAME balance_trigger_delta`";
+        for (events, says) in [
+            (vec![ack(0x06, ok), lost(0x96)],
+                "accepted, but the link was lost before the read-back"),
+            (vec![ack(0x06, ok), none(0x96)], "accepted, but nothing was read back"),
+            (vec![none(0x06), none(0x96)], "no answer, but nothing was read back"),
+        ] {
+            assert_eq!(write_010(events), Err(format!("{says}; {how}")));
+        }
+        let (mut d, _requests) = device(vec![lost(0x9C)]);
+        let f = field("bt_passcode").unwrap();
+        let v = f.parse("654321").unwrap();
+        let e = d.send(&mut drop, f.request(&v).unwrap(), Some((f, &v))).unwrap_err();
+        assert!(e.ends_with("read it back: `jkpulse info NAME --show-passcodes`"), "{e}");
+        let e = restart(vec![lost(0x66)]).unwrap_err();
+        assert_eq!(e, "link lost; whether the BMS ran it is unknown: check the BMS");
     }
 
     /// `restart` sent to a device whose events are `events`.
@@ -1809,8 +1889,8 @@ mod tests {
     /// given, another key's, the two flags in each other's place, an id for the name.
     #[test]
     fn a_write_its_guard_refuses_is_not_sent() {
-        let ovp = "cell_ovp: 3.600 V → 3.65 V";
-        let delta = "balance_trigger_delta: 0.010 V → 2 V";
+        let ovp = "cell_ovp: 3.600 V → 3.650 V";
+        let delta = "balance_trigger_delta: 0.010 V → 2.000 V";
         let minutes = "emergency_duration: 30 min → 5 min";
         let restart = "restart: Restart the BMS";
         let careful = "a Careful field needs --confirm cell_ovp";
@@ -1843,7 +1923,7 @@ mod tests {
         let (said, ended, sent) =
             typed("set JK-TEST cell_ovp 3,65 --confirm cell_ovp", &[vectors("v19.30")]);
         assert_eq!((ended, sent), (Ok(()), vec![(id(), write_of("cell_ovp", "3.65"))]));
-        assert_eq!(said[0], "cell_ovp: 3.600 V → 3.65 V");
+        assert_eq!(said[0], "cell_ovp: 3.600 V → 3.650 V");
         assert_eq!(said[said.len() - 2..], ["BMS: accepted", "read back: 3.650 V (as written)"]);
         let clock = fields::command("clock").unwrap();
         let at = command_request(clock, Some(&Value::Num(1_766_000_000.0))).unwrap();
@@ -2012,7 +2092,7 @@ mod tests {
     #[test]
     fn a_passcode_line_that_is_no_passcode_is_refused() {
         let ends = "the passcode read begins or ends with a space";
-        let takes = "1 to 12 printable ASCII characters are allowed";
+        let takes = "bt_passcode: 1 to 12 printable ASCII characters are allowed";
         for (text, why) in [
             (&b""[..], takes),
             (b"\n", takes),
@@ -2049,9 +2129,9 @@ mod tests {
         let v19 = [vectors("v19.30")];
         let volts = |n| command_request(fields::command("voltage_calibration").unwrap(), Some(&n));
         for (line, req, shows) in [
-            ("set JK-TEST charge_utp −10", write_of("charge_utp", "-10"), " → -10 °C"),
+            ("set JK-TEST charge_utp −10", write_of("charge_utp", "-10"), " → -10.0 °C"),
             ("set JK-TEST cell_ovp 3,65В --confirm cell_ovp", write_of("cell_ovp", "3.65"),
-                "cell_ovp: 3.600 V → 3.65 V"),
+                "cell_ovp: 3.600 V → 3.650 V"),
             ("cmd JK-TEST voltage_calibration 53200mV --service JK-TEST",
                 volts(Value::Num(53200.0)).unwrap(), "voltage_calibration: "),
         ] {
@@ -2075,6 +2155,72 @@ mod tests {
             assert_eq!((said, ended), (vec![], Err(why.into())), "{line}");
             assert_eq!(sent, [], "{line}");
         }
+    }
+
+    /// What cannot be sent, and a key of the other command, are told before the search, in words
+    /// that say what to type instead.
+    #[test]
+    fn a_wrong_value_or_key_says_what_to_type() {
+        let clock = "jkpulse cmd NAME clock [VALUE] --service NAME";
+        for (line, why) in [
+            ("cmd N clock 123 --service N",
+                "clock: 123 cannot be sent: it takes unix time in seconds (2020 to 2156)"),
+            ("cmd N clock 1797760633000 --service N",
+                "clock: 1797760633000 cannot be sent: it takes unix time in seconds (2020 to \
+                 2156)"),
+            ("cmd N current_calibration -5000 --service N",
+                "current_calibration: -5000 mA cannot be sent: it takes a whole number from 0 to \
+                 2000000 mA"),
+            ("set N uart1_protocol 999",
+                "uart1_protocol: 999 cannot be sent: it takes a whole number from 0 to 127"),
+            ("set N heating on", "heating: a switch takes 0 or 1"),
+            ("cmd N heating 1 --service N",
+                "heating is a setting, not a command: `jkpulse set NAME heating VALUE`"),
+            ("cmd N soc --service N",
+                "soc is read only, not a command: `jkpulse get NAME soc`"),
+            ("set N clock 1", &format!("clock is a command, not a field: `{clock}`")),
+            // Who reads is told what to read, never how to send.
+            ("get N soc clock",
+                "clock is a command, not a field: `jkpulse get NAME rtc` reads what it sets"),
+            ("get N soh_calibration",
+                "soh_calibration is a command, not a field: `jkpulse get NAME soh` reads what it \
+                 sets"),
+            ("get N emergency_on",
+                "emergency_on is a command, not a field: `jkpulse get NAME emergency_time_left` \
+                 reads what it sets"),
+            ("get N restart", "restart is a command, not a field: it has nothing to read"),
+            ("set N restart 1",
+                "restart is a command, not a field: `jkpulse cmd NAME restart --service NAME`"),
+            ("set N soc_calibration 80",
+                "soc_calibration is a command, not a field: `jkpulse cmd NAME soc_calibration \
+                 VALUE --service NAME`"),
+            ("set N nope 1", "unknown key \"nope\" (`jkpulse keys` lists them)"),
+            ("cmd N nope", "unknown command \"nope\" (`jkpulse keys` lists them)"),
+        ] {
+            let args = line.split(' ').map(String::from);
+            let ended =
+                run(args, &mut std::io::empty(), &InTurn::default(), &mut |l| panic!("{l}"));
+            assert_eq!(ended, Err(why.into()), "{line}");
+        }
+    }
+
+    /// One minus sign and the field's decimals in all that `set` prints of a value, and the way to
+    /// cancel an emergency start that the command line has.
+    #[test]
+    fn a_write_is_shown_with_one_sign_and_the_fields_digits() {
+        let v19 = [vectors("v19.30")];
+        let (said, ended, sent) = typed("set JK-TEST charge_utp −50", &v19);
+        assert!(said[0].ends_with(" °C → -50.0 °C"), "{said:?}");
+        assert!(said.contains(&"warning: Outside the range -45.0 to 20.0 °C".into()), "{said:?}");
+        assert!(said.iter().all(|l| !l.contains('−')), "{said:?}");
+        assert!(ended.is_err() && sent.is_empty());
+        let (said, ..) = typed("set JK-TEST cell_rcv 3,7", &v19);
+        assert!(said[0].ends_with(" V → 3.700 V"), "{said:?}");
+        let rule = "warning: Breaks the rule RCV < OVP (the other value is 3.600 V)";
+        assert!(said.contains(&rule.into()), "{said:?}");
+        let (said, ..) = typed("set JK-TEST emergency_duration 5", &v19);
+        let service = said.iter().find(|l| l.starts_with("service: ")).unwrap();
+        assert!(service.contains("\"emergency_off\""), "{service}");
     }
 
     /// `watch` prints a line and writes a row for each telemetry frame, on the next link too, and

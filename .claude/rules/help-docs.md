@@ -25,7 +25,9 @@ paths:
   docs, the JK app inventory, the design doc. The user's decisions (2026-12-21): no link to the article
   anywhere (the app, the docs, the README); its suggested values are not copied (they are for 16-cell
   LiFePO4 with a hybrid inverter).
-- The CLI prints one key's help with `jkpulse keys KEY`.
+- The CLI prints one key's help with `jkpulse keys KEY`, so a text fits both: "JK Pulse", never "this
+  window", and what is done on a page names the command beside it, in quotes (the window shows a text as it
+  is: no backticks). A page is named freely where it only shows something.
 
 ## The popup (`gui/help.rs`)
 

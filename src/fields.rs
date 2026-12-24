@@ -277,18 +277,36 @@ pub fn unit_uk(unit: &str) -> &str {
 }
 
 impl Warning {
-    /// The warning in words: Ukrainian when `uk`, else English.
+    /// The field whose numbers the warning has: the one with this range, or this place of a rule.
+    /// `None`: whole numbers (a command's, the cell count's with the board's maximum). Fields with
+    /// the same range and unit have the same decimals (a test holds it).
+    fn field(&self) -> Option<&'static Field> {
+        match *self {
+            Warning::OutOfRange { lo, hi, unit } => FIELDS.iter().find(|f| {
+                f.unit == unit && f.write.as_ref().is_some_and(|w| w.range == Some((lo, hi)))
+            }),
+            Warning::Chain { low, .. } => {
+                field(RULES.iter().copied().flatten().find(|x| x.1 == low)?.0)
+            }
+            _ => None,
+        }
+    }
+
+    /// The warning in words: Ukrainian when `uk`, else English. Its numbers have the field's
+    /// decimals and the minus sign of our texts, `−`.
     pub fn text(&self, uk: bool) -> String {
+        let f = self.field();
+        let num = |n: f64| f.map_or(n.to_string(), |f| f.digits(n)).replace('-', "−");
         let shown = |n: f64, unit: &str| match if uk { unit_uk(unit) } else { unit } {
-            "" => n.to_string(),
-            u => format!("{n} {u}"),
+            "" => num(n),
+            u => format!("{} {u}", num(n)),
         };
         match (*self, uk) {
             (Warning::OutOfRange { lo, hi, unit }, false) => {
-                format!("Outside the range {lo} to {}", shown(hi, unit))
+                format!("Outside the range {} to {}", num(lo), shown(hi, unit))
             }
             (Warning::OutOfRange { lo, hi, unit }, true) => {
-                format!("Поза межами {lo}…{}", shown(hi, unit))
+                format!("Поза межами {}…{}", num(lo), shown(hi, unit))
             }
             (Warning::Chain { low, high, other, unit }, false) => {
                 let other = shown(other, unit);
@@ -347,20 +365,20 @@ impl Warning {
     }
 }
 
-/// Text a write may carry: 1 to 12 printable ASCII characters. The error does not repeat the
-/// text: it may be a new passcode.
-fn text_ok(s: &str) -> Result<(), String> {
+/// Text a write of `key` may carry: 1 to 12 printable ASCII characters. The error does not repeat
+/// the text: it may be a new passcode.
+fn text_ok(key: &str, s: &str) -> Result<(), String> {
     let printable = s.chars().all(|c| c.is_ascii_graphic() || c == ' ');
     if s.is_empty() || s.len() > 12 || !printable {
-        return Err("1 to 12 printable ASCII characters are allowed".into());
+        return Err(format!("{key}: 1 to 12 printable ASCII characters are allowed"));
     }
     Ok(())
 }
 
 /// A date as the BMS takes it: exactly 6 digits, `YYMMDD`. Written once, so a typo stays.
-fn date_ok(s: &str) -> Result<(), String> {
+fn date_ok(key: &str, s: &str) -> Result<(), String> {
     if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_digit()) {
-        return Err("the date is 6 digits, YYMMDD".into());
+        return Err(format!("{key}: the date is 6 digits, YYMMDD"));
     }
     Ok(())
 }
@@ -409,37 +427,50 @@ fn number(key: &str, s: &str, unit: &str, scale: f64) -> Result<f64, String> {
     Ok(n)
 }
 
-/// One request with `v` in raw units (`v` / `scale`). A value between two steps, or one the
-/// encoding cannot hold, is an error: never rounded or cut to fit.
-fn encode(code: u8, enc: Enc, v: &Value, scale: f64) -> Result<Request, String> {
-    let n = match (enc, v) {
-        (Enc::Text | Enc::Date, Value::Text(s)) => {
-            text_ok(s)?;
-            if enc == Enc::Date {
-                date_ok(s)?;
-            }
-            return build(code, s.len() as u8, s.as_bytes());
-        }
-        (Enc::Text | Enc::Date, Value::Num(_)) => {
-            return Err("a text is needed, not a number".into());
-        }
-        (_, Value::Text(_)) => return Err("a number is needed, not a text".into()),
-        (_, &Value::Num(n)) if !whole(to_raw(n, scale)) => {
-            return Err(format!("{n} is not a whole number of steps of {scale}"));
-        }
-        (_, &Value::Num(n)) => to_raw(n, scale).round(), // the rounding only drops float noise
-    };
-    let (lo, hi, len) = match enc {
+/// The raw numbers a request of this encoding holds, and its length in bytes. Not for a text.
+fn limits(enc: Enc) -> (f64, f64, usize) {
+    match enc {
         Enc::U32 | Enc::Flag | Enc::WireRes { .. } => (0.0, u32::MAX as f64, 4),
         Enc::I32 => (i32::MIN as f64, i32::MAX as f64, 4),
         Enc::U16 => (0.0, u16::MAX as f64, 2),
         Enc::Byte => (0.0, u8::MAX as f64, 1),
         Enc::I8 => (i8::MIN as f64, i8::MAX as f64, 1),
-        Enc::Text | Enc::Date => unreachable!("handled above"),
+        Enc::Text | Enc::Date => unreachable!("a text has no limits"),
+    }
+}
+
+/// One request of `key` with `v` in raw units (`v` / `scale`). A value between two steps, or one
+/// the encoding cannot hold, is an error: never rounded or cut to fit. `misfit` words the second,
+/// given the number as it was typed.
+fn encode(
+    key: &str,
+    code: u8,
+    enc: Enc,
+    v: &Value,
+    scale: f64,
+    misfit: impl FnOnce(f64) -> String,
+) -> Result<Request, String> {
+    let n = match (enc, v) {
+        (Enc::Text | Enc::Date, Value::Text(s)) => {
+            text_ok(key, s)?;
+            if enc == Enc::Date {
+                date_ok(key, s)?;
+            }
+            return build(code, s.len() as u8, s.as_bytes());
+        }
+        (Enc::Text | Enc::Date, Value::Num(_)) => {
+            return Err(format!("{key}: a text is needed, not a number"));
+        }
+        (_, Value::Text(_)) => return Err(format!("{key}: a number is needed, not a text")),
+        (_, &Value::Num(n)) if !whole(to_raw(n, scale)) => {
+            return Err(format!("{key}: {n} is not a whole number of steps of {scale}"));
+        }
+        (_, &Value::Num(n)) => to_raw(n, scale).round(), // the rounding only drops float noise
     };
+    let (lo, hi, len) = limits(enc);
     // `contains` is false for NaN too.
     if !(lo..=hi).contains(&n) {
-        return Err(format!("raw value {n} does not fit in {len} byte(s) ({lo} to {hi})"));
+        return Err(format!("{key}: {}", misfit(n * scale)));
     }
     let le = (n as i64 as u32).to_le_bytes(); // two's complement for the signed ones
     match enc {
@@ -492,13 +523,15 @@ impl Field {
     pub fn parse(&self, s: &str) -> Result<Value, String> {
         let w = self.writes()?;
         if let Text(_) = self.kind {
-            text_ok(s)?;
+            text_ok(self.key, s)?;
             if w.enc == Enc::Date {
-                date_ok(s)?;
+                date_ok(self.key, s)?;
             }
             return Ok(Value::Text(s.into()));
         }
-        let n = number(self.key, s, self.unit, self.scale)?;
+        let n = number(self.key, s, self.unit, self.scale);
+        // What is no number is no 0 or 1 either: a switch says what it takes, whatever is typed.
+        let n = if self.switch() { n.unwrap_or(f64::NAN) } else { n? };
         self.switch_ok(n)?;
         Ok(Value::Num(n))
     }
@@ -508,12 +541,14 @@ impl Field {
         self.write.as_ref().ok_or_else(|| format!("{} is read only", self.key))
     }
 
-    /// A switch (a `Bit` field, or a `Flag` write such as a MOS enable) takes only 0 or 1,
-    /// whatever its encoding.
+    /// Whether this is a switch: a `Bit` field, or a `Flag` write such as a MOS enable.
+    fn switch(&self) -> bool {
+        matches!(self.kind, Bit { .. }) || self.write.as_ref().is_some_and(|w| w.enc == Enc::Flag)
+    }
+
+    /// A switch takes only 0 or 1, whatever its encoding.
     fn switch_ok(&self, n: f64) -> Result<(), String> {
-        let switch = matches!(self.kind, Bit { .. })
-            || self.write.as_ref().is_some_and(|w| w.enc == Enc::Flag);
-        if switch && n != 0.0 && n != 1.0 {
+        if self.switch() && n != 0.0 && n != 1.0 {
             return Err(format!("{}: a switch takes 0 or 1", self.key));
         }
         Ok(())
@@ -537,7 +572,14 @@ impl Field {
         if let &Value::Num(n) = v {
             self.switch_ok(n)?;
         }
-        encode(w.code, w.enc, v, self.scale)
+        encode(self.key, w.code, w.enc, v, self.scale, |n| {
+            let (lo, hi, _) = limits(w.enc);
+            let (lo, hi) = w.range.unwrap_or((lo * self.scale, hi * self.scale));
+            let whole = if self.scale < 1.0 { "" } else { "whole " };
+            let [n, hi] = [n, hi].map(|n| self.shown(&Value::Num(n)));
+            let lo = self.digits(lo);
+            format!("{n} cannot be sent: it takes a {whole}number from {lo} to {hi}")
+        })
     }
 
     /// Why writing `v` may be refused or do harm, judged with the frames last read and never with
@@ -646,16 +688,20 @@ impl Field {
         if self.secret && !reveal {
             return "••••••".into();
         }
-        let n = match self.read(f) {
-            Value::Text(s) => return s,
-            Value::Num(n) => n,
-        };
+        let v = self.read(f);
         if self.unit == "°C" && self.raw(f) <= -2000.0 {
             return "NA".into();
         }
-        match self.unit {
-            "" => self.digits(n),
-            u => format!("{} {u}", self.digits(n)),
+        self.shown(&v)
+    }
+
+    /// The value `v` as `show` writes one read: a number with this field's decimals and its unit.
+    /// Not masked: a passcode is the caller's to hide.
+    pub fn shown(&self, v: &Value) -> String {
+        match v {
+            Value::Text(s) => s.clone(),
+            &Value::Num(n) if self.unit.is_empty() => self.digits(n),
+            &Value::Num(n) => format!("{} {}", self.digits(n), self.unit),
         }
     }
 
@@ -778,7 +824,8 @@ impl Command {
     pub fn compared(&self, v: &Value, telemetry: Option<&Frame>, uk: bool) -> Option<String> {
         let (f, &Value::Num(n)) = (field(self.reading?)?, v) else { return None };
         let unit = |u: &'static str| if uk { unit_uk(u) } else { u };
-        let large = |n: f64| format!("{} {}", f.digits(n), unit(f.unit));
+        // The minus sign of our texts: a battery may be discharged.
+        let large = |n: f64| format!("{} {}", f.digits(n), unit(f.unit)).replace('-', "−");
         let mut line = with_unit(n, unit(self.unit));
         if self.unit != f.unit {
             line += &format!(" = {}", large(n * f.scale));
@@ -804,9 +851,17 @@ pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String
         ("emergency_on", _, None) => build(c.code, 1, &[1]),
         ("emergency_off", _, None) => build(c.code, 4, &[0; 4]),
         ("clock", Some(e), Some(&Value::Num(n))) => {
-            encode(c.code, e, &Value::Num(n - CLOCK_EPOCH), 1.0)
+            // The 32 bits end in February 2156.
+            encode(c.key, c.code, e, &Value::Num(n - CLOCK_EPOCH), 1.0, |_| {
+                format!("{n} cannot be sent: it takes unix time in seconds (2020 to 2156)")
+            })
         }
-        (_, Some(e), Some(v)) => encode(c.code, e, v, 1.0),
+        (_, Some(e), Some(v)) => encode(c.key, c.code, e, v, 1.0, |n| {
+            let (lo, hi, _) = limits(e);
+            let (lo, hi) = c.range.unwrap_or((lo, hi));
+            let [n, hi] = [n, hi].map(|n| with_unit(n, c.unit));
+            format!("{n} cannot be sent: it takes a whole number from {lo} to {hi}")
+        }),
         (_, None, None) => build(c.code, 0, &[]),
         (_, None, Some(_)) => Err(format!("{} takes no value", c.key)),
         (_, Some(_), None) => Err(format!("{} needs a value", c.key)),
@@ -1048,9 +1103,11 @@ const GPS_DISCHARGE: Guard = Guard::Careful { why: (
 // The Service guards' consequences.
 const EMERGENCY: Guard = Guard::Service { why: (
     "Writing this value arms the emergency start for that time at once (the discharge MOSFET \
-     turns on even while a protection is active); cancel it on the Service page.",
+     turns on even while a protection is active). To cancel it: \"Emergency start off\" on the \
+     Service page, \"emergency_off\" on the command line.",
     "Запис цього значення одразу вмикає аварійний пуск на цей час (MOS розряду вмикається \
-     навіть під час захисту); скасувати — на сторінці «Сервіс».",
+     навіть під час захисту). Скасувати його: «Вимкнути аварійний пуск» на сторінці «Сервіс» або \
+     «emergency_off» у командному рядку.",
 ) };
 const PASSCODE: Guard = Guard::Careful { why: (
     "The JK app asks for this passcode: note the new one down",
@@ -2032,6 +2089,63 @@ mod tests {
         assert!(f.parse("").is_err() && f.parse("é").is_err());
     }
 
+    /// A value no request can carry: the message names the key, the value and what is taken, in
+    /// the unit it is typed in, and never the raw number.
+    #[test]
+    fn a_value_that_cannot_be_sent_says_what_is_taken() {
+        for (key, n, says) in [
+            ("uart1_protocol", 999.0, "999 cannot be sent: it takes a whole number from 0 to 127"),
+            ("cell_ovp", -3.0, "-3.000 V cannot be sent: it takes a number from 1.200 to 4.400 V"),
+            ("heating_start", -200.0,
+                "-200 °C cannot be sent: it takes a whole number from -40 to 100 °C"),
+            // No range is known: what the request holds.
+            ("distributor_id", 70_000.0,
+                "70000 cannot be sent: it takes a whole number from 0 to 65535"),
+            ("buzzer_trigger", 3e9,
+                "3000000000 cannot be sent: it takes a whole number from -2147483648 to \
+                 2147483647"),
+        ] {
+            let e = field(key).unwrap().request(&Value::Num(n));
+            assert_eq!(e, Err(format!("{key}: {says}")));
+        }
+        for (key, n, says) in [
+            ("current_calibration", -5000.0,
+                "-5000 mA cannot be sent: it takes a whole number from 0 to 2000000 mA"),
+            ("soc_calibration", 256.0,
+                "256 % cannot be sent: it takes a whole number from 1 to 99 %"),
+            ("clock", 123.0, "123 cannot be sent: it takes unix time in seconds (2020 to 2156)"),
+        ] {
+            let e = command_request(command(key).unwrap(), Some(&Value::Num(n)));
+            assert_eq!(e, Err(format!("{key}: {says}")));
+        }
+        // Whatever is refused, the key stands in front.
+        for f in FIELDS.iter().filter(|f| f.write.is_some()) {
+            for v in [Value::Num(1e12), Value::Num(0.00001), Value::Text(String::new())] {
+                let e = f.request(&v).unwrap_err();
+                assert!(e.starts_with(&format!("{}: ", f.key)) && !e.contains("raw"), "{e}");
+            }
+            for s in ["", "é", "1e12"] {
+                let e = f.parse(s).and_then(|v| f.request(&v)).err();
+                let named = |e: String| e.starts_with(&format!("{}: ", f.key));
+                assert!(e.is_none_or(named), "{}: {s:?}", f.key);
+            }
+        }
+    }
+
+    /// Whatever is typed for a switch that is not 0 or 1, it is told what a switch takes: `on`, as
+    /// `info` prints it, too.
+    #[test]
+    fn a_switch_says_what_it_takes() {
+        let switches = FIELDS.iter().filter(|f| f.write.is_some() && f.switch());
+        for f in switches {
+            for s in ["on", "On", "1 (On)", "1 V", "2", "0.5", ""] {
+                let e = Err(format!("{}: a switch takes 0 or 1", f.key));
+                assert_eq!(f.parse(s), e, "{s:?}");
+            }
+        }
+        assert!(field("heating").unwrap().switch() && !field("cell_count").unwrap().switch());
+    }
+
     #[test]
     fn out_of_range_warns_not_clamps() {
         let out = Warning::OutOfRange { lo: 0.3, hi: 2.0, unit: "A" };
@@ -2142,10 +2256,10 @@ mod tests {
         for (key, n, en, uk) in [
             ("voltage_calibration", 53.0, "53 mV = 0.053 V, now 53.229 V",
                 "53 мВ = 0.053 В, зараз 53.229 В"),
-            ("current_calibration", 5.0, "5 mA = 0.005 A, now -5.020 A",
-                "5 мА = 0.005 А, зараз -5.020 А"),
-            ("current_calibration", 4e9, "4000000000 mA = 4000000.000 A, now -5.020 A",
-                "4000000000 мА = 4000000.000 А, зараз -5.020 А"),
+            ("current_calibration", 5.0, "5 mA = 0.005 A, now −5.020 A",
+                "5 мА = 0.005 А, зараз −5.020 А"),
+            ("current_calibration", 4e9, "4000000000 mA = 4000000.000 A, now −5.020 A",
+                "4000000000 мА = 4000000.000 А, зараз −5.020 А"),
             ("soc_calibration", 50.0, "50 %, now 98 %", "50 %, зараз 98 %"),
             ("soh_calibration", 90.0, "90 %, now 100 %", "90 %, зараз 100 %"),
         ] {
@@ -2213,7 +2327,7 @@ mod tests {
             let Value::Num(n) = field(key).unwrap().read(&crate::proto::tests::vector(
                 "v11.17-settings",
             )) else { panic!("{key}") };
-            format!("Breaks the rule {rule} (the other value is {n} V)")
+            format!("Breaks the rule {rule} (the other value is {n:.3} V)")
         };
         assert_eq!(texts("cell_uvp", 2.6), [""; 0]);
         // 2.7 V is above its own UVP recovery, 2.65 V: that is the rule it breaks.
@@ -2362,7 +2476,7 @@ mod tests {
         assert_eq!(uk("heating_start", "60"), ["Порушує правило «температура увімкнення підігріву \
             < температура вимкнення підігріву» (інше значення — 0 °C)"]);
         assert_eq!(uk("cell_uvp_recovery", "3.5"), ["Порушує правило «відновлення UVP < \
-            відновлення OVP» (інше значення — 3.4 В)"]);
+            відновлення OVP» (інше значення — 3.400 В)"]);
     }
 
     #[test]
@@ -2416,6 +2530,45 @@ mod tests {
         assert!(warns("wire_resistance_17", "0").contains(&past));
     }
 
+    /// A warning writes its numbers as the field shows them, with the minus sign of our texts: the
+    /// range of every field that has one, and the other value of every rule.
+    #[test]
+    fn a_warning_has_the_fields_digits_and_minus() {
+        let written = |f: &Field, n: f64| {
+            let d = if f.scale == 0.001 { 3 } else if f.scale == 0.1 { 1 } else { 0 };
+            format!("{n:.d$}").replace('-', "−")
+        };
+        let mut seen = 0;
+        for f in FIELDS {
+            let Some((lo, hi)) = f.write.as_ref().and_then(|w| w.range) else { continue };
+            let w = Warning::OutOfRange { lo, hi, unit: f.unit };
+            let (lo, hi) = (written(f, lo), written(f, hi));
+            let en = format!("Outside the range {lo} to {hi} {}", f.unit);
+            let uk = format!("Поза межами {lo}…{hi} {}", unit_uk(f.unit));
+            assert_eq!([w.text(false), w.text(true)], [en.trim_end(), uk.trim_end()], "{}", f.key);
+            seen += 1;
+        }
+        assert!(seen > 60, "{seen}");
+        for rule in RULES {
+            for two in rule.windows(2) {
+                let f = field(two[0].0).unwrap();
+                let (low, high, unit) = (two[0].1, two[1].1, f.unit);
+                let w = Warning::Chain { low, high, other: -3.0, unit };
+                let other = format!("{} {unit}", written(f, -3.0));
+                let rule = format!("{} < {}", low.0, high.0);
+                let en = format!("Breaks the rule {rule} (the other value is {other})");
+                assert_eq!(w.text(false), en);
+                assert!(w.text(true).contains(&format!(" — {} ", written(f, -3.0))), "{en}");
+            }
+        }
+        let w = warns("charge_utp", "-50").iter().map(|w| w.text(false)).collect::<Vec<_>>();
+        assert_eq!(w, ["Outside the range −45.0 to 20.0 °C"]);
+        // The line of a calibration, beside a battery that is discharged.
+        let c = command("current_calibration").unwrap();
+        let line = c.compared(&Value::Num(5000.0), Some(&flowing(-5020)), true).unwrap();
+        assert_eq!(line, "5000 мА = 5.000 А, зараз −5.020 А");
+    }
+
     #[test]
     fn warning_texts_both_languages() {
         let all = [
@@ -2439,19 +2592,19 @@ mod tests {
         }
         // The user's wording, units translated.
         let w = Warning::OutOfRange { lo: 1.2, hi: 4.4, unit: "V" };
-        assert!(w.text(true).starts_with("Поза межами 1.2…4.4 В"), "{}", w.text(true));
-        assert!(w.text(false).contains("1.2 to 4.4 V"), "{}", w.text(false));
+        assert!(w.text(true).starts_with("Поза межами 1.200…4.400 В"), "{}", w.text(true));
+        assert!(w.text(false).contains("1.200 to 4.400 V"), "{}", w.text(false));
         // The settings vector, cell_rcv = 3.7: both languages name the rule and the other side.
         let w = warns("cell_rcv", "3.7");
         let (en, uk) = (w[0].text(false), w[0].text(true));
         assert!(en.contains("RCV < OVP") && uk.contains("RCV < OVP"), "{en} / {uk}");
-        assert!(en.contains("3.6 V") && uk.contains("3.6 В"), "{en} / {uk}");
+        assert!(en.contains("3.600 V") && uk.contains("3.600 В"), "{en} / {uk}");
         // The edited value is the upper side (OVP): the other side shown is RCV, the first term
         // of the rule, so the Ukrainian must not call it "the second".
         let w = warns("cell_ovp", "3.4");
         let (en, uk) = (w[0].text(false), w[0].text(true));
-        assert!(en.contains("RCV < OVP") && en.contains("3.45 V"), "{en}");
-        assert!(uk.contains("RCV < OVP") && uk.contains("3.45 В"), "{uk}");
+        assert!(en.contains("RCV < OVP") && en.contains("3.450 V"), "{en}");
+        assert!(uk.contains("RCV < OVP") && uk.contains("3.450 В"), "{uk}");
         assert!(uk.contains("інше значення") && !uk.contains("друге"), "{uk}");
         // The code is named, in the same capitals the CLI used.
         let w = Warning::NotListed { code: 0x1C };

@@ -612,7 +612,7 @@ By its label, lets the BMS's button start an emergency start; what exactly it do
 
 `emergency_duration`
 
-How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is meant to stay on even while a protection holds it off (from the firmware; not tried on a device). Writing this value starts the emergency start at once with the new duration, even when only the number changes (seen on a device). Stop it on the Service page with "Emergency start off".
+How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is meant to stay on even while a protection holds it off (from the firmware; not tried on a device). Writing this value starts the emergency start at once with the new duration, even when only the number changes (seen on a device). "Emergency start off" on the Service page, or "emergency_off" on the command line, stops it.
 
 <sub>1…30 min · write: Service, not verified · register 0x1507, code 0xB5 · meaning: not checked on a device</sub>
 
@@ -871,7 +871,7 @@ The protocol of a fourth serial port, as the JK app reads and writes it (code 0x
 
 `uart1_protocols`
 
-The protocols this BMS allows on its first serial port: bit n set means protocol n can be chosen. The JK app and this window build the list of "UART1 protocol" from it. Read only.
+The protocols this BMS allows on its first serial port: bit n set means protocol n can be chosen. The JK app and JK Pulse build the list of "UART1 protocol" from it. Read only.
 
 <sub>read only · register 0x14B4 · meaning: seen on a device</sub>
 
@@ -879,7 +879,7 @@ The protocols this BMS allows on its first serial port: bit n set means protocol
 
 `can_protocols`
 
-The CAN protocols this BMS allows: bit n set means protocol n can be chosen. The JK app and this window build the list of "CAN protocol" from it. Read only.
+The CAN protocols this BMS allows: bit n set means protocol n can be chosen. The JK app and JK Pulse build the list of "CAN protocol" from it. Read only.
 
 <sub>read only · register 0x14C4 · meaning: seen on a device</sub>
 
@@ -887,7 +887,7 @@ The CAN protocols this BMS allows: bit n set means protocol n can be chosen. The
 
 `uart2_protocols`
 
-The protocols this BMS allows on its second serial port: bit n set means protocol n can be chosen. The JK app and this window build the list of "UART2 protocol" from it; when it allows none, only the value read is shown. Read only.
+The protocols this BMS allows on its second serial port: bit n set means protocol n can be chosen. The JK app and JK Pulse build the list of "UART2 protocol" from it; when it allows none, only the value read is shown. Read only.
 
 <sub>read only · register 0x14D5 · meaning: seen on a device</sub>
 
@@ -895,7 +895,7 @@ The protocols this BMS allows on its second serial port: bit n set means protoco
 
 `uart3_protocols`
 
-The protocols this BMS allows on its third serial port: bit n set means protocol n can be chosen. The JK app and this window build the list of "UART3 protocol" from it. Read only.
+The protocols this BMS allows on its third serial port: bit n set means protocol n can be chosen. The JK app and JK Pulse build the list of "UART3 protocol" from it. Read only.
 
 <sub>read only · register 0x1509 · meaning: not checked on a device</sub>
 
@@ -1299,7 +1299,7 @@ The vendor names it the time until the cell over-voltage protection releases, in
 
 `emergency_time_left`
 
-The seconds left of an emergency start; 0 when none runs. On a device it started at the emergency duration and went to 0 when a second emergency command cancelled it. The Service page's emergency buttons go by it.
+The seconds left of an emergency start; 0 when none runs. On a device it started at the emergency duration and went to 0 when a second emergency command cancelled it. The Service page's emergency buttons go by it, and so do the commands "emergency_on" and "emergency_off".
 
 <sub>unit s · read only · register 0x12D4 · meaning: seen on a device</sub>
 
@@ -1341,7 +1341,7 @@ The smart-sleep countdown, in seconds (the Status page shows days, hours and min
 
 `rtc`
 
-The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as the base; the Device page can set it to this PC's time. It stamps the event log.
+The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as the base; the Device page and the command "clock" can set it to this PC's time. It stamps the event log.
 
 <sub>unit s · read only · register 0x1300 · meaning: seen on a device</sub>
 
@@ -1599,7 +1599,7 @@ The difference between the highest and the lowest cell, in V. The balancer start
 
 `cell_max_index`
 
-Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in orange the highest of the voltages they show, which may be another cell.
+Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The window marks in orange the highest of the voltages it shows, which may be another cell.
 
 <sub>read only · register 0x1248 · meaning: seen on a device</sub>
 
@@ -1607,7 +1607,7 @@ Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1);
 
 `cell_min_index`
 
-Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The pages mark in blue the lowest of the voltages they show, which may be another cell.
+Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench run confirmed that the count starts at 0. The window marks in blue the lowest of the voltages it shows, which may be another cell.
 
 <sub>read only · register 0x1249 · meaning: seen on a device</sub>
 
@@ -1659,7 +1659,7 @@ The BMS's model name as the BMS reports it, for example JK-PB2A16S20P (the JK ap
 
 `max_cells`
 
-The most cells this board can manage in series, as the BMS reports it. The cell count may not go above it (the window warns when a typed one does); the JK app sizes its cell grid by it.
+The most cells this board can manage in series, as the BMS reports it. The cell count may not go above it (JK Pulse warns when a typed one does); the JK app sizes its cell grid by it.
 
 <sub>read only · register 0x140F · meaning: not checked on a device</sub>
 
@@ -1747,7 +1747,7 @@ The name the Bluetooth module advertises, with the pack address added as -NN (-0
 
 `bt_passcode`
 
-The passcode the JK app asks for when it connects, if the BMS's device info requests the prompt. The BMS itself never checks it: the app compares it inside the phone, and any client that reads the device info, this window included, can see it. Treat it as a guard against a neighbour's accidental taps, not as security. The window shows it only after Show; at most 12 characters. Write the new one down.
+The passcode the JK app asks for when it connects, if the BMS's device info requests the prompt. The BMS itself never checks it: the app compares it inside the phone, and any client that reads the device info, JK Pulse included, can see it. Treat it as a guard against a neighbour's accidental taps, not as security. The window shows it only after Show, the command line only with "info --show-passcodes"; at most 12 characters. Write the new one down.
 
 <sub>write: Careful, not verified · register 0x1438, code 0x9C · meaning: not checked on a device</sub>
 
@@ -1755,7 +1755,7 @@ The passcode the JK app asks for when it connects, if the BMS's device info requ
 
 `setup_passcode`
 
-The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This window writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show; at most 12 characters. Write the new one down.
+The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. JK Pulse writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show, the command line only with "info --show-passcodes"; at most 12 characters. Write the new one down.
 
 <sub>write: Careful, not verified · register 0x1470, code 0xA0 · meaning: not checked on a device</sub>
 
@@ -1781,7 +1781,7 @@ Turns the BMS off about a second after the command (from the firmware): the load
 
 `factory_reset`
 
-Returns every setting to the factory defaults while keeping the voltage and current calibration (from the firmware, not tried). Every value you set has to be entered again. The full reset that also erases the calibration is never sent by this window. Over Bluetooth the code is not in V19.30's command list.
+Returns every setting to the factory defaults while keeping the voltage and current calibration (from the firmware, not tried). Every value you set has to be entered again. JK Pulse never sends the full reset that also erases the calibration. Over Bluetooth the code is not in V19.30's command list.
 
 <sub>Service command, not verified · code 0x9D · meaning: not checked on a device</sub>
 
@@ -1813,7 +1813,7 @@ Loads the LTO (lithium titanate) preset: every setting but the pack address is o
 
 `emergency_on`
 
-Starts the emergency start: the discharge MOS turns on for the emergency duration even while a protection holds it off, so that an inverter can start from a battery that cut out on low voltage. The same code toggles, and a second one cancels it, so this window offers it only while "Time left" reads not running. The cells are already low: start charging at once. Seen over Modbus: the countdown started and a second command stopped it; the bypass of a protection and the Bluetooth command were not tried.
+Starts the emergency start: the discharge MOS turns on for the emergency duration even while a protection holds it off, so that an inverter can start from a battery that cut out on low voltage. The same code toggles, and a second one cancels it, so JK Pulse sends it only while no emergency start runs (the time left is 0). The cells are already low: start charging at once. Seen over Modbus: the countdown started and a second command stopped it; the bypass of a protection and the Bluetooth command were not tried.
 
 <sub>Service command, not verified · code 0x6B · meaning: not checked on a device</sub>
 
@@ -1821,7 +1821,7 @@ Starts the emergency start: the discharge MOS turns on for the emergency duratio
 
 `emergency_off`
 
-Cancels a running emergency start: it is the same code a second time (seen over Modbus: the time left went to 0). This window offers it only while the time left is above 0, since on a stopped one it could start it. Over Bluetooth not tried.
+Cancels a running emergency start: it is the same code a second time (seen over Modbus: the time left went to 0). JK Pulse sends it only while the time left is above 0, since on a stopped one it could start it. Over Bluetooth not tried.
 
 <sub>Service command, not verified · code 0x6B · meaning: seen on a device</sub>
 
@@ -1877,6 +1877,6 @@ The JK app's "Heater Test" button: by its name a test run of the heater. What it
 
 `clock`
 
-Sets the BMS's clock. The value is unix time; the window sends it as seconds since 2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that base on the bench); other software may have used another zone. Empty sends this PC's time at the moment of sending. The clock only stamps the event log, so a drift does no harm. Seen over Modbus; over Bluetooth not tried.
+Sets the BMS's clock. The value is unix time; JK Pulse sends it as seconds since 2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that base on the bench); other software may have used another zone. With no value it sends this PC's time at the moment of sending. The clock only stamps the event log, so a drift does no harm. Seen over Modbus; over Bluetooth not tried.
 
 <sub>Service command, not verified · code 0x6C · meaning: seen on a device</sub>

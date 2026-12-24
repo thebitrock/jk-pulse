@@ -19,6 +19,10 @@ paths:
   search; a space at an end of it is refused, as nothing would show it. Of any other field `-` is the value.
 - A line goes to stdout through `print` and to stderr through `note`, never `println!` / `eprintln!`: those
   panic when nobody reads them (`| head -1`). `print` ends the program then, quietly, with 1; `note` goes on.
+- A key of the other table is told with the command that takes it (`known`, `known_command`), `get` of a
+  command's key only with the field to read (`readable`: never how to send), and a write
+  that ends without its read-back with the way to read it (`read_back`: `get`, for a passcode
+  `info --show-passcodes`, as `get` masks it).
 - NAME is the advertised name or the id `scan` shows; exactly one device must match (`set` and `cmd` listen
   the whole 20 s and refuse a name heard twice). A failing connect is tried 4 times, 2 s apart; `watch`
   retries until Ctrl-C. A lasting failure (`link::lasting`: `ErrorKind::Unsupported`, a module this

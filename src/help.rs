@@ -416,17 +416,17 @@ static TABLE: &[(&str, Help)] = &[
          Різниця, що росте біля повного заряду, — перша ознака, що комірки розходяться.")),
     ("cell_max_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the highest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages mark in orange the highest of the \
-         voltages they show, which may be another cell.",
+         run confirmed that the count starts at 0. The window marks in orange the highest of the \
+         voltages it shows, which may be another cell.",
         "Яка комірка зараз найвища, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки позначають помаранчевим найвищу з \
+         перевірка на стенді підтвердила відлік від 0. Вікно позначає помаранчевим найвищу з \
          показаних напруг, і це може бути інша комірка.")),
     ("cell_min_index", h(V, "register-map 3 (0x1248); bench 2026-12-21 (index from 0)",
         "Which cell is the lowest now, counted from 0 as the BMS sends it (0 is cell 1); a bench \
-         run confirmed that the count starts at 0. The pages mark in blue the lowest of the \
-         voltages they show, which may be another cell.",
+         run confirmed that the count starts at 0. The window marks in blue the lowest of the \
+         voltages it shows, which may be another cell.",
         "Яка комірка зараз найнижча, з відліком від 0, як її передає BMS (0 — це комірка 1); \
-         перевірка на стенді підтвердила відлік від 0. Сторінки позначають синім найнижчу з \
+         перевірка на стенді підтвердила відлік від 0. Вікно позначає синім найнижчу з \
          показаних напруг, і це може бути інша комірка.")),
     ("lead_resistance_", h(V, "register-map 3 (0x124A); device-behaviour 6",
         "The resistance of one cell's balance lead (the thin sense wire from the BMS to the \
@@ -636,10 +636,12 @@ static TABLE: &[(&str, Help)] = &[
     ("emergency_time_left", h(V, "register-map 3 (0x12D4), 5 (0x1610); device-behaviour 8",
         "The seconds left of an emergency start; 0 when none runs. On a device it started at the \
          emergency duration and went to 0 when a second emergency command cancelled it. The \
-         Service page's emergency buttons go by it.",
+         Service page's emergency buttons go by it, and so do the commands \"emergency_on\" and \
+         \"emergency_off\".",
         "Скільки секунд лишилося аварійному пуску; 0, коли він не діє. На пристрої відлік \
          починався з тривалості аварійного пуску і падав до 0, коли друга команда його \
-         скасовувала. Кнопки аварійного пуску на сторінці «Сервіс» орієнтуються на це значення.")),
+         скасовувала. На це значення зважають кнопки аварійного пуску на сторінці «Сервіс» і \
+         команди «emergency_on» та «emergency_off».")),
     ("charge_stage", h(V, "register-map 3 (0x1312); charging-and-soc 2.1, 2.3",
         "The charge stage: 0 Bulk, 1 Absorption, 2 Float; all three were seen on a device. The \
          stages move only with float mode on; with it off the value stays 0 (from the firmware).",
@@ -669,12 +671,14 @@ static TABLE: &[(&str, Help)] = &[
         "The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: \
          China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software \
          can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as \
-         the base; the Device page can set it to this PC's time. It stamps the event log.",
+         the base; the Device page and the command \"clock\" can set it to this PC's time. It \
+         stamps the event log.",
         "Годинник BMS, у секундах від 2020-01-01 00:00 за часом того, хто виставляв його \
          останнім: за часом Китаю (UTC+8), як його ставить застосунок JK на телефоні (так \
          показав пристрій V19.30); інші програми можуть лишити інший пояс. Сторінки «Стан» і \
-         «Пристрій» показують його в UTC, беручи за основу UTC+8; на сторінці «Пристрій» його \
-         можна виставити за часом цього ПК. Він позначає часом записи журналу подій.")),
+         «Пристрій» показують його в UTC, беручи за основу UTC+8; виставити його за часом цього \
+         ПК можна на сторінці «Пристрій» або командою «clock». Він позначає часом записи журналу \
+         подій.")),
     ("system_ticks", h(V, "register-map 3 (0x12F0)",
         "A tick counter of the BMS's controller, in seconds (it counts tenths of a second). A \
          service value.",
@@ -1389,13 +1393,13 @@ static TABLE: &[(&str, Help)] = &[
         "How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is \
          meant to stay on even while a protection holds it off (from the firmware; not tried on a \
          device). Writing this value starts the emergency start at once with the new duration, \
-         even when only the number changes (seen on a device). Stop it on the Service page with \
-         \"Emergency start off\".",
+         even when only the number changes (seen on a device). \"Emergency start off\" on the \
+         Service page, or \"emergency_off\" on the command line, stops it.",
         "Скільки триває аварійний пуск, від 1 до 30 хвилин: стільки часу MOS розряду має лишатися \
          увімкненим, навіть коли його тримає вимкненим захист (з прошивки; на пристрої не \
          випробувано). Запис цього значення одразу запускає аварійний пуск з новою тривалістю, \
-         навіть якщо змінилося лише число (перевірено на пристрої). Зупинити його — на сторінці \
-         «Сервіс», кнопкою «Вимкнути аварійний пуск».")),
+         навіть якщо змінилося лише число (перевірено на пристрої). Зупиняє його «Вимкнути \
+         аварійний пуск» на сторінці «Сервіс» або «emergency_off» у командному рядку.")),
 
     // Smart Sleep
     ("smart_sleep", h(E, "register-map 2.6 (0x1114 bit 6); device-behaviour 9; article smartSleep",
@@ -1534,31 +1538,31 @@ static TABLE: &[(&str, Help)] = &[
          цього коду в списку: на запис може відповісти «не підтримується».")),
     ("uart1_protocols", h(V, "register-map 4 (0x14B4); serial-ports 1",
         "The protocols this BMS allows on its first serial port: bit n set means protocol n can \
-         be chosen. The JK app and this window build the list of \"UART1 protocol\" from it. Read \
+         be chosen. The JK app and JK Pulse build the list of \"UART1 protocol\" from it. Read \
          only.",
         "Протоколи, які ця BMS дозволяє на першому послідовному порту: встановлений біт n \
-         означає, що протокол n можна обрати. Застосунок JK і це вікно будують з нього перелік \
+         означає, що протокол n можна обрати. Застосунок JK і JK Pulse будують з нього перелік \
          для поля «Протокол UART1 (перший послідовний порт)». Лише для читання.")),
     ("can_protocols", h(V, "register-map 4 (0x14C4); serial-ports 1",
         "The CAN protocols this BMS allows: bit n set means protocol n can be chosen. The JK app \
-         and this window build the list of \"CAN protocol\" from it. Read only.",
+         and JK Pulse build the list of \"CAN protocol\" from it. Read only.",
         "Протоколи CAN, які ця BMS дозволяє: встановлений біт n означає, що протокол n можна \
-         обрати. Застосунок JK і це вікно будують з нього перелік для поля «Протокол CAN». Лише \
+         обрати. Застосунок JK і JK Pulse будують з нього перелік для поля «Протокол CAN». Лише \
          для читання.")),
     ("uart2_protocols", h(V, "register-map 4 (0x14D4); serial-ports 1",
         "The protocols this BMS allows on its second serial port: bit n set means protocol n can \
-         be chosen. The JK app and this window build the list of \"UART2 protocol\" from it; when \
+         be chosen. The JK app and JK Pulse build the list of \"UART2 protocol\" from it; when \
          it allows none, only the value read is shown. Read only.",
         "Протоколи, які ця BMS дозволяє на другому послідовному порту: встановлений біт n \
-         означає, що протокол n можна обрати. Застосунок JK і це вікно будують з нього перелік \
+         означає, що протокол n можна обрати. Застосунок JK і JK Pulse будують з нього перелік \
          для поля «Протокол UART2 (другий послідовний порт)»; коли не дозволено жодного, видно \
          лише прочитане значення. Лише для читання.")),
     ("uart3_protocols", h(E, "register-map 4 (0x1508); serial-ports 1",
         "The protocols this BMS allows on its third serial port: bit n set means protocol n can \
-         be chosen. The JK app and this window build the list of \"UART3 protocol\" from it. Read \
+         be chosen. The JK app and JK Pulse build the list of \"UART3 protocol\" from it. Read \
          only.",
         "Протоколи, які ця BMS дозволяє на третьому послідовному порту: встановлений біт n \
-         означає, що протокол n можна обрати. Застосунок JK і це вікно будують з нього перелік \
+         означає, що протокол n можна обрати. Застосунок JK і JK Pulse будують з нього перелік \
          для поля «Протокол UART3 (третій послідовний порт)». Лише для читання.")),
 
     // Charge Control
@@ -1690,10 +1694,10 @@ static TABLE: &[(&str, Help)] = &[
          її символів). Сторінка «Огляд» показує її разом із версіями апаратури й прошивки.")),
     ("max_cells", h(E, "app inventory 3; capabilities maxCells; register-map 2.4",
         "The most cells this board can manage in series, as the BMS reports it. The cell count \
-         may not go above it (the window warns when a typed one does); the JK app sizes its cell \
+         may not go above it (JK Pulse warns when a typed one does); the JK app sizes its cell \
          grid by it.",
         "Найбільша кількість послідовних комірок, яку підтримує ця плата, як її повідомляє BMS. \
-         «Кількість комірок» не може бути більшою (вікно попереджає, коли введено більше); \
+         «Кількість комірок» не може бути більшою (JK Pulse попереджає, коли введено більше); \
          застосунок JK будує за нею сітку комірок.")),
     ("hardware_version", h(V, "register-map 4 (0x1410)",
         "The board's hardware version, as the BMS reports it (19A on the test board). Read only.",
@@ -1762,27 +1766,30 @@ static TABLE: &[(&str, Help)] = &[
     ("bt_passcode", h(E, "app inventory 2.3; register-map 4 (0x1438); design 9.4",
         "The passcode the JK app asks for when it connects, if the BMS's device info requests the \
          prompt. The BMS itself never checks it: the app compares it inside the phone, and any \
-         client that reads the device info, this window included, can see it. Treat it as a guard \
+         client that reads the device info, JK Pulse included, can see it. Treat it as a guard \
          against a neighbour's accidental taps, not as security. The window shows it only after \
-         Show; at most 12 characters. Write the new one down.",
+         Show, the command line only with \"info --show-passcodes\"; at most 12 characters. Write \
+         the new one down.",
         "Пароль, який застосунок JK питає під час підключення, якщо дані про пристрій BMS \
          вимагають запиту. Сама BMS його не перевіряє: застосунок порівнює його в телефоні, а \
-         будь-який клієнт, що читає дані про пристрій, зокрема це вікно, може його побачити. Це \
+         будь-який клієнт, що читає дані про пристрій, зокрема JK Pulse, може його побачити. Це \
          запобіжник від випадкових натискань сусіда, а не захист. Вікно показує його лише після \
-         «Показати»; щонайбільше 12 символів. Запишіть новий.")),
+         «Показати», командний рядок — лише з «info --show-passcodes»; щонайбільше 12 символів. \
+         Запишіть новий.")),
     ("setup_passcode", h(E,
         "app inventory 2.3; register-map 3 (alarm bit 19), 4 (0x1470); design 9.4",
         "The passcode the JK app asks for before it lets you change settings. As with the \
-         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. This \
-         window writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
+         Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. JK \
+         Pulse writes without it. While it is still the factory one, alarm bit 19 (\"Setup \
          passcode is still the factory one\") stays on, and another value clears it (seen on \
-         another JK model). The window shows it only after Show; at most 12 characters. Write the \
-         new one down.",
+         another JK model). The window shows it only after Show, the command line only with \
+         \"info --show-passcodes\"; at most 12 characters. Write the new one down.",
         "Пароль, який застосунок JK питає, перш ніж дозволити змінювати налаштування. Як і пароль \
-         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні. Це вікно записує \
+         Bluetooth, BMS його не перевіряє: застосунок порівнює його в телефоні. JK Pulse записує \
          без нього. Поки він заводський, біт тривоги 19 («Пароль налаштувань досі заводський») \
          лишається ввімкненим, а інше значення його знімає (бачили на іншій моделі JK). Вікно \
-         показує його лише після «Показати»; щонайбільше 12 символів. Запишіть новий.")),
+         показує його лише після «Показати», командний рядок — лише з «info --show-passcodes»; \
+         щонайбільше 12 символів. Запишіть новий.")),
 
     // Commands
     ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
@@ -1806,11 +1813,11 @@ static TABLE: &[(&str, Help)] = &[
     ("factory_reset", h(E, "register-map 5 (0x1618); bluetooth-jk02 6.6, 6.7",
         "Returns every setting to the factory defaults while keeping the voltage and current \
          calibration (from the firmware, not tried). Every value you set has to be entered again. \
-         The full reset that also erases the calibration is never sent by this window. Over \
-         Bluetooth the code is not in V19.30's command list.",
+         JK Pulse never sends the full reset that also erases the calibration. Over Bluetooth the \
+         code is not in V19.30's command list.",
         "Повертає всі налаштування до заводських, зберігаючи калібрування напруги і струму (з \
          прошивки, не випробувано). Усе, що ви налаштували, доведеться вводити знову. Повного \
-         скидання, що стирає й калібрування, це вікно ніколи не надсилає. Через Bluetooth цього \
+         скидання, що стирає й калібрування, JK Pulse ніколи не надсилає. Через Bluetooth цього \
          коду немає в списку команд V19.30.")),
     ("preset_ncm", h(E, "register-map 5 (0x160A); device-behaviour 2.2, 4",
         "Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten with \
@@ -1846,22 +1853,23 @@ static TABLE: &[(&str, Help)] = &[
         "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B); article emergency",
         "Starts the emergency start: the discharge MOS turns on for the emergency duration even \
          while a protection holds it off, so that an inverter can start from a battery that cut \
-         out on low voltage. The same code toggles, and a second one cancels it, so this window \
-         offers it only while \"Time left\" reads not running. The cells are already low: start \
-         charging at once. Seen over Modbus: the countdown started and a second command stopped \
-         it; the bypass of a protection and the Bluetooth command were not tried.",
+         out on low voltage. The same code toggles, and a second one cancels it, so JK Pulse \
+         sends it only while no emergency start runs (the time left is 0). The cells are already \
+         low: start charging at once. Seen over Modbus: the countdown started and a second \
+         command stopped it; the bypass of a protection and the Bluetooth command were not \
+         tried.",
         "Вмикає аварійний пуск: MOS розряду вмикається на «Тривалість аварійного пуску», навіть \
          коли захист тримає його вимкненим, щоб інвертор міг запуститися від батареї, яка \
          відключилася через низьку напругу. Той самий код перемикає, і друга команда скасовує \
-         пуск, тож це вікно пропонує її, лише поки «Залишилось» показує «не діє». Комірки вже \
+         пуск, тож JK Pulse надсилає її, лише поки аварійний пуск не діє (залишок 0). Комірки вже \
          майже порожні: одразу починайте заряд. Через Modbus бачили, що відлік запускається, а \
          друга команда його зупиняє; обхід захисту і команду через Bluetooth не випробовували.")),
     ("emergency_off", h(V, "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B)",
         "Cancels a running emergency start: it is the same code a second time (seen over Modbus: \
-         the time left went to 0). This window offers it only while the time left is above 0, \
+         the time left went to 0). JK Pulse sends it only while the time left is above 0, \
          since on a stopped one it could start it. Over Bluetooth not tried.",
         "Скасовує аварійний пуск, що діє: це той самий код удруге (через Modbus перевірено: \
-         залишок упав до 0). Вікно пропонує його, лише поки залишок більший за 0, бо на \
+         залишок упав до 0). JK Pulse надсилає його, лише поки залишок більший за 0, бо на \
          зупиненому він міг би запустити пуск. Через Bluetooth не випробовували.")),
     ("voltage_calibration", h(V, "register-map 5 (0x1600); device-behaviour 11; article voltCal",
         "Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good \
@@ -1929,16 +1937,16 @@ static TABLE: &[(&str, Help)] = &[
          (перевірено на стенді).")),
     ("clock", h(V,
         "register-map 5 (0x1612); app inventory 2.2; bench 2026-12-21 (UTC+8); article timeCal",
-        "Sets the BMS's clock. The value is unix time; the window sends it as seconds since \
+        "Sets the BMS's clock. The value is unix time; JK Pulse sends it as seconds since \
          2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that \
-         base on the bench); other software may have used another zone. Empty sends this PC's \
-         time at the moment of sending. The clock only stamps the event log, so a drift does no \
-         harm. Seen over Modbus; over Bluetooth not tried.",
-        "Виставляє годинник BMS. Значення — час Unix; вікно надсилає його як секунди від \
+         base on the bench); other software may have used another zone. With no value it \
+         sends this PC's time at the moment of sending. The clock only stamps the event log, so a \
+         drift does no harm. Seen over Modbus; over Bluetooth not tried.",
+        "Виставляє годинник BMS. Значення — час Unix; JK Pulse надсилає його як секунди від \
          2020-01-01 00:00 за часом Китаю (UTC+8), як і застосунок JK на телефоні (таку основу \
-         показав пристрій V19.30 на стенді); інші програми могли вживати інший пояс. Порожнє \
-         поле надсилає час цього ПК на момент надсилання. Годинник лише позначає часом записи \
-         журналу, тож розбіжність не шкодить. Через Modbus перевірено; через Bluetooth не \
+         показав пристрій V19.30 на стенді); інші програми могли вживати інший пояс. Без \
+         значення надсилається час цього ПК у мить надсилання. Годинник лише позначає часом \
+         записи журналу, тож розбіжність не шкодить. Через Modbus перевірено; через Bluetooth не \
          випробовували.")),
 ];
 
@@ -2114,6 +2122,34 @@ mod tests {
         assert!(n > 100, "{n}");
         assert_eq!(read_text("restart", false).unwrap(), help("restart").unwrap().text.0);
         assert_eq!(read_text("nope", false), None);
+    }
+
+    /// `jkpulse keys KEY` prints these texts too: none speaks as the window alone, and what is
+    /// done or allowed there names the command line's way beside it.
+    #[test]
+    fn texts_fit_the_window_and_the_command_line() {
+        for key in keys() {
+            let (en, uk) = help(key).unwrap().text;
+            let (en, uk) = (en.to_lowercase(), uk.to_lowercase());
+            for bad in ["this window", "the window sends", "це вікно", "вікно надсилає"] {
+                assert!(!en.contains(bad) && !uk.contains(bad), "{key}: {bad}");
+            }
+        }
+        for (key, way) in [
+            ("emergency_duration", "emergency_off"),
+            ("emergency_time_left", "emergency_off"),
+            ("rtc", "clock"),
+            ("bt_passcode", "info --show-passcodes"),
+            ("setup_passcode", "info --show-passcodes"),
+        ] {
+            let (en, uk) = help(key).unwrap().text;
+            let (in_en, in_uk) = (format!("\"{way}\""), format!("«{way}»"));
+            assert!(en.contains(&in_en) && uk.contains(&in_uk), "{key}");
+        }
+        let Some(Guard::Service { why }) =
+            field("emergency_duration").and_then(|f| f.write.as_ref()).map(|w| w.guard)
+        else { panic!() };
+        assert!(why.0.contains("\"emergency_off\"") && why.1.contains("«emergency_off»"));
     }
 
     /// A passcode's help never shows a value: the line is made of the tables alone.

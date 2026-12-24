@@ -146,9 +146,10 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
                                       send a command (`clock` with no VALUE: now)
 ```
 
-The guards are the window's. A Careful field, any write with a warning and a command the BMS
-does not list need `--confirm KEY` (the key again); a Service field and every command need
-`--service NAME`, the device's advertised name. `emergency_on` and `emergency_off` print the time
+The guards are the window's. A Careful field and any write or command with a warning (a value outside
+the range, a code the BMS does not list) need `--confirm KEY` (the key again); a Service field and
+every command need `--service NAME`, the device's advertised name. A calibration is shown first,
+beside the reading it replaces: `5 mA = 0.005 A, now 5.020 A`. `emergency_on` and `emergency_off` print the time
 left first and go only while it is 0 (On) or above 0 (Off): 0x6B may toggle, so a second one
 could cancel a running start. Without the flag it needs, `set` or `cmd` shows what it would do
 and sends nothing.
@@ -226,7 +227,8 @@ overwritten. `watch` makes it with the first row, so one that found no battery l
 - **Careful settings** (a wrong value can stop charging or discharging) need the tick "I
   understand", and so does any value with a warning: outside the firmware's range, breaking the
   voltage chain (UVP < … < RCV < OVP) or the order of the temperature limits (a protection and its
-  recovery, the heater's start and stop), a code this BMS does not list.
+  recovery, the heater's start and stop), a code this BMS does not list, the zero point of the
+  current set while current flows.
 - **Service actions** (commands such as restart or factory reset, and fields such as the emergency
   start's duration) need the device's Bluetooth name typed.
 - **Nothing is rounded or clamped:** a value between two steps of a field is refused; a value
@@ -372,9 +374,10 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
                                       надіслати команду (`clock` без VALUE: зараз)
 ```
 
-Захист той самий, що й у вікні. Полю «Обережно», будь-якому запису з попередженням і команді,
-якої немає у списку BMS, потрібен `--confirm KEY` (ще раз ключ); службовому полю й кожній
-команді — `--service NAME`, назва, яку пристрій оголошує. `emergency_on` і `emergency_off` спершу
+Захист той самий, що й у вікні. Полю «Обережно» й будь-якому запису чи команді з попередженням
+(значення поза межами, код, якого немає у списку BMS) потрібен `--confirm KEY` (ще раз ключ);
+службовому полю й кожній команді — `--service NAME`, назва, яку пристрій оголошує. Калібрування
+спершу показується поруч із показом, який воно замінить: `5 mA = 0.005 A, now 5.020 A`. `emergency_on` і `emergency_off` спершу
 друкують залишок часу й ідуть, лише коли він 0 (увімкнення) або більший за 0 (вимкнення): 0x6B
 може перемикати, тож друга команда могла б скасувати аварійний пуск, що вже діє. Без потрібного
 прапорця `set` чи `cmd` показує, що зробив би, і нічого не надсилає.
@@ -456,7 +459,8 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - **Налаштування «Обережно»** (хибне значення може зупинити заряд або розряд) потребують позначки
   «Я розумію», і так само будь-яке значення з попередженням: поза межами прошивки, що порушує
   ланцюжок напруг (UVP < … < RCV < OVP) чи порядок температурних порогів (захист і його
-  відновлення, увімкнення й вимкнення підігріву), з кодом, якого немає у списку цієї BMS.
+  відновлення, увімкнення й вимкнення підігріву), з кодом, якого немає у списку цієї BMS, або
+  нульова точка струму, коли струм тече.
 - **Службові дії** (команди на кшталт перезапуску чи скидання до заводських налаштувань і поля на
   кшталт тривалості аварійного пуску) потребують введеної назви пристрою в Bluetooth.
 - **Нічого не округлюється й не обрізається:** значення між двома кроками поля відхиляється;

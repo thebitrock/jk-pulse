@@ -189,7 +189,8 @@ pub fn rules(group: &str, settings: &Frame) -> Vec<Vec<Place>> {
     sent.filter(|r| r.len() > 1).collect()
 }
 
-/// Why a write may be refused or do harm (`Field::warnings`). A value, not a text: the CLI
+/// Why a write or a command may be refused or do harm (`Field::warnings`,
+/// `Command::warnings`). A value, not a text: the CLI
 /// words it in English, the window in either language (`text`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Warning {
@@ -213,7 +214,17 @@ pub enum Warning {
     /// A value the field's list does not offer on this BMS (`Field::not_offered`): a protocol
     /// its info frame's bitmap does not allow for the port, or one only the BMS sets.
     NotOffered { value: u32 },
+    /// A current calibration that sets the zero point (0 to `ZERO_MA`) while current flows
+    /// (`flowing`), or while no fresh reading says that none does. No number: the tick belongs to
+    /// the warning, and the reading changes all the time.
+    ZeroPoint { flowing: bool },
 }
+
+/// Up to this many mA the current calibration sets the zero point (`register-map.md` 5, 0x1606:
+/// "0 (or < 51) at zero current"); above it, the gain.
+const ZERO_MA: f64 = 50.0;
+/// More than this many A, in either direction, is a current that flows.
+const FLOWS: f64 = 0.5;
 
 /// A group name of the table (English) as the Ukrainian pages write it; the settings groups'
 /// short names are the approved mock-up's. An unknown name stays as it is.
@@ -315,6 +326,22 @@ impl Warning {
             (Warning::NotOffered { value }, true) => format!(
                 "Ця BMS не пропонує тут {value}: цього значення немає в списку, який дозволяють \
                  її дані про пристрій"
+            ),
+            (Warning::ZeroPoint { flowing: true }, false) => format!(
+                "0 to {ZERO_MA} mA sets the zero point, and current is flowing now: the current \
+                 and the charge level would be wrong from then on"
+            ),
+            (Warning::ZeroPoint { flowing: true }, true) => format!(
+                "Значення від 0 до {ZERO_MA} мА задає нульову точку, а струм зараз тече: відтоді \
+                 струм і рівень заряду будуть хибними"
+            ),
+            (Warning::ZeroPoint { flowing: false }, false) => format!(
+                "0 to {ZERO_MA} mA sets the zero point: right only with no current, and no fresh \
+                 reading says that none flows"
+            ),
+            (Warning::ZeroPoint { flowing: false }, true) => format!(
+                "Значення від 0 до {ZERO_MA} мА задає нульову точку: це правильно лише без струму, \
+                 а свіжих даних про струм немає"
             ),
         }
     }
@@ -626,15 +653,20 @@ impl Field {
         if self.unit == "°C" && self.raw(f) <= -2000.0 {
             return "NA".into();
         }
+        match self.unit {
+            "" => self.digits(n),
+            u => format!("{} {u}", self.digits(n)),
+        }
+    }
+
+    /// The number `n` with this field's decimals.
+    fn digits(&self, n: f64) -> String {
         let d = match self.kind {
             F32 => 5,
             _ if self.scale < 1.0 => (1.0 / self.scale).log10().round() as usize,
             _ => 0,
         };
-        match self.unit {
-            "" => format!("{n:.d$}"),
-            u => format!("{n:.d$} {u}"),
-        }
+        format!("{n:.d$}")
     }
 }
 
@@ -663,7 +695,8 @@ pub fn protocol_byte(info: &[u8; 300]) -> u8 {
 /// ```compile_fail
 /// // A row of one's own: write 0x01 would go with length 0.
 /// let c = jkpulse::fields::Command {
-///     key: "mine", code: 0x01, enc: None, unit: "", label: ("", ""), verified: false,
+///     key: "mine", code: 0x01, enc: None, unit: "", range: None, reading: None,
+///     label: ("", ""), verified: false,
 /// };
 /// let _ = jkpulse::fields::command_request(&c, None);
 /// ```
@@ -676,6 +709,10 @@ pub struct Command {
     pub enc: Option<Enc>,
     /// The unit its value is typed in, as the label names it; "" = none.
     pub unit: &'static str,
+    /// What the JK app takes, in `unit`: outside it the client warns.
+    pub range: Option<(f64, f64)>,
+    /// The telemetry field a calibration corrects: `unit` is one step of it.
+    pub reading: Option<&'static str>,
     /// (English, Ukrainian); a value's unit is named here.
     pub label: (&'static str, &'static str),
     /// The encoding was exercised on a device: sent over Bluetooth and answered.
@@ -684,8 +721,7 @@ pub struct Command {
 
 impl Command {
     /// A typed value: a number as a field's (`number`), whole, with the command's unit. A `,` or
-    /// `.` in it is refused: `53,000` meant as thousands would go as 53, and unlike a field's new
-    /// value a command's is not shown before it goes.
+    /// `.` in it is refused: `53,000` meant as thousands would go as 53.
     pub fn parse(&self, s: &str) -> Result<Value, String> {
         if self.enc.is_none() {
             return Err(format!("{} takes no value", self.key));
@@ -696,6 +732,64 @@ impl Command {
             return Err(format!("{}: {s:?} can be read two ways: {how}", self.key));
         }
         Ok(Value::Num(n))
+    }
+
+    /// Why the command with `v` may be refused or do harm: a value outside the range, the zero
+    /// point of the current set under load, a code this BMS does not list. `telemetry` is its last
+    /// frame while that is fresh; `None`: what flows is not known. Warnings only: a command is
+    /// never refused for them (`guard::command_ok`).
+    pub fn warnings(
+        &self,
+        v: Option<&Value>,
+        info: &Frame,
+        telemetry: Option<&Frame>,
+    ) -> Vec<Warning> {
+        let mut out = Vec::new();
+        if let (Some((lo, hi)), Some(&Value::Num(n))) = (self.range, v) {
+            if !(lo..=hi).contains(&n) {
+                out.push(Warning::OutOfRange { lo, hi, unit: self.unit });
+            }
+            if self.code == 0x67 && n <= ZERO_MA {
+                match self.now(telemetry) {
+                    Some((_, amps)) if amps.abs() <= FLOWS => {}
+                    now => out.push(Warning::ZeroPoint { flowing: now.is_some() }),
+                }
+            }
+        }
+        if !listed(info, self.code) {
+            out.push(Warning::NotListed { code: self.code });
+        }
+        out
+    }
+
+    /// The reading a calibration corrects, as `telemetry` has it; `None` also when this BMS does
+    /// not send it.
+    fn now(&self, telemetry: Option<&Frame>) -> Option<(&'static Field, f64)> {
+        let (f, t) = (field(self.reading?)?, telemetry?);
+        match f.read(t) {
+            Value::Num(n) if t.reports(f) => Some((f, n)),
+            _ => None,
+        }
+    }
+
+    /// The value `v` of a calibration as it is sent and in the unit of the reading it replaces,
+    /// and that reading (`telemetry` as in `warnings`): "5 mA = 0.005 A, now 5.020 A". `None` for
+    /// any other command. Ukrainian when `uk`, else English.
+    pub fn compared(&self, v: &Value, telemetry: Option<&Frame>, uk: bool) -> Option<String> {
+        let (f, &Value::Num(n)) = (field(self.reading?)?, v) else { return None };
+        let unit = |u: &'static str| if uk { unit_uk(u) } else { u };
+        let large = |n: f64| format!("{} {}", f.digits(n), unit(f.unit));
+        let mut line = with_unit(n, unit(self.unit));
+        if self.unit != f.unit {
+            line += &format!(" = {}", large(n * f.scale));
+        }
+        let now = match (self.now(telemetry), uk) {
+            (Some((_, n)), false) => format!("now {}", large(n)),
+            (Some((_, n)), true) => format!("зараз {}", large(n)),
+            (None, false) => "now unknown: no fresh readings".into(),
+            (None, true) => "зараз невідомо: немає свіжих даних".into(),
+        };
+        Some(format!("{line}, {now}"))
     }
 }
 
@@ -719,9 +813,19 @@ pub fn command_request(c: &Command, v: Option<&Value>) -> Result<Request, String
     }
 }
 
-const CMD: Command =
-    Command { key: "", code: 0, enc: None, unit: "", label: ("", ""), verified: false };
+const CMD: Command = Command {
+    key: "",
+    code: 0,
+    enc: None,
+    unit: "",
+    range: None,
+    reading: None,
+    label: ("", ""),
+    verified: false,
+};
 
+/// The ranges of the calibrations are the JK app's (inventory 2.2: 1 to 200 V, 0 to 2000 A, 1 to
+/// 99 %, 50 to 100 %, up to 20000 Ah); `register-map.md` 5 has the last three too.
 #[rustfmt::skip]
 pub static COMMANDS: &[Command] = &[
     Command { key: "restart", code: 0x66,
@@ -747,16 +851,21 @@ pub static COMMANDS: &[Command] = &[
     Command { key: "emergency_off", code: 0x6B,
         label: ("Emergency start off", "Вимкнути аварійний пуск"), ..CMD },
     Command { key: "voltage_calibration", code: 0x64, enc: Some(Enc::U32), unit: "mV",
+        range: Some((1_000.0, 200_000.0)), reading: Some("pack_voltage"),
         label: ("Voltage calibration: the real pack voltage, mV",
             "Калібрування напруги: справжня напруга батареї, мВ"), ..CMD },
     Command { key: "current_calibration", code: 0x67, enc: Some(Enc::U32), unit: "mA",
+        range: Some((0.0, 2_000_000.0)), reading: Some("pack_current"),
         label: ("Current calibration: the real current, mA (0 with no current)",
             "Калібрування струму: справжній струм, мА (0 без струму)"), ..CMD },
     Command { key: "soc_calibration", code: 0x6E, enc: Some(Enc::Byte), unit: "%",
+        range: Some((1.0, 99.0)), reading: Some("soc"),
         label: ("SOC calibration, %", "Калібрування SOC, %"), ..CMD },
     Command { key: "soh_calibration", code: 0x6F, enc: Some(Enc::Byte), unit: "%",
+        range: Some((50.0, 100.0)), reading: Some("soh"),
         label: ("SOH calibration, %", "Калібрування SOH, %"), ..CMD },
     Command { key: "cycle_capacity_calibration", code: 0x70, enc: Some(Enc::U32), unit: "mAh",
+        range: Some((0.0, 20_000_000.0)), reading: Some("total_cycle_capacity"),
         label: ("Cycle capacity calibration, mAh", "Калібрування циклової ємності, мА·год"),
         ..CMD },
     Command { key: "heater_test", code: 0x6D,
@@ -1935,6 +2044,126 @@ mod tests {
         assert!(command_request(c, Some(&Value::Num(0.0))).is_err()); // before 2020
     }
 
+    /// The V19.30 telemetry with `ma` flowing.
+    fn flowing(ma: i32) -> Frame {
+        let (mut t, f) = (telemetry(), field("pack_current").unwrap());
+        let at = byte(f.block, f.addr);
+        t[at..at + 4].copy_from_slice(&ma.to_le_bytes());
+        t.into()
+    }
+
+    /// The warnings of the command `key` with `n` on V19.30, but the one of its command map.
+    fn calibration_warns(key: &str, n: f64, t: Option<&Frame>) -> Vec<Warning> {
+        let all = command(key).unwrap().warnings(Some(&Value::Num(n)), &info().into(), t);
+        all.into_iter().filter(|w| !matches!(w, Warning::NotListed { .. })).collect()
+    }
+
+    /// Every command that takes a value, but the clock, has a range: no warning at either end, one
+    /// a step past it, and the value goes as typed all the same.
+    #[test]
+    fn a_calibration_out_of_range_warns_not_clamps() {
+        let ranges = [
+            ("voltage_calibration", 1_000.0, 200_000.0, "mV"),
+            ("current_calibration", 0.0, 2_000_000.0, "mA"),
+            ("soc_calibration", 1.0, 99.0, "%"),
+            ("soh_calibration", 50.0, 100.0, "%"),
+            ("cycle_capacity_calibration", 0.0, 20_000_000.0, "mAh"),
+        ];
+        let valued = COMMANDS.iter().filter(|c| c.enc.is_some() && c.key != "clock");
+        assert!(valued.map(|c| c.key).eq(ranges.map(|r| r.0)));
+        let still = flowing(0);
+        for (key, lo, hi, unit) in ranges {
+            let c = command(key).unwrap();
+            let out = [Warning::OutOfRange { lo, hi, unit }];
+            for n in [lo, hi] {
+                assert_eq!(calibration_warns(key, n, Some(&still)), [], "{key} {n}");
+            }
+            // Below 0 is no value these can carry.
+            for n in [lo - 1.0, hi + 1.0].into_iter().filter(|n| *n >= 0.0) {
+                assert_eq!(calibration_warns(key, n, Some(&still)), out, "{key} {n}");
+                let sent = *command_request(c, Some(&Value::Num(n))).unwrap().bytes();
+                assert_eq!(u32::from_le_bytes(sent[6..10].try_into().unwrap()), n as u32, "{key}");
+            }
+            assert!(command_request(c, Some(&Value::Num(-1.0))).is_err(), "{key}");
+        }
+        // Volts typed for millivolts.
+        assert_eq!(calibration_warns("voltage_calibration", 53.0, Some(&still)).len(), 1);
+    }
+
+    /// 0x67 below 51 mA sets the zero point: a warning while more than 0.5 A flows, in either
+    /// direction, or while no fresh reading says how much does.
+    #[test]
+    fn a_zero_point_under_load_warns() {
+        fn warned(n: f64, t: Option<&Frame>) -> Option<bool> {
+            match calibration_warns("current_calibration", n, t)[..] {
+                [] => None,
+                [Warning::ZeroPoint { flowing }] => Some(flowing),
+                ref w => panic!("{w:?}"),
+            }
+        }
+        for n in [0.0, 5.0, 50.0] {
+            for (ma, warns) in [
+                (0, None),
+                (500, None),
+                (-500, None),
+                (501, Some(true)),
+                (-501, Some(true)),
+                (5_020, Some(true)),
+                (-150_000, Some(true)),
+            ] {
+                assert_eq!(warned(n, Some(&flowing(ma))), warns, "{n} mA with {ma} mA flowing");
+            }
+            assert_eq!(warned(n, None), Some(false), "{n} mA, the current not known");
+        }
+        for t in [Some(&flowing(5_020)), None] {
+            assert_eq!(warned(51.0, t), None, "a gain, not the zero point");
+            assert_eq!(calibration_warns("soc_calibration", 5.0, t), []);
+        }
+    }
+
+    /// What a command without a value warns of: its code alone.
+    #[test]
+    fn a_command_warns_of_a_code_not_listed() {
+        let warns = |key| command(key).unwrap().warnings(None, &info().into(), None);
+        assert_eq!(warns("restart"), [Warning::NotListed { code: 0x66 }]);
+        assert_eq!(warns("emergency_on"), []);
+    }
+
+    /// The value a calibration sends stands in the unit of the reading it replaces too: a value
+    /// 1000 times off shows. The command's unit is one step of that reading.
+    #[test]
+    fn a_calibration_is_shown_beside_what_it_replaces() {
+        let t = flowing(-5_020);
+        let of = |key, n, t: Option<&Frame>, uk| {
+            command(key).unwrap().compared(&Value::Num(n), t, uk).unwrap()
+        };
+        for (key, n, en, uk) in [
+            ("voltage_calibration", 53.0, "53 mV = 0.053 V, now 53.229 V",
+                "53 мВ = 0.053 В, зараз 53.229 В"),
+            ("current_calibration", 5.0, "5 mA = 0.005 A, now -5.020 A",
+                "5 мА = 0.005 А, зараз -5.020 А"),
+            ("current_calibration", 4e9, "4000000000 mA = 4000000.000 A, now -5.020 A",
+                "4000000000 мА = 4000000.000 А, зараз -5.020 А"),
+            ("soc_calibration", 50.0, "50 %, now 98 %", "50 %, зараз 98 %"),
+            ("soh_calibration", 90.0, "90 %, now 100 %", "90 %, зараз 100 %"),
+        ] {
+            assert_eq!(of(key, n, Some(&t), false), en);
+            assert_eq!(of(key, n, Some(&t), true), uk);
+        }
+        let unknown = of("current_calibration", 5.0, None, false);
+        assert_eq!(unknown, "5 mA = 0.005 A, now unknown: no fresh readings");
+        let unknown = of("current_calibration", 5.0, None, true);
+        assert_eq!(unknown, "5 мА = 0.005 А, зараз невідомо: немає свіжих даних");
+        for c in COMMANDS {
+            let shown = c.compared(&Value::Num(1.0), None, false);
+            assert_eq!(shown.is_some(), c.range.is_some(), "{}", c.key);
+            let Some(f) = c.reading.and_then(field) else { continue };
+            assert_eq!(f.block, Block::Telemetry, "{}", c.key);
+            let step = if f.scale == 0.001 { format!("m{}", f.unit) } else { f.unit.into() };
+            assert_eq!(c.unit, step, "{}", c.key);
+        }
+    }
+
     #[test]
     fn chain_warning_names_the_rule() {
         let s = settings();
@@ -2195,6 +2424,8 @@ mod tests {
             Warning::AboveMaxCells { max: 16 },
             Warning::WireSlotPastCells { cells: 16 },
             Warning::NotOffered { value: 2 },
+            Warning::ZeroPoint { flowing: true },
+            Warning::ZeroPoint { flowing: false },
         ];
         for w in all {
             let (en, uk) = (w.text(false), w.text(true));

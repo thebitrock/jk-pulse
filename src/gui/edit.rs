@@ -3,7 +3,7 @@
 //! value read back. No I/O: the window feeds it the hub's write state and the frames that came
 //! after the answer. The window has one: a write or a command at a time.
 
-use jkpulse::fields::{Command, Field, Value, Warning, command_request, listed};
+use jkpulse::fields::{Command, Field, Value, Warning, command_request};
 use jkpulse::frame::{AckStatus, Frame, Request};
 use jkpulse::guard::{Missing, command_ok, guard_ok};
 use jkpulse::hub::WriteState;
@@ -230,7 +230,7 @@ impl Edit {
     fn check_command(
         &self,
         c: &'static Command,
-        info: &[u8; 300],
+        info: &Frame,
         device_name: &str,
         left: Option<f64>,
     ) -> Check {
@@ -242,12 +242,13 @@ impl Edit {
         };
         // Never rounded, never cut to fit: the request must carry it as typed.
         let value = value.and_then(|v| self.request(v.as_ref()).map(|_| v));
-        let warnings =
-            if listed(info, c.code) { vec![] } else { vec![Warning::NotListed { code: c.code }] };
+        let typed = value.as_ref().ok().and_then(Option::as_ref);
+        let warnings = c.warnings(typed, info, None);
         let need_understood = !warnings.is_empty();
         let understood = self.understood && self.ticked == warnings;
         let confirm = understood.then_some(c.key);
-        let missing = command_ok(c, info, left, confirm, Some(&self.typed_name), device_name).err();
+        let missing = command_ok(c, &warnings, left, confirm, Some(&self.typed_name), device_name);
+        let missing = missing.err();
         let can_write = self.stage == Stage::Editing && value.is_ok() && missing.is_none();
         let need_name = true;
         Check { value, warnings, need_understood, understood, need_name, can_write, missing }

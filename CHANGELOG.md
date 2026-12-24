@@ -7,6 +7,8 @@ the text of its GitHub release.
 
 - Windows: the program no longer needs Microsoft's Visual C++ runtime to be installed.
 - A value can be typed as the program shows it, in the window and on the command line: `−10`, `3,6 В`, a calibration with its unit (`53200 mV`). Another unit is refused, never converted.
+- A calibration is shown before it is sent in the large unit too, beside the reading it replaces: `5 mA = 0.005 A, now 5.020 A`.
+- A calibration outside its range, and 0 to 50 mA while current flows (it sets the zero point), needs the tick "I understand" or `--confirm KEY`.
 - The command line says in one line what is wrong with a command, and shows that command's usage. An option that does not belong to the command is refused, no longer ignored.
 - `jkpulse --version` prints the version.
 - `jkpulse set NAME bt_passcode -` reads the new passcode from the standard input: typed as an argument it stays in the shell's history and shows in the list of processes.

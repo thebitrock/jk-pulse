@@ -84,6 +84,11 @@ jobs:
               7z a "$d.zip" "$d" >/dev/null
             else
               cp "target/$t/release/jkpulse" "$d"/
+              # The menu entry and its icon (README: how to put JK Pulse into the menu).
+              if [ "$RUNNER_OS" = Linux ]; then
+                cp assets/jkpulse.desktop "$d"/
+                cp assets/icon.png "$d"/jkpulse.png
+              fi
               tar czf "$d.tar.gz" "$d"
             fi
           done

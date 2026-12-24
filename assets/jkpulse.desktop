@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=JK Pulse
+Comment=Bluetooth client for JK-BMS batteries
+Comment[uk]=Bluetooth-клієнт для батарей з JK-BMS
+Exec=jkpulse
+Icon=jkpulse
+Terminal=false
+Categories=Utility;
+StartupWMClass=jkpulse

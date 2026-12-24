@@ -241,6 +241,8 @@ enum Data {
     Waiting,
     /// A device that is off and sent nothing (`stale-none-…`).
     Nothing,
+    /// Two batteries of an earlier run (`remembered-…`), as the hub has them after a start.
+    Remembered,
     /// The telemetry vector with the emergency start running, 754 s left.
     Emergency,
     /// An older BMS (`old24-…`): every frame of the JK02_24S 10.07 vectors.
@@ -411,7 +413,8 @@ pub(super) fn stages() -> Vec<(&'static str, Option<jkpulse::hub::WriteState>, O
 /// device (`empty-…`); the busy telemetry on the three readout pages (`busy-…`); the stale
 /// discharging one, the link lost (`stale-…`) or up (`stale-up-…`, the page scrolled to its end),
 /// and a device that is off and sent nothing (`stale-none-…`), at both sizes; the marks of two
-/// batteries' faults (`alarm-…`), at both sizes; the Settings page
+/// batteries' faults (`alarm-…`), at both sizes; the batteries of an earlier run
+/// (`remembered-…`), at both sizes; the Settings page
 /// with the mock-up's RCV edit (`edit-…`), a
 /// Service field's (`named-…`) and each stage of a write (`stage-<stage>-…`); the Device page
 /// with a passcode's edit (`pass-…`, never shown), the Bluetooth name's (`btname-…`, also its
@@ -513,6 +516,17 @@ fn shot_list() -> Vec<Shot> {
         }
     };
     alarm(&mut v, false);
+    // The Devices page after a start: the batteries used before, nothing searched for yet.
+    let remembered = |v: &mut Vec<Shot>, small| {
+        for (theme, lang) in [Light, Dark].into_iter().flat_map(|t| [(t, Lang::Uk), (t, Lang::En)])
+        {
+            let prefix = if small { "min-remembered-" } else { "remembered-" };
+            let data = Data::Remembered;
+            let s = shot(prefix, Page::Devices, theme, lang, data, Align::Min, small);
+            v.push(Shot { device: false, ..s });
+        }
+    };
+    remembered(&mut v, false);
     let settings = |prefix: &str, theme, lang, e| {
         let s = shot(prefix, Page::Settings, theme, lang, Vector, Align::Min, false);
         Shot { edit: Some(e), ..s }
@@ -790,6 +804,7 @@ fn shot_list() -> Vec<Shot> {
     older(&mut v, true);
     stale(&mut v, true);
     alarm(&mut v, true);
+    remembered(&mut v, true);
     v
 }
 
@@ -828,6 +843,7 @@ impl App {
             self.hub.devices = demo_hub().devices;
             let tel = match s.data {
                 Data::Vector | Data::Older | Data::Unknown | Data::Nothing => *TELEMETRY,
+                Data::Remembered => *TELEMETRY,
                 Data::Balancer | Data::Off | Data::BalancerOff => *TELEMETRY,
                 Data::Busy => busy_telemetry(),
                 Data::Showcase => showcase_telemetry(),
@@ -881,6 +897,13 @@ impl App {
                     (d.settings, d.telemetry, d.info) = (None, None, None);
                     (d.settings_at, d.telemetry_at) = (None, None);
                     (d.state, d.history) = (LinkState::Off, Default::default());
+                }
+                Data::Remembered => {
+                    self.hub.devices.clear();
+                    let long = "JK-TEST-LONGNAME".to_string();
+                    for f in [demo_found(), jkpulse::bt::Found { name: long, ..other_found() }] {
+                        self.hub.remember(jkpulse::bt::Found { rssi: None, ..f });
+                    }
                 }
                 _ => {}
             }

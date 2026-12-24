@@ -28,6 +28,16 @@ impl Lang {
         if locale.starts_with("uk") || locale.starts_with("ru") { Lang::Uk } else { Lang::En }
     }
 
+    /// This language's code, as the file of what the window remembers has it (`prefs`).
+    pub fn code(self) -> &'static str {
+        self.t("en", "uk")
+    }
+
+    /// The language of a `code`.
+    pub fn from_code(code: &str) -> Option<Lang> {
+        [Lang::En, Lang::Uk].into_iter().find(|l| l.code() == code)
+    }
+
     pub fn t<'a>(self, en: &'a str, uk: &'a str) -> &'a str {
         match self {
             Lang::En => en,

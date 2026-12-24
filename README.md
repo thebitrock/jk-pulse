@@ -58,7 +58,7 @@ firmware 10 and older and JK's active balancers, but only reads them;
 <tr>
 <td valign="top"><b>📈 Charts and CSV</b><br>Voltage, current, SOC, cell spread and temperatures over the last two hours; every reading recorded to a CSV file if you like.</td>
 <td valign="top"><b>💻 Linux, Windows, macOS</b><br>One program: a window, and a command line for scripts. On Linux no root is needed, only <code>bluetoothd</code> and a desktop with OpenGL.</td>
-<td valign="top"><b>🌐 Ukrainian and English</b><br>Taken from your system's language and switched in the top bar. Light or dark, as your system is set.</td>
+<td valign="top"><b>🌐 Ukrainian and English</b><br>Taken from your system's language, or as you last chose in the top bar. Light or dark, as your system is set.</td>
 </tr>
 </table>
 
@@ -219,6 +219,23 @@ overwritten. `watch` makes it with the first row, so one that found no battery l
   `=A2/86400+DATE(1970,1,1)`, formatted as date and time. A sheet holds about a million rows, some
   four days of recording.
 
+### 💾 What the window remembers
+
+The window opens in the language and the size it was left with, and lists the batteries used before
+on the **Devices** page: Connect needs no search. Nothing connects by itself. This is kept in one
+small text file on your computer:
+
+- **Linux:** `~/.config/jkpulse/remembered.txt` (or in `$XDG_CONFIG_HOME`)
+- **Windows:** `%APPDATA%\jkpulse\remembered.txt`
+- **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
+
+In it: the language, once you have chosen one; the window's size and (not on macOS) whether it was
+maximized; and for each battery that was connected its Bluetooth name, its address (on macOS an id)
+and the address's type. No passcodes, no readings, no settings of the battery. The serial number is
+in it only if the battery's Bluetooth name holds it. On Linux and macOS only you can read the file.
+**Forget** beside a disconnected battery takes it out; delete the file while JK Pulse is closed to
+start afresh. The command line does not use it.
+
 ### 🛡️ Safe by design
 
 - **Only JK02_32S is changed** (firmware 11 and newer). An older BMS, an active balancer and a
@@ -285,7 +302,7 @@ JK на телефоні, і показує все, що вона повідом
 <tr>
 <td valign="top"><b>📈 Графіки й CSV</b><br>Напруга, струм, SOC, розкид комірок і температури за останні дві години; за бажанням кожен показник записується у файл CSV.</td>
 <td valign="top"><b>💻 Linux, Windows, macOS</b><br>Одна програма: вікно й командний рядок для скриптів. На Linux права root не потрібні, лише <code>bluetoothd</code> і робочий стіл з OpenGL.</td>
-<td valign="top"><b>🌐 Українська й англійська</b><br>Мова береться із системи й перемикається у верхній панелі. Світла чи темна тема, як у системі.</td>
+<td valign="top"><b>🌐 Українська й англійська</b><br>Мова береться із системи або та, яку ви востаннє вибрали у верхній панелі. Світла чи темна тема, як у системі.</td>
 </tr>
 </table>
 
@@ -450,6 +467,23 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   мова «Англійська (США)» у вікні імпорту). Дата й час (UTC) рядка:
   `=A2/86400+DATE(1970;1;1)`, з форматом дати й часу. Аркуш уміщує близько мільйона рядків, це
   приблизно чотири доби запису.
+
+### 💾 Що пам'ятає вікно
+
+Вікно відкривається тією мовою й того розміру, з якими його закрили, а на сторінці **Пристрої** вже є
+батареї, які ви підключали раніше: шукати їх знову не треба. Саме собою нічого не підключається. Усе
+це зберігається в одному невеликому текстовому файлі на вашому комп'ютері:
+
+- **Linux:** `~/.config/jkpulse/remembered.txt` (або в `$XDG_CONFIG_HOME`)
+- **Windows:** `%APPDATA%\jkpulse\remembered.txt`
+- **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
+
+У ньому: мова, якщо ви її вибирали; розмір вікна й (не на macOS) чи було воно розгорнуте; для кожної
+батареї, яку ви підключали, — її назва в Bluetooth, адреса (на macOS — ідентифікатор) і тип адреси.
+Жодних паролів, показників чи налаштувань батареї. Серійний номер потрапляє туди, лише якщо він є в
+назві батареї в Bluetooth. На Linux і macOS прочитати файл можете лише ви. **Забути** поруч із
+відключеною батареєю вилучає її з файлу; щоб почати з чистого аркуша, видаліть файл, коли JK Pulse
+закрито. Командний рядок цим файлом не користується.
 
 ### 🛡️ Безпечна за задумом
 

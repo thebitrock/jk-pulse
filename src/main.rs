@@ -19,9 +19,10 @@ use jkpulse::link::{DeviceEvent, drive};
 use jkpulse::proto::{Protocol, Unknown};
 use jkpulse::session::Event;
 use jkpulse::values::extremes;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
 use std::fs::File;
-use std::io::{ErrorKind, Write as _};
+use std::io::{BufRead, ErrorKind, Write as _};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -32,6 +33,7 @@ const USAGE: &str = "usage:
   jkpulse keys                          every field key and command
   jkpulse keys KEY                      one key's help: what it is and does, then its range,
                                         write guard, register and code
+  jkpulse --version                     the version of this program
   jkpulse info NAME [--show-passcodes]  `protocol = JK02_32S` (or JK02_24S, JK04), then device
                                         info and settings, a line each: `key = value`,
                                         a code with its name: `port_switch = 0 (CAN)`; the
@@ -49,7 +51,11 @@ const USAGE: &str = "usage:
 NAME: the device's advertised name or its id, as `scan` shows them; exactly one must match.
       info, get and watch stop scanning once NAME is heard, so a second device of that name
       may go unseen; set and cmd listen the whole 20 s and refuse a NAME heard twice.
-VALUE: `,` or `.` as the decimal point, the unit may follow (3,6 or 3.6V).
+VALUE: `,` or `.` as the decimal point, `-` or `−` for a minus. The unit may follow, in English
+      or in Ukrainian (3,6 or 3.6V or 3,6В); another unit is refused, never converted. `keys`
+      lists the units; a calibration's is in its name. A VALUE with a space goes in quotes.
+      For a passcode `-` reads one line from the standard input: a passcode typed as an argument
+      stays in the shell's history and shows in the list of processes.
 --csv FILE      a new file, made with its first row: an existing one is refused, never overwritten.
                 An empty cell: the BMS does not send that value; NA: a temperature sensor that is
                 not connected
@@ -102,28 +108,63 @@ const MASK: &str = "••••••";
 
 struct Args {
     pos: Vec<String>,
-    opts: HashMap<String, String>,
-    flags: HashSet<String>,
+    opts: BTreeMap<String, String>,
+    flags: BTreeSet<String>,
 }
 
-/// Only `--…` and `-h` are options: a value such as `-10` stays a value.
+/// Whether `s` is an option. Only `--…` and `-h` are: a value such as `-10` stays a value.
+fn option(s: &str) -> bool {
+    s.starts_with("--") || s == "-h"
+}
+
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Args, String> {
-    let mut a = Args { pos: vec![], opts: HashMap::new(), flags: HashSet::new() };
+    let mut a = Args { pos: vec![], opts: BTreeMap::new(), flags: BTreeSet::new() };
     let mut it = args.into_iter();
     while let Some(s) = it.next() {
+        let wrong = |why: String| wrong(&why, a.pos.first().map(String::as_str));
         match s.as_str() {
-            "--show-passcodes" | "-h" | "--help" => {
+            "--show-passcodes" | "-h" | "--help" | "--version" => {
                 a.flags.insert(s);
             }
-            "--csv" | "--confirm" | "--service" => {
-                let v = it.next().ok_or_else(|| format!("{s} needs a value"))?;
-                a.opts.insert(s, v);
-            }
-            o if o.starts_with("--") => return Err(format!("unknown option {o}\n{USAGE}")),
+            "--csv" | "--confirm" | "--service" => match it.next() {
+                None => return Err(wrong(format!("{s} needs a value"))),
+                Some(v) if option(&v) => return Err(wrong(format!("{s} needs a value, not {v}"))),
+                Some(v) => {
+                    a.opts.insert(s, v);
+                }
+            },
+            o if option(o) => return Err(wrong(format!("unknown option {o}"))),
             _ => a.pos.push(s),
         }
     }
     Ok(a)
+}
+
+/// The usage of the command `cmd`: its lines of `USAGE`, without what stands beside them. None:
+/// there is no such command.
+fn usage(cmd: &str) -> Vec<&'static str> {
+    let lines = USAGE.lines().map(|l| l.trim_start().split("  ").next().unwrap_or(l));
+    lines.filter(|l| l.split(' ').take(2).eq(["jkpulse", cmd])).collect()
+}
+
+/// `why` a command line is wrong, in one line, then the usage of its command, when it names one.
+fn wrong(why: &str, cmd: Option<&str>) -> String {
+    let usage = cmd.map(usage).unwrap_or_default().join("\n       ");
+    if usage.is_empty() {
+        return format!("{why} (`jkpulse --help` lists them)");
+    }
+    format!("{why}\nusage: {usage}")
+}
+
+/// What is wrong with the number of arguments of a command that has the usage `usage`: `given`
+/// follow its name.
+fn miscounted(usage: &str, given: usize) -> String {
+    let named = usage.split(' ').skip(2).take_while(|w| !w.starts_with(['[', '-']));
+    let missing = named.skip(given).collect::<Vec<_>>().join(" ");
+    if missing.is_empty() {
+        return "too many arguments (one with a space in it goes in quotes)".into();
+    }
+    format!("missing: {missing}")
 }
 
 /// Where a command finds the batteries and opens a link to one: Bluetooth, or a test's own.
@@ -162,49 +203,96 @@ impl Radio for Bluetooth {
 /// Where a command's lines go: stdout, or a test's list.
 type Out<'a> = &'a mut dyn FnMut(String);
 
+/// What is typed while a command runs: the standard input, or a test's text.
+type In<'a> = &'a mut dyn BufRead;
+
 fn main() {
-    if std::env::args().len() == 1 {
+    if std::env::args_os().len() == 1 {
         #[cfg(windows)]
         free_own_console();
         gui::run();
         return;
     }
-    if let Err(e) = run(std::env::args().skip(1), &Bluetooth, &mut |line| println!("{line}")) {
-        eprintln!("{e}");
+    let args = utf8(std::env::args_os().skip(1));
+    let ran = |args| run(args, &mut std::io::stdin().lock(), &Bluetooth, &mut print);
+    if let Err(e) = args.and_then(ran) {
+        note(&e);
         std::process::exit(1);
     }
 }
 
+/// The arguments as text. One that is not is named by its place alone: it may be a passcode.
+fn utf8(args: impl Iterator<Item = OsString>) -> Result<Vec<String>, String> {
+    let text = |(n, arg): (usize, OsString)| {
+        arg.into_string().map_err(|_| format!("argument {n} is not UTF-8 text"))
+    };
+    (1..).zip(args).map(text).collect()
+}
+
+/// A line to stdout. Once nobody reads it (`| head -1`) the program ends, quietly and with exit
+/// status 1, wherever it is: a request not sent yet is not sent, one that went is not sent again.
+fn print(line: String) {
+    if let Err(e) = writeln!(std::io::stdout(), "{line}") {
+        if e.kind() != ErrorKind::BrokenPipe {
+            note(&format!("cannot print: {e}"));
+        }
+        std::process::exit(1);
+    }
+}
+
+/// A line to stderr: what goes on, or why the command failed. Whether anybody reads it changes
+/// nothing: `eprintln!` would panic. Only its lines are kept out of a test run's output, though.
+fn note(line: &str) {
+    if cfg!(test) {
+        return eprintln!("{line}");
+    }
+    let _ = writeln!(std::io::stderr(), "{line}");
+}
+
 /// Runs the command `args` name; `Err` is what stands on stderr, with exit status 1. What works
-/// on one battery reaches it through `radio` and prints to `out`; `scan`, `keys` and `--help`
-/// use neither.
+/// on one battery reaches it through `radio`; every line goes to `out`. Only `set` reads `input`.
 fn run(
     args: impl IntoIterator<Item = String>,
+    input: In,
     radio: &dyn Radio,
     out: Out,
 ) -> Result<(), String> {
     let a = parse_args(args)?;
     if a.flags.contains("-h") || a.flags.contains("--help") {
-        println!("{USAGE}");
+        out(USAGE.into());
         return Ok(());
+    }
+    if a.flags.contains("--version") {
+        out(format!("jkpulse {}", env!("CARGO_PKG_VERSION")));
+        return Ok(());
+    }
+    let pos: Vec<&str> = a.pos.iter().map(String::as_str).collect();
+    let Some(&cmd_name) = pos.first() else { return Err(wrong("no command", None)) };
+    let usage = usage(cmd_name).join("\n");
+    if usage.is_empty() {
+        return Err(wrong(&format!("unknown command {cmd_name:?}"), None));
+    }
+    if let Some(o) = a.opts.keys().chain(&a.flags).find(|o| !usage.contains(o.as_str())) {
+        return Err(wrong(&format!("{o} is not an option of `{cmd_name}`"), Some(cmd_name)));
     }
     let opt = |k: &str| a.opts.get(k).map(String::as_str);
     let (confirm, service) = (opt("--confirm"), opt("--service"));
-    let pos: Vec<&str> = a.pos.iter().map(String::as_str).collect();
     match pos.as_slice() {
-        ["scan"] => scan(),
+        ["scan"] => scan(out),
         ["keys"] => {
-            keys();
+            keys(out);
             Ok(())
         }
-        ["keys", key] => key_help(key).map(|h| println!("{h}")),
+        ["keys", key] => key_help(key).map(out),
         ["info", name] => info(radio, out, name, a.flags.contains("--show-passcodes")),
         ["watch", name] => watch(radio, out, name, opt("--csv")),
         ["get", name, keys @ ..] if !keys.is_empty() => get(radio, out, name, keys),
-        ["set", name, key, value] => set(radio, out, name, key, value, confirm, service),
+        ["set", name, key, value] => {
+            set(radio, out, name, key, &typed_for(key, value, input)?, confirm, service)
+        }
         ["cmd", name, key] => cmd(radio, out, name, key, None, confirm, service),
         ["cmd", name, key, value] => cmd(radio, out, name, key, Some(value), confirm, service),
-        _ => Err(USAGE.into()),
+        _ => Err(wrong(&miscounted(&usage, pos.len() - 1), Some(cmd_name))),
     }
 }
 
@@ -223,12 +311,12 @@ fn free_own_console() {
     }
 }
 
-fn scan() -> Result<(), String> {
+fn scan(out: Out) -> Result<(), String> {
     let found = bt::scan(SCAN_SECS).map_err(|e| format!("scan failed: {e}"))?;
     if found.is_empty() {
         return Err("no JK-BMS seen".into());
     }
-    println!("{}", list(&found));
+    out(list(&found));
     Ok(())
 }
 
@@ -239,9 +327,9 @@ fn heard(found: &[Found], name: &str, writes: bool) -> bool {
     !writes && found.iter().any(|f| named(f, name))
 }
 
-fn keys() {
-    let note = |verified: bool| if verified { "" } else { ", not verified" };
-    println!("{:<30} {:<4} {:<24} write", "key", "unit", "group");
+fn keys(out: Out) {
+    let seen = |verified: bool| if verified { "" } else { ", not verified" };
+    out(format!("{:<30} {:<4} {:<24} write", "key", "unit", "group"));
     for f in FIELDS {
         let w = f.write.as_ref().map_or(String::new(), |w| {
             let g = match w.guard {
@@ -249,14 +337,14 @@ fn keys() {
                 Guard::Careful { .. } => "careful",
                 Guard::Service { .. } => "service",
             };
-            format!("0x{:02X} {g}{}", w.code, note(w.verified))
+            format!("0x{:02X} {g}{}", w.code, seen(w.verified))
         });
         let line = format!("{:<30} {:<4} {:<24} {w}", f.key, f.unit, f.group);
-        println!("{}", line.trim_end());
+        out(line.trim_end().into());
     }
-    println!("\ncommands (jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME):");
+    out("\ncommands (jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME):".into());
     for c in COMMANDS {
-        println!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, note(c.verified), c.label.0);
+        out(format!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, seen(c.verified), c.label.0));
     }
 }
 
@@ -319,7 +407,7 @@ fn with_retries<T, E: Into<Failed>>(
                     FOREVER => String::new(),
                     _ => format!(" ({}/{n})", attempt + 1),
                 };
-                eprintln!("connect failed: {}; trying again{count}", e.text);
+                note(&format!("connect failed: {}; trying again{count}", e.text));
                 std::thread::sleep(pause);
             }
         }
@@ -327,8 +415,12 @@ fn with_retries<T, E: Into<Failed>>(
     f(n.max(1)).map_err(|e| e.into().text)
 }
 
-/// Scans for the device `name` names (`heard` says how long), and picks it.
+/// Scans for the device `name` names (`heard` says how long), and picks it. Before a write the
+/// scan is long (`FIND_SECS`), so it is told.
 fn find(radio: &dyn Radio, name: &str, writes: bool) -> Result<Found, String> {
+    if writes {
+        note(&format!("looking for {name}: listening for {FIND_SECS} s"));
+    }
     let found = radio.scan(&|f| heard(f, name, writes));
     let found = found.map_err(|e| format!("scan failed: {e}"))?;
     Ok(pick(&found, name)?.clone())
@@ -341,7 +433,7 @@ fn cannot_connect(id: &str, e: &std::io::Error) -> Failed {
 
 /// Opens the link to `f` and starts its driver.
 fn start(radio: &dyn Radio, f: &Found) -> Result<Dev, Failed> {
-    eprintln!("connecting to {} ({})", f.name, f.id);
+    note(&format!("connecting to {} ({})", f.name, f.id));
     let (tx, requests) = channel();
     let (events, rx) = channel();
     radio.open(f, requests, events).map_err(|e| cannot_connect(&f.id, &e))?;
@@ -699,6 +791,24 @@ fn get_lines(d: &Dev, fs: &[&Field]) -> Result<Vec<String>, String> {
     fs.iter().map(|f| d.line(f, false)).collect()
 }
 
+/// The VALUE of `set` for the field `key`: `value` as typed, but for a passcode `-` is one line of
+/// `input`. An argument stays in the shell's history and shows in the list of processes.
+fn typed_for(key: &str, value: &str, input: In) -> Result<String, String> {
+    if value != "-" || !field(key).is_some_and(|f| f.secret) {
+        return Ok(value.into());
+    }
+    note("the new passcode, one line on the standard input:");
+    let mut line = String::new();
+    input.read_line(&mut line).map_err(|e| format!("the passcode was not read: {e}"))?;
+    let line = line.strip_suffix('\n').map_or(&*line, |l| l.strip_suffix('\r').unwrap_or(l));
+    // `echo 1234 | jkpulse …` at the Windows prompt adds one, and nothing would show it: the value
+    // is masked everywhere.
+    if line.starts_with(' ') || line.ends_with(' ') {
+        return Err("the passcode read begins or ends with a space".into());
+    }
+    Ok(line.into())
+}
+
 fn set(
     radio: &dyn Radio,
     out: Out,
@@ -758,14 +868,6 @@ fn before_set(
     (lines, ok)
 }
 
-/// A number typed with `,` or `.` as the decimal point.
-fn number(s: &str) -> Result<Value, String> {
-    match s.trim().replace(',', ".").parse::<f64>() {
-        Ok(n) if n.is_finite() => Ok(Value::Num(n)),
-        _ => Err(format!("{s:?} is not a number")),
-    }
-}
-
 fn unix_now() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
@@ -781,7 +883,7 @@ fn cmd(
 ) -> Result<(), String> {
     let c = COMMANDS.iter().find(|c| c.key == key);
     let c = c.ok_or_else(|| format!("unknown command {key:?} (`jkpulse keys` lists them)"))?;
-    let v = value.map(number).transpose()?;
+    let v = value.map(|s| c.parse(s)).transpose()?;
     // `clock` with no value: now, taken when it is sent.
     let request = || match (c.key, &v) {
         ("clock", None) => command_request(c, Some(&Value::Num(unix_now().floor()))),
@@ -916,7 +1018,7 @@ fn watch_on(
                 }
             }
             Some(DeviceEvent::Lost { .. }) => {
-                eprintln!("link lost, reconnecting");
+                note("link lost, reconnecting");
                 d = link()?;
             }
             _ => {}
@@ -1193,6 +1295,69 @@ mod tests {
         assert_eq!(a.opts.get("--confirm").map(String::as_str), Some("charge_utp"));
         assert!(args("info JK-01 --show-passcode").is_err());
         assert!(args("set JK-01 balance_trigger_delta 0.01 --confirm").is_err());
+    }
+
+    /// A command line that is wrong: what is wrong in one line, then that command's own usage.
+    /// Nothing is looked for, so nothing is sent.
+    #[test]
+    fn a_wrong_command_line_says_what_is_wrong() {
+        let set = "jkpulse set NAME KEY VALUE [--confirm KEY] [--service NAME]";
+        let cmd = "jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME";
+        let get = "jkpulse get NAME KEY...";
+        let info = "jkpulse info NAME [--show-passcodes]";
+        let watch = "jkpulse watch NAME [--csv FILE]";
+        let many = "too many arguments (one with a space in it goes in quotes)";
+        for (line, why, usage) in [
+            // An option of another command, one that is none.
+            ("get N soc --show-passcodes", "--show-passcodes is not an option of `get`", get),
+            ("set N cell_ovp 3.6 --csv f", "--csv is not an option of `set`", set),
+            ("--confirm cell_ovp watch N", "--confirm is not an option of `watch`", watch),
+            ("scan --service N", "--service is not an option of `scan`", "jkpulse scan"),
+            ("set N cell_ovp 3.6 --confrim cell_ovp", "unknown option --confrim", set),
+            // An option for an option's value, or none.
+            ("cmd N restart --confirm --service N", "--confirm needs a value, not --service", cmd),
+            ("set N cell_ovp 3.6 --confirm", "--confirm needs a value", set),
+            // A wrong number of arguments.
+            ("set N", "missing: KEY VALUE", set),
+            ("set N cell_ovp", "missing: VALUE", set),
+            ("cmd N --service N", "missing: KEY", cmd),
+            ("get N", "missing: KEY...", get),
+            ("info", "missing: NAME", info),
+            ("set N cell_ovp 3,6 V", many, set),
+            ("cmd N soc_calibration 80 % --service N", many, cmd),
+            ("scan 5", many, "jkpulse scan"),
+            ("keys soc soh", many, "jkpulse keys\n       jkpulse keys KEY"),
+        ] {
+            let ended = run(
+                line.split(' ').map(String::from),
+                &mut std::io::empty(),
+                &InTurn::default(),
+                &mut |l| panic!("{line}: {l}"),
+            );
+            assert_eq!(ended, Err(format!("{why}\nusage: {usage}")), "{line}");
+        }
+        for (line, why) in [
+            ("sacn", "unknown command \"sacn\""),
+            ("the", "unknown command \"the\""),
+            ("--csv f", "no command"),
+            ("--foo scan", "unknown option --foo"),
+        ] {
+            let e = typed(line, &[]).1.unwrap_err();
+            assert_eq!(e, format!("{why} (`jkpulse --help` lists them)"), "{line}");
+        }
+    }
+
+    /// `--help` and `--version` are answered whatever stands beside them, and nothing is done.
+    #[test]
+    fn help_and_version_do_nothing_else() {
+        let version = format!("jkpulse {}", env!("CARGO_PKG_VERSION"));
+        for (flag, says) in [("--help", USAGE), ("-h", USAGE), ("--version", version.as_str())] {
+            for line in [flag.to_string(), format!("cmd JK-TEST clock --service JK-TEST {flag}")] {
+                let (said, ended, sent) = typed(&line, &[vectors("v19.30")]);
+                assert_eq!((said, ended), (vec![says.to_string()], Ok(())), "{line}");
+                assert_eq!(sent, [], "{line}");
+            }
+        }
     }
 
     #[test]
@@ -1545,15 +1710,20 @@ mod tests {
         (d, codes)
     }
 
-    /// `jkpulse LINE` with these `batteries` in the `air`: the lines it printed, how it ended, and
-    /// every request it made, sent yet or not, with the id of the battery it was for.
-    fn typed(
-        line: &str,
-        batteries: &[Frames],
-    ) -> (Vec<String>, Result<(), String>, Vec<(String, Request)>) {
+    /// The lines a command printed, how it ended, and every request it made, sent yet or not, with
+    /// the id of the battery it was for.
+    type Typed = (Vec<String>, Result<(), String>, Vec<(String, Request)>);
+
+    /// `jkpulse LINE` with these `batteries` in the `air`.
+    fn typed(line: &str, batteries: &[Frames]) -> Typed {
+        typed_in(line, &mut "".as_bytes(), batteries)
+    }
+
+    /// `typed` with `input` as the standard input: what is left in it was not read.
+    fn typed_in(line: &str, input: &mut &[u8], batteries: &[Frames]) -> Typed {
         let (air, asked, _) = air(batteries);
         let mut said = vec![];
-        let ended = run(line.split(' ').map(String::from), &air, &mut |l| said.push(l));
+        let ended = run(line.split(' ').map(String::from), input, &air, &mut |l| said.push(l));
         drop(air);
         // Ends when the command has let go of every device: nothing more can be asked for.
         (said, ended, asked.iter().collect())
@@ -1695,6 +1865,101 @@ mod tests {
         }
     }
 
+    /// For a passcode `-` is one line of the standard input, without its line end: it is what is
+    /// sent, and it is printed nowhere.
+    #[test]
+    fn a_passcode_is_read_from_the_standard_input() {
+        let v19 = [vectors("v19.30")];
+        for key in ["bt_passcode", "setup_passcode"] {
+            let line = format!("set JK-TEST {key} -");
+            for end in ["\n", "\r\n", ""] {
+                let text = format!("654321{end}");
+                let (said, ended, sent) =
+                    typed_in(&format!("{line} --confirm {key}"), &mut text.as_bytes(), &v19);
+                let once = vec![("id-1".into(), write_of(key, "654321"))];
+                assert_eq!((ended, sent), (Ok(()), once));
+                assert_eq!(said[0], format!("{key}: •••••• → ••••••"));
+                assert!(said.iter().all(|l| !l.contains("654321")), "{key}");
+            }
+            // The guard is the same.
+            let (_, ended, sent) = typed_in(&line, &mut "654321".as_bytes(), &v19);
+            assert_eq!(ended, Err(format!("not sent: a Careful field needs --confirm {key}")));
+            assert_eq!(sent, []);
+        }
+        // The one line, no more.
+        let mut two = "654321\nnext\n".as_bytes();
+        typed_in("set JK-TEST bt_passcode - --confirm bt_passcode", &mut two, &v19).1.unwrap();
+        assert_eq!(two, b"next\n");
+    }
+
+    /// A line that would give a passcode nobody meant is refused before the search and not
+    /// repeated: none, a space at an end (the Windows prompt's `echo 654321 | …` adds one, and
+    /// the masked value would not show it), too long, not text.
+    #[test]
+    fn a_passcode_line_that_is_no_passcode_is_refused() {
+        let ends = "the passcode read begins or ends with a space";
+        let takes = "1 to 12 printable ASCII characters are allowed";
+        for (text, why) in [
+            (&b""[..], takes),
+            (b"\n", takes),
+            (b"654321 \r\n", ends),
+            (b" 654321\n", ends),
+            (b"6543216543216\n", takes),
+            (b"654321\xE9\n", "the passcode was not read: stream did not contain valid UTF-8"),
+        ] {
+            let line = "set JK-TEST bt_passcode - --confirm bt_passcode";
+            let args = line.split(' ').map(String::from);
+            let ended = run(args, &mut { text }, &InTurn::default(), &mut |l| panic!("{l}"));
+            assert_eq!(ended, Err(why.into()));
+        }
+    }
+
+    /// `-` is the standard input for a passcode alone: of another text it is the text, of a number
+    /// no number, and nothing is read.
+    #[test]
+    fn a_dash_is_a_value_of_any_other_field() {
+        let mut input = "654321\n".as_bytes();
+        let v19 = [vectors("v19.30")];
+        let (said, ended, sent) = typed_in("set JK-TEST user_data -", &mut input, &v19);
+        assert_eq!((ended, sent), (Ok(()), vec![("id-1".into(), write_of("user_data", "-"))]));
+        assert!(said[0].ends_with(" → -"), "{said:?}");
+        let e = typed_in("set JK-TEST cell_ovp -", &mut input, &v19).1.unwrap_err();
+        assert_eq!(e, "cell_ovp: \"-\" is not a number in V");
+        assert_eq!(input, b"654321\n");
+    }
+
+    /// What our own help shows can be typed: `−10`, a unit in either language, a calibration's
+    /// unit. The value shown is the one sent, and a wrong unit sends nothing.
+    #[test]
+    fn units_and_the_minus_sign_go_as_the_number() {
+        let v19 = [vectors("v19.30")];
+        let volts = |n| command_request(fields::command("voltage_calibration").unwrap(), Some(&n));
+        for (line, req, shows) in [
+            ("set JK-TEST charge_utp −10", write_of("charge_utp", "-10"), " → -10 °C"),
+            ("set JK-TEST cell_ovp 3,65В --confirm cell_ovp", write_of("cell_ovp", "3.65"),
+                "cell_ovp: 3.600 V → 3.65 V"),
+            ("cmd JK-TEST voltage_calibration 53200mV --service JK-TEST",
+                volts(Value::Num(53200.0)).unwrap(), "voltage_calibration: "),
+        ] {
+            let (said, ended, sent) = typed(line, &v19);
+            assert_eq!((ended, sent), (Ok(()), vec![("id-1".into(), req)]), "{line}");
+            assert!(said[0].contains(shows), "{said:?}");
+        }
+        for (line, why) in [
+            ("set JK-TEST max_balance_current 1V",
+                "max_balance_current: \"1V\" is not a number in A"),
+            ("cmd JK-TEST voltage_calibration 53V --service JK-TEST",
+                "voltage_calibration: \"53V\" is not a number in mV"),
+            ("cmd JK-TEST current_calibration 5A --service JK-TEST",
+                "current_calibration: \"5A\" is not a number in mA"),
+            ("cmd JK-TEST restart now --service JK-TEST", "restart takes no value"),
+        ] {
+            let (said, ended, sent) = typed(line, &v19);
+            assert_eq!((said, ended), (vec![], Err(why.into())), "{line}");
+            assert_eq!(sent, [], "{line}");
+        }
+    }
+
     /// `watch` prints a line and writes a row for each telemetry frame, on the next link too, and
     /// ends when there is none.
     #[test]
@@ -1784,7 +2049,7 @@ mod tests {
         let file = path(&dir, "one.csv");
         let args = ["watch", "JK-TEST", "--csv", &file].map(String::from);
         let mut said = vec![];
-        let ended = run(args, &radio, &mut |l| said.push(l));
+        let ended = run(args, &mut std::io::empty(), &radio, &mut |l| said.push(l));
         assert!(ended.unwrap_err().contains(ISSUES));
         assert_eq!(*radio.opened.borrow(), ["id-1", "id-1"]);
         let line = watch_line(&Frame::from(telemetry()));
@@ -1801,7 +2066,7 @@ mod tests {
         let file = path(&dir, "new.csv");
         let watch = |batteries: &[Frames]| {
             let args = ["watch", "JK-TEST", "--csv", &file].map(String::from);
-            run(args, &air(batteries).0, &mut drop).unwrap_err()
+            run(args, &mut std::io::empty(), &air(batteries).0, &mut drop).unwrap_err()
         };
         for (e, why) in [(watch(&[]), "no device named"), (watch(&[no_protocol()]), ISSUES)] {
             assert!(e.contains(why), "{e}");
@@ -1819,7 +2084,7 @@ mod tests {
         std::fs::write(&old, "time,soc\n").unwrap();
         let watch = |file: &str| {
             let args = ["watch", "JK-TEST", "--csv", file].map(String::from);
-            run(args, &InTurn::default(), &mut drop).unwrap_err()
+            run(args, &mut std::io::empty(), &InTurn::default(), &mut drop).unwrap_err()
         };
         assert_eq!(watch(&old), format!("{old} already exists: pick another name or remove it"));
         let lost = path(&dir.join("no-such-folder"), "new.csv");

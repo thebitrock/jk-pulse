@@ -19,8 +19,9 @@ that pin them.
   value read back; final, later frames do not change it).
 - Every write and command, on every page (Settings, Device, Service), reaches `Hub::send` through
   `settings::write`, which calls `Edit::check` with the device's current frames at send time, the telemetry
-  only while it is fresh (`settings::fresh`; a command is judged by it). That check is the real gate: the button's state lags one frame. Never add a second send path; the Device and Service
-  pages build an `Act` and call `settings::apply`.
+  only while it is fresh (`settings::fresh`; a command is judged by it). That check is the real gate: the
+  button's state lags one frame. Never add a second send path; the Device and Service pages build an `Act`
+  and call `settings::apply`.
 - The guards come from the library (`guard.rs`), never a copy: Careful and any warning need the tick;
   Service needs the advertised name typed exactly; a command needs `command_ok` and, for 0x6B,
   `toggle_ok`. A switch or an enumeration is chosen from `Field::choices`, never typed, and the choice

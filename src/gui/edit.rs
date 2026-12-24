@@ -194,9 +194,9 @@ impl Edit {
 
     /// The typed value judged against the frames last read, the device's advertised name and the
     /// `telemetry` while it is fresh (`None`: it is not; only a command reads it: the emergency
-    /// start's time left, the current under a calibration). The needs are the library's guard rules (`guard_ok`), asked
-    /// once with the name given (does it want the tick?) and once with the tick given (does it
-    /// want the name?); a command's are `command_ok`.
+    /// start's time left, the current under a calibration). The needs are the library's guard
+    /// rules (`guard_ok`), asked once with the name given (does it want the tick?) and once with
+    /// the tick given (does it want the name?); a command's are `command_ok`.
     pub fn check(
         &self,
         settings: &Frame,

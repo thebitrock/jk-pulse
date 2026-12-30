@@ -3,7 +3,7 @@
 What is new in each release of JK Pulse, newest first. The part of a released version is put in front of
 the text of its GitHub release.
 
-## Unreleased
+## 0.3.1
 
 - On Windows the warning sign "⚠" is drawn again; there was an empty box in its place.
 

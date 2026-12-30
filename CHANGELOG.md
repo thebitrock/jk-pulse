@@ -3,6 +3,10 @@
 What is new in each release of JK Pulse, newest first. The part of a released version is put in front of
 the text of its GitHub release.
 
+## Unreleased
+
+- On Windows the warning sign "⚠" is drawn again; there was an empty box in its place.
+
 ## 0.3.0
 
 - **Alarms are seen on every page:** "⚠" and their number stand beside the battery's name, for the other connected batteries too, and a new alarm asks for attention even while the window is minimized.

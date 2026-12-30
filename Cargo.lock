@@ -1556,6 +1556,7 @@ dependencies = [
  "btleplug",
  "dbus",
  "eframe",
+ "egui",
  "egui_plot",
  "futures",
  "jiff",

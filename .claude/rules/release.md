@@ -60,7 +60,7 @@ text. The output is git-ignored. The project itself is MIT (`LICENSE`).
 ## Dependencies
 
 Newest versions (the user's wish; `cargo update` within range, a new major with a look at its changelog).
-eframe is built without default features (`default_fonts`, `glow`, `wayland`, `x11`, `accesskit`, as
+eframe is built without default features (`egui` is named for its sign fonts alone; `default_fonts`, `glow`, `wayland`, `x11`, `accesskit`, as
 jkflash); `dbus` is vendored on Linux; `windows-sys` only for the console call; `windows` /
 `windows-future` for the GATT link (`win.rs`) at the versions btleplug pulls in (0.62 / 0.3), so the
 binary has one copy: move them with btleplug, not alone (0.101 exists). btleplug still keys

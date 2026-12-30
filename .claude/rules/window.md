@@ -160,6 +160,9 @@ An older BMS and an older firmware send only a part of the field table; the rest
 - The font is the platform's UI font (`system_font()`: Segoe UI, SF, Adwaita Sans, Cantarell, Ubuntu,
   Noto, DejaVu; a variable font gets weight 400 and 650). Light or dark follows the system: on Linux from the XDG
   portal (`color-scheme` 1 → dark, 0 or 2 → light).
+- A sign the system's font lacks comes from the fonts egui brings: `monochrome_emoji_fonts` (Segoe UI has no
+  "⚠": Windows showed an empty box up to 0.3.0) and Hack. A new sign goes into
+  `no_sign_depends_on_the_systems_font` (`theme.rs`); this machine's Adwaita Sans hides what is missing.
 - Row values that may be long are truncated with "…" (the whole text on hover); bitmask values wrap.
 
 ## Own window frame on Linux (`frame.rs`)

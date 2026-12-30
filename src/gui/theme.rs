@@ -1,7 +1,7 @@
 //! The approved look (`docs/jkble-mockup/`, FlatJack's): the light and dark palettes, the
 //! platform UI font, and the widgets the pages are built of.
 
-use eframe::egui::{
+use egui::{
     self, Align, Align2, Color32, FontFamily, FontId, Frame, Layout, Margin, Rect, RichText, Sense,
     Stroke, StrokeKind, Theme, UiBuilder, Visuals, pos2, vec2,
 };
@@ -174,6 +174,8 @@ pub fn setup_fonts(ctx: &egui::Context) {
 /// font for both.
 pub fn setup_fonts_with(ctx: &egui::Context, font: Option<(egui::FontData, egui::FontData)>) {
     let mut fonts = egui::FontDefinitions::default();
+    // Last, for the signs the others lack ("→"): egui has it for the monospace family alone.
+    fonts.families.get_mut(&FontFamily::Proportional).unwrap().push("Hack".into());
     let mut boldf = fonts.families[&FontFamily::Proportional].clone();
     if let Some((reg, b)) = font {
         fonts.font_data.insert("ui".into(), Arc::new(reg));
@@ -486,6 +488,21 @@ pub fn tab_sensed(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every sign the window draws is in the fonts it brings along: Segoe UI has no "⚠", and in
+    /// 0.3.0 Windows showed an empty box for it.
+    #[test]
+    fn no_sign_depends_on_the_systems_font() {
+        let ctx = egui::Context::default();
+        setup_fonts_with(&ctx, None);
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear(); // no painter takes them
+        for family in [FontFamily::Proportional, bold()] {
+            let font = egui::FontId::new(14.0, family);
+            for c in "⚠«»—…°–·−×•§Ω→µ±●÷№›≤≈ії".chars() {
+                assert!(ctx.fonts_mut(|f| f.has_glyph(&font, c)), "{c} in {font:?}");
+            }
+        }
+    }
 
     /// A tab is as wide selected as not, hovered and pressed or not, and its text keeps its
     /// centre: the row never moves (the user saw it jump, 2026-12-21).

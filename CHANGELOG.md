@@ -9,11 +9,12 @@ the text of its GitHub release.
 - **Old readings are told as old:** on every page once a battery has been silent for 5 seconds, after a lost link and after the computer slept. The emergency start never goes by them.
 - **Dangerous values are warned about first:** a calibration outside its range or a zero point set while current flows, and temperature limits that contradict each other. Such a value needs the tick "I understand" or `--confirm KEY`.
 - **The window works without a mouse and with a screen reader:** every field and button is reached by the keyboard and has a name, and the result of a write is read out.
-- **The batteries used before are remembered:** after a restart Connect needs no search. Nothing connects by itself, and Forget takes a battery off the list.
+- **An icon in the tray tells the charge:** point at it to see whether each connected battery is charging or discharging and its percent. On Windows a minimized window hides there. Off at first: switch it on at the foot of the Devices page.
 - **Windows needs nothing else installed:** Microsoft's Visual C++ runtime is no longer required.
 
 ### The window
 
+- The batteries used before are remembered: after a restart Connect needs no search. Nothing connects by itself, and Forget takes a battery off the list.
 - It opens in the language and the size it was left with, and has its own icon, in the Linux menu too.
 - Small texts, buttons and both themes have more contrast, and a MOSFET that is off is said in words, no longer by the colour alone.
 - Reasons and details stand in a line, no longer only under the mouse: why a link was lost, why a connect failed for good, where a recording is saved.
@@ -21,8 +22,10 @@ the text of its GitHub release.
 - The charts say when the last readings are older than the two hours they show.
 - The Overview counts the alarms of the BMS's second alarm word too. The time to full and "x of y Ah" go by the capacity the BMS measured, not by the one that was set.
 - The Status page shows the uptime and the time to sleep in days, hours and minutes, and the BMS's clock as a date and time.
+- The BMS's clock and this PC's are shown in the computer's time zone, no longer in UTC. What is sent to the BMS has not changed.
 - Esc closes a help or cancels an edit that was not sent; Page Up, Page Down, Home and End scroll the page.
 - The Ukrainian texts read naturally, and the usual Bluetooth errors are in Ukrainian.
+- The help names the source of what it says, such as "from the firmware", and the mark "not verified" is gone, on the command line too.
 - The help says how a BMS wakes after it switched itself off, and more about battery addresses and protocols.
 - The foot of the Devices page says the version, that JK Pulse is unofficial, and where the repository is.
 

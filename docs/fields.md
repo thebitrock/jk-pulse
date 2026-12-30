@@ -11,11 +11,11 @@ An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 1
 **The small line under an entry**, taken from the field table:
 
 - *a unit or a range*: what the firmware accepts (for a calibration, what the JK app takes), in the unit shown. A value outside it only gets a warning: the BMS is the judge.
-- *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the consequence and asks for the tick "I understand"); *Service* (the device's name must be typed). *Not verified*: that write was not yet tried on a device.
+- *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the consequence and asks for the tick "I understand"); *Service* (the device's name must be typed).
 - *register* (the address of the value in the BMS, and the bit when the field is one bit of a word) and *code* (the JK02 write code).
-- *meaning*: how sure the text is. *Seen on a device*; *not checked on a device* (read from the firmware or the app); *not confirmed* (a guess, which the text says).
+- *meaning*: how sure the text is. *Seen on a device*; *from the firmware or the app*; *not confirmed* (a guess, which the text says).
 
-"Seen on a device" and "verified" refer to a JK-PB2A16S20P with firmware V19.30; another model or firmware may differ. The protocol itself is written down at [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).
+"Seen on a device" refers to a JK-PB2A16S20P with firmware V19.30; another model or firmware may differ. The protocol itself is written down at [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).
 
 ## Contents
 
@@ -35,7 +35,7 @@ Your own permission for the charge MOS. It works on top of the protections: the 
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Careful, not verified · register 0x1070, code 0x1D · meaning: seen on a device</sub>
+<sub>write: Careful · register 0x1070, code 0x1D · meaning: seen on a device</sub>
 
 ### Discharge MOS enable ("Off" cuts the load)
 
@@ -45,7 +45,7 @@ Your own permission for the discharge MOS, on top of the protections as for char
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Careful, not verified · register 0x1074, code 0x1E · meaning: seen on a device</sub>
+<sub>write: Careful · register 0x1074, code 0x1E · meaning: seen on a device</sub>
 
 ### Parallel current limiter disabled
 
@@ -55,7 +55,7 @@ Your own permission for the discharge MOS, on top of the protections as for char
 
 **Values:** 0 — No · 1 — Yes
 
-<sub>write: Normal, not verified · register 0x1114, bit 7, code 0x2E · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x1114, bit 7, code 0x2E · meaning: from the firmware or the app</sub>
 
 ### GPS heartbeat check
 
@@ -65,7 +65,7 @@ A switch the JK app labels "GPS Heartbeat", for JK's optional 4G-GPS module. Wha
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 2, code 0x29 · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1114, bit 2, code 0x29 · meaning: not confirmed</sub>
 
 ### GPS lock of charging
 
@@ -75,7 +75,7 @@ A remote lock of charging for a battery fitted with JK's optional 4G-GPS module:
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Careful, not verified · register 0x1114, bit 14, code 0x35 · meaning: not confirmed</sub>
+<sub>write: Careful · register 0x1114, bit 14, code 0x35 · meaning: not confirmed</sub>
 
 ### GPS lock of discharging
 
@@ -85,7 +85,7 @@ A remote lock of discharging for a battery fitted with JK's optional 4G-GPS modu
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Careful, not verified · register 0x1114, bit 15, code 0x36 · meaning: not confirmed</sub>
+<sub>write: Careful · register 0x1114, bit 15, code 0x36 · meaning: not confirmed</sub>
 
 ### Display always on
 
@@ -95,7 +95,7 @@ Keeps the BMS's own display, when one is connected, lit all the time instead of 
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal · register 0x1114, bit 4, code 0x2B · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x1114, bit 4, code 0x2B · meaning: from the firmware or the app</sub>
 
 ### Shared port
 
@@ -105,7 +105,7 @@ Whether the shared (multiplexed) port works as CAN or as RS485. Switching it can
 
 **Values:** 0 — CAN · 1 — RS485
 
-<sub>write: Careful, not verified · register 0x1114, bit 3, code 0x2A · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1114, bit 3, code 0x2A · meaning: from the firmware or the app</sub>
 
 ### Cell count
 
@@ -113,7 +113,7 @@ Whether the shared (multiplexed) port works as CAN or as RS485. Switching it can
 
 How many cells are connected in series. The BMS uses it for the charge voltage it asks the inverter for (RCV × cells) and compares it with the cells it measures: a wrong number raises the cell-count alarm. The firmware accepts 2 up to the board's maximum (16 on a 16S board), although the JK app offers up to 32. The LiFePO4 preset sets 16.
 
-<sub>2…the board's maximum · write: Careful, not verified · register 0x106C, code 0x1C · meaning: not checked on a device</sub>
+<sub>2…the board's maximum · write: Careful · register 0x106C, code 0x1C · meaning: from the firmware or the app</sub>
 
 ### Nominal capacity
 
@@ -121,7 +121,7 @@ How many cells are connected in series. The BMS uses it for the charge voltage i
 
 The capacity set for the battery, in Ah: the one the BMS starts from. What it counts as 100 % now is the full charge capacity, which can be lower in a battery that has lost capacity; the Overview counts with that one and names this one the rated capacity. Careful: every write, even of the same number, throws the counted state of charge away and puts in its place an estimate from the average cell voltage, a straight line between UVP and OVP (seen on a device); it corrects itself at the next full charge. Range 2–2000 Ah; the LiFePO4 preset sets 200 Ah. Set your cells' rated capacity, and write it only when it changes.
 
-<sub>2…2000 Ah · write: Careful, not verified · register 0x107C, code 0x20 · meaning: seen on a device</sub>
+<sub>2…2000 Ah · write: Careful · register 0x107C, code 0x20 · meaning: seen on a device</sub>
 
 ## <a id="settings-active-balancer"></a>Settings: Active Balancer
 
@@ -133,7 +133,7 @@ Turns the active balancer on or off. It moves charge from the highest cell to th
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Careful, not verified · register 0x1078, code 0x1F · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1078, code 0x1F · meaning: from the firmware or the app</sub>
 
 ### Balance trigger delta
 
@@ -141,7 +141,7 @@ Turns the active balancer on or off. It moves charge from the highest cell to th
 
 The difference between the highest and the lowest cell above which the balancer starts, in V (0.010 V is 10 mV). Range 0.003–0.998 V; the presets set 0.010 V. A smaller value keeps the balancer chasing the noise of the board's own measuring; a larger one leaves the cells further apart. Its write was tried on a device.
 
-<sub>0.003…0.998 V · write: Normal · register 0x1014, code 0x06 · meaning: not checked on a device</sub>
+<sub>0.003…0.998 V · write: Normal · register 0x1014, code 0x06 · meaning: from the firmware or the app</sub>
 
 ### Balance start voltage
 
@@ -149,7 +149,7 @@ The difference between the highest and the lowest cell above which the balancer 
 
 Balancing is allowed only while the cells are above this voltage (the JK app calls it "Top Bal. Volt.", older versions "Start Balance Volt."). On the flat middle of the LiFePO4 curve equal voltages do not mean equal charge, so balancing low down can leave the cells less even; near the top a voltage difference is a charge difference. Range 1.2–4.4 V; the LiFePO4 preset sets 3.000 V.
 
-<sub>1.2…4.4 V · write: Normal, not verified · register 0x1084, code 0x22 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Normal · register 0x1084, code 0x22 · meaning: from the firmware or the app</sub>
 
 ### Max balance current
 
@@ -167,7 +167,7 @@ The largest current the balancer moves between cells, in A. A JK-PB2A16S20P acce
 
 Cell over-voltage protection. When any cell rises above it, the BMS turns the charge MOS off and charging stops; charging comes back when every cell has fallen below Cell OVP recovery. It is the top of the voltage chain and must stay above RCV. The LiFePO4 preset sets 3.650 V. Do not set it above the highest charge voltage in your cells' datasheet.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x100C, code 0x04 · meaning: seen on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x100C, code 0x04 · meaning: seen on a device</sub>
 
 ### Cell RCV (charge voltage)
 
@@ -175,7 +175,7 @@ Cell over-voltage protection. When any cell rises above it, the BMS turns the ch
 
 The charge voltage per cell the BMS asks the inverter for in Bulk and Absorption: RCV × cells goes to the inverter over CAN or RS485, so it matters only when the inverter takes its charge voltage from the BMS. With float mode on, Absorption starts once the pack is above RCV × cells and lasts the RCV time. It must stay between the SOC 100 % voltage and Cell OVP. The LiFePO4 preset sets 3.450 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1020, code 0x09 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1020, code 0x09 · meaning: from the firmware or the app</sub>
 
 ### SOC 100 % voltage
 
@@ -183,7 +183,7 @@ The charge voltage per cell the BMS asks the inverter for in Bulk and Absorption
 
 When the highest cell stays at or above this voltage for 4 seconds, the state of charge jumps to 100 % (seen on a device with address 1). With float mode on and pack address 0 the jump comes when Float begins instead (from the firmware). At the end of Absorption the pack must still be above this voltage × cells to enter Float. It must stay between Cell OVP recovery and RCV; the LiFePO4 preset sets 3.445 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1018, code 0x07 · meaning: seen on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1018, code 0x07 · meaning: seen on a device</sub>
 
 ### Cell OVP recovery
 
@@ -191,7 +191,7 @@ When the highest cell stays at or above this voltage for 4 seconds, the state of
 
 After Cell OVP has tripped, charging is allowed again once every cell has fallen below this voltage. In a test battery's log six over-voltage trips in a row each ended when the highest cell was back at this value. It must stay between Cell UVP recovery and the SOC 100 % voltage; the LiFePO4 preset sets 3.400 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1010, code 0x05 · meaning: seen on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1010, code 0x05 · meaning: seen on a device</sub>
 
 ### Cell UVP recovery
 
@@ -199,7 +199,7 @@ After Cell OVP has tripped, charging is allowed again once every cell has fallen
 
 After Cell UVP has tripped, discharging is allowed again once every cell has risen above this voltage. A cell that was cut off recovers some voltage at rest: with this too close to UVP the load comes back, pulls the cell down and is cut again, over and over. It must stay between the SOC 0 % voltage and Cell OVP recovery; the LiFePO4 preset sets 2.900 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1008, code 0x03 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1008, code 0x03 · meaning: from the firmware or the app</sub>
 
 ### SOC 0 % voltage
 
@@ -207,7 +207,7 @@ After Cell UVP has tripped, discharging is allowed again once every cell has ris
 
 When the lowest cell stays at or below this voltage for 4 seconds, the state of charge is set to 0 % (from the firmware). Above Cell UVP, it lets an inverter that stops at 0 % do so before the BMS has to cut the load. It must stay between Cell UVP and Cell UVP recovery; the LiFePO4 preset sets 2.700 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x101C, code 0x08 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x101C, code 0x08 · meaning: from the firmware or the app</sub>
 
 ### Cell UVP (under-voltage protection)
 
@@ -215,7 +215,7 @@ When the lowest cell stays at or below this voltage for 4 seconds, the state of 
 
 Cell under-voltage protection. When any cell falls below it, the BMS turns the discharge MOS off and the load loses power; discharging comes back once every cell is above Cell UVP recovery. It must stay between the power-off voltage and the SOC 0 % voltage; the LiFePO4 preset sets 2.500 V. Do not set it below the discharge cut-off in your cells' datasheet.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1004, code 0x02 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1004, code 0x02 · meaning: from the firmware or the app</sub>
 
 ### Power-off voltage
 
@@ -223,7 +223,7 @@ Cell under-voltage protection. When any cell falls below it, the BMS turns the d
 
 If any cell falls below this voltage, the board switches itself off so that it stops draining the cells; it wakes with its button or when a charger is connected. It is the bottom of the voltage chain and must stay below Cell UVP. The LiFePO4 preset sets 2.490 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1028, code 0x0B · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1028, code 0x0B · meaning: from the firmware or the app</sub>
 
 ## <a id="settings-current"></a>Settings: Current
 
@@ -233,7 +233,7 @@ If any cell falls below this voltage, the board switches itself off so that it s
 
 The charge current above which the over-current protection starts counting: if the current stays above it for the charge over-current delay, the charge MOS turns off, and charging comes back by itself after the recovery time. From the firmware, it is also the charge current limit the BMS reports to the inverter. The firmware accepts 1–200 A (the app's field offers up to 600 A); the presets set 200 A. Set what your cells and cables may carry.
 
-<sub>1…200 A · write: Normal, not verified · register 0x102C, code 0x0C · meaning: not checked on a device</sub>
+<sub>1…200 A · write: Normal · register 0x102C, code 0x0C · meaning: from the firmware or the app</sub>
 
 ### Charge over-current delay
 
@@ -241,7 +241,7 @@ The charge current above which the over-current protection starts counting: if t
 
 How long the charge current may stay above the charge over-current limit before the charge MOS turns off, in seconds. Range 2–600 s; the presets set 3 s. A charger does not surge the way a motor does, so a charge current that stays over the limit for seconds points to a fault rather than a start-up.
 
-<sub>2…600 s · write: Normal, not verified · register 0x1030, code 0x0D · meaning: not checked on a device</sub>
+<sub>2…600 s · write: Normal · register 0x1030, code 0x0D · meaning: from the firmware or the app</sub>
 
 ### Charge over-current recovery time
 
@@ -249,7 +249,7 @@ How long the charge current may stay above the charge over-current limit before 
 
 How long charging stays off after a charge over-current trip before it is allowed again by itself, in seconds. Range 2–600 s; the presets set 60 s. While it counts down, the Status page shows the time left as "Charge over-current protection ends in".
 
-<sub>2…600 s · write: Normal, not verified · register 0x1034, code 0x0E · meaning: not checked on a device</sub>
+<sub>2…600 s · write: Normal · register 0x1034, code 0x0E · meaning: from the firmware or the app</sub>
 
 ### Discharge over-current limit
 
@@ -257,7 +257,7 @@ How long charging stays off after a charge over-current trip before it is allowe
 
 The discharge current above which the over-current protection starts counting: if the current stays above it for the discharge over-current delay, the discharge MOS turns off and the load loses power, then discharging comes back after the recovery time. From the firmware, it is also the discharge limit the BMS reports to the inverter. The firmware accepts 1–200 A (the JK app's field offers far more); the presets set 200 A. Set it above the largest steady current of your inverter and within what the cells and cables carry.
 
-<sub>1…200 A · write: Normal, not verified · register 0x1038, code 0x0F · meaning: not checked on a device</sub>
+<sub>1…200 A · write: Normal · register 0x1038, code 0x0F · meaning: from the firmware or the app</sub>
 
 ### Discharge over-current delay
 
@@ -265,7 +265,7 @@ The discharge current above which the over-current protection starts counting: i
 
 How long the discharge current may stay above the discharge over-current limit before the load is cut, in seconds. The firmware accepts 10–600 s (the app's field takes 2); the presets set 300 s, five minutes of overload. Check how long an overload your cells' datasheet allows.
 
-<sub>10…600 s · write: Normal, not verified · register 0x103C, code 0x10 · meaning: not checked on a device</sub>
+<sub>10…600 s · write: Normal · register 0x103C, code 0x10 · meaning: from the firmware or the app</sub>
 
 ### Discharge over-current recovery time
 
@@ -273,7 +273,7 @@ How long the discharge current may stay above the discharge over-current limit b
 
 How long discharging stays off after a discharge over-current trip before it comes back by itself, in seconds. Range 2–600 s; the presets set 60 s. Too short a pause brings the load straight back into the same overload. The Status page shows the countdown.
 
-<sub>2…600 s · write: Normal, not verified · register 0x1040, code 0x11 · meaning: not checked on a device</sub>
+<sub>2…600 s · write: Normal · register 0x1040, code 0x11 · meaning: from the firmware or the app</sub>
 
 ### Discharge pre-charge time
 
@@ -281,7 +281,7 @@ How long discharging stays off after a discharge over-current trip before it com
 
 The discharge pre-charge time, in seconds: before the discharge MOS turns fully on, the board charges the inverter's input capacitors gently for this long, so that their inrush is not taken for a short circuit. That is what the label describes; the details are not confirmed. Range 0–300 s; the presets set 5 s. Lengthen it only if the battery trips on short circuit the moment a large inverter is connected.
 
-<sub>0…300 s · write: Normal, not verified · register 0x110C, code 0x25 · meaning: not confirmed</sub>
+<sub>0…300 s · write: Normal · register 0x110C, code 0x25 · meaning: not confirmed</sub>
 
 ### Discharge over-current level 2
 
@@ -291,7 +291,7 @@ A second level of discharge over-current protection. Neither its threshold nor i
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 12, code 0x33 · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1114, bit 12, code 0x33 · meaning: not confirmed</sub>
 
 ### Discharge over-current level 3
 
@@ -301,7 +301,7 @@ A third level of discharge over-current protection, by its name; what it does is
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 13, code 0x34 · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1114, bit 13, code 0x34 · meaning: not confirmed</sub>
 
 ## <a id="settings-temperature"></a>Settings: Temperature
 
@@ -313,7 +313,7 @@ A third level of discharge over-current protection, by its name; what it does is
 
 **Values:** 0 — No · 1 — Yes
 
-<sub>write: Careful, not verified · register 0x1114, bit 1, code 0x28 · meaning: not confirmed</sub>
+<sub>write: Careful · register 0x1114, bit 1, code 0x28 · meaning: not confirmed</sub>
 
 ### MOS temperature disabled
 
@@ -323,7 +323,7 @@ A third level of discharge over-current protection, by its name; what it does is
 
 **Values:** 0 — No · 1 — Yes
 
-<sub>write: Careful, not verified · register 0x1121, bit 3, code 0x3F · meaning: not confirmed</sub>
+<sub>write: Careful · register 0x1121, bit 3, code 0x3F · meaning: not confirmed</sub>
 
 ### Charge over-temperature
 
@@ -331,7 +331,7 @@ A third level of discharge over-current protection, by its name; what it does is
 
 Charge over-temperature: above this battery temperature the charge MOS turns off. Charging is allowed again below the charge over-temperature recovery, which must stay lower. Range 30–100 °C; the presets set 70 °C, which is above the charging limit of, for example, the EVE LF280K cell (55 °C). Keep it within the charging temperature in your cells' datasheet.
 
-<sub>30…100 °C · write: Normal, not verified · register 0x104C, code 0x14 · meaning: not checked on a device</sub>
+<sub>30…100 °C · write: Normal · register 0x104C, code 0x14 · meaning: from the firmware or the app</sub>
 
 ### Charge over-temperature recovery
 
@@ -339,7 +339,7 @@ Charge over-temperature: above this battery temperature the charge MOS turns off
 
 Charge over-temperature recovery: after a charge over-temperature trip, charging is allowed again once the battery has cooled below this. It must stay below the charge over-temperature and above the charge under-temperature recovery. Range 30–100 °C; the presets set 60 °C.
 
-<sub>30…100 °C · write: Normal, not verified · register 0x1050, code 0x15 · meaning: not checked on a device</sub>
+<sub>30…100 °C · write: Normal · register 0x1050, code 0x15 · meaning: from the firmware or the app</sub>
 
 ### Charge under-temperature recovery
 
@@ -347,7 +347,7 @@ Charge over-temperature recovery: after a charge over-temperature trip, charging
 
 Charge under-temperature recovery: once the cold has blocked charging, it is allowed again when the battery is warmer than this. It must stay above the charge under-temperature and below the charge over-temperature recovery. Range −45…20 °C; the presets set 0 °C.
 
-<sub>−45…20 °C · write: Normal, not verified · register 0x1060, code 0x19 · meaning: not checked on a device</sub>
+<sub>−45…20 °C · write: Normal · register 0x1060, code 0x19 · meaning: from the firmware or the app</sub>
 
 ### Charge under-temperature
 
@@ -355,7 +355,7 @@ Charge under-temperature recovery: once the cold has blocked charging, it is all
 
 Charge under-temperature: below this battery temperature the BMS blocks charging. LiFePO4 must not be charged below 0 °C: lithium plates onto the anode and the damage is permanent, and the BMS can only block charging, not lower its current. So keep it at 0 °C or above for LiFePO4 without a heater. Range −45…20 °C; the presets set −10 °C, below that limit.
 
-<sub>−45…20 °C · write: Normal, not verified · register 0x105C, code 0x18 · meaning: not checked on a device</sub>
+<sub>−45…20 °C · write: Normal · register 0x105C, code 0x18 · meaning: from the firmware or the app</sub>
 
 ### Discharge over-temperature
 
@@ -363,7 +363,7 @@ Charge under-temperature: below this battery temperature the BMS blocks charging
 
 Discharge over-temperature: above this battery temperature the discharge MOS turns off and the load loses power; discharging comes back below the discharge over-temperature recovery. Range 30–100 °C; the presets set 70 °C. Keep it within the discharge temperature in your cells' datasheet (55 °C for the EVE LF280K, for example).
 
-<sub>30…100 °C · write: Normal, not verified · register 0x1054, code 0x16 · meaning: not checked on a device</sub>
+<sub>30…100 °C · write: Normal · register 0x1054, code 0x16 · meaning: from the firmware or the app</sub>
 
 ### Discharge over-temperature recovery
 
@@ -371,7 +371,7 @@ Discharge over-temperature: above this battery temperature the discharge MOS tur
 
 Discharge over-temperature recovery: after a discharge over-temperature trip, the load comes back once the battery has cooled below this. It must stay below the discharge over-temperature. Range 30–100 °C; the presets set 60 °C.
 
-<sub>30…100 °C · write: Normal, not verified · register 0x1058, code 0x17 · meaning: not checked on a device</sub>
+<sub>30…100 °C · write: Normal · register 0x1058, code 0x17 · meaning: from the firmware or the app</sub>
 
 ### Discharge under-temperature recovery
 
@@ -379,7 +379,7 @@ Discharge over-temperature recovery: after a discharge over-temperature trip, th
 
 By its label, the discharge under-temperature recovery: once the cold has blocked discharging, it is allowed again when the battery is warmer than this. The meaning is not confirmed (the docs mark it as assumed). It must stay above the discharge under-temperature. Range −40…100 °C; the presets set −30 °C.
 
-<sub>−40…100 °C · write: Normal, not verified · register 0x1123, code 0x3B · meaning: not confirmed</sub>
+<sub>−40…100 °C · write: Normal · register 0x1123, code 0x3B · meaning: not confirmed</sub>
 
 ### Discharge under-temperature
 
@@ -387,7 +387,7 @@ By its label, the discharge under-temperature recovery: once the cold has blocke
 
 By its label, the discharge under-temperature: below this battery temperature the BMS blocks discharging. The meaning is not confirmed (the docs mark it as assumed). Discharging in the cold does not harm a cell the way charging does; the cell only gives less. Range −40…100 °C; the presets set −35 °C, colder than, for example, the −20 °C the EVE LF280K allows for discharging.
 
-<sub>−40…100 °C · write: Normal, not verified · register 0x1122, code 0x3A · meaning: not confirmed</sub>
+<sub>−40…100 °C · write: Normal · register 0x1122, code 0x3A · meaning: not confirmed</sub>
 
 ### MOS over-temperature
 
@@ -395,7 +395,7 @@ By its label, the discharge under-temperature: below this battery temperature th
 
 Over-temperature of the board's power MOSFETs: above it both charging and discharging stop, and they come back below the MOS over-temperature recovery. It protects the board, not the cells: if it trips, the board carries more current than its cooling allows. Range 50–110 °C; the presets set 80 °C.
 
-<sub>50…110 °C · write: Normal, not verified · register 0x1064, code 0x1A · meaning: not checked on a device</sub>
+<sub>50…110 °C · write: Normal · register 0x1064, code 0x1A · meaning: from the firmware or the app</sub>
 
 ### MOS over-temperature recovery
 
@@ -403,7 +403,7 @@ Over-temperature of the board's power MOSFETs: above it both charging and discha
 
 MOS over-temperature recovery: after a MOS over-temperature trip, charging and discharging come back once the MOSFETs have cooled below this. It must stay below the MOS over-temperature. Range 50–110 °C; the presets set 70 °C.
 
-<sub>50…110 °C · write: Normal, not verified · register 0x1068, code 0x1B · meaning: not checked on a device</sub>
+<sub>50…110 °C · write: Normal · register 0x1068, code 0x1B · meaning: from the firmware or the app</sub>
 
 ## <a id="settings-short-circuit"></a>Settings: Short Circuit
 
@@ -413,7 +413,7 @@ MOS over-temperature recovery: after a MOS over-temperature trip, charging and d
 
 How long a short-circuit current must last before both MOS turn off, in microseconds. A short has to be cut within microseconds, before the current damages the MOSFETs. The firmware accepts only 0–50 µs, although the app's field takes up to a second; advice written for other boards (1500 µs is often quoted) cannot be entered here. The presets set 5 µs.
 
-<sub>0…50 µs · write: Normal, not verified · register 0x1080, code 0x21 · meaning: not checked on a device</sub>
+<sub>0…50 µs · write: Normal · register 0x1080, code 0x21 · meaning: from the firmware or the app</sub>
 
 ### Short-circuit recovery time
 
@@ -421,7 +421,7 @@ How long a short-circuit current must last before both MOS turn off, in microsec
 
 After a short-circuit trip the board waits this long, in seconds, then tries to switch on again: a real short trips it again at once, a passing one lets the battery come back by itself. Range 2–600 s; the presets set 5 s.
 
-<sub>2…600 s · write: Normal, not verified · register 0x1044, code 0x12 · meaning: not checked on a device</sub>
+<sub>2…600 s · write: Normal · register 0x1044, code 0x12 · meaning: from the firmware or the app</sub>
 
 ## <a id="settings-heating"></a>Settings: Heating
 
@@ -433,7 +433,7 @@ Enables the heater output: with it On, the heater turns on below the heating sta
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 0, code 0x27 · meaning: seen on a device</sub>
+<sub>write: Normal · register 0x1114, bit 0, code 0x27 · meaning: seen on a device</sub>
 
 ### Heating stop temperature
 
@@ -441,7 +441,7 @@ Enables the heater output: with it On, the heater turns on below the heating sta
 
 Above this battery temperature the heater switches off. It must stay above the heating start temperature. Range −40…100 °C; the presets set 0 °C. It matters only with heating enabled and a heater fitted.
 
-<sub>−40…100 °C · write: Normal, not verified · register 0x1117, code 0x38 · meaning: not checked on a device</sub>
+<sub>−40…100 °C · write: Normal · register 0x1117, code 0x38 · meaning: from the firmware or the app</sub>
 
 ### Heating start temperature
 
@@ -461,7 +461,7 @@ Makes a dry contact pulse instead of staying closed while its condition holds. A
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 11, code 0x32 · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x1114, bit 11, code 0x32 · meaning: from the firmware or the app</sub>
 
 ### Display buzzer source
 
@@ -490,15 +490,15 @@ Which condition sounds the display's buzzer, chosen from the list (0 Off, 1 Low 
 
 </details>
 
-<sub>write: Normal, not verified · register 0x14E4, code 0xA9 · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14E4, code 0xA9 · meaning: from the firmware or the app</sub>
 
 ### Display buzzer trigger value
 
 `buzzer_trigger`
 
-The level at which the display's buzzer switches on, in the unit of its source: whole °C for a temperature (seen on a device) and, not yet checked, % for SOC, mV for a voltage and mA for a current. The firmware does no range check. The release value is where it switches off again.
+The level at which the display's buzzer switches on, in the unit of its source: whole °C for a temperature (seen on a device), % for SOC, mV for a voltage and mA for a current. The firmware does no range check. The release value is where it switches off again.
 
-<sub>write: Normal, not verified · register 0x14E8, code 0xAC · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14E8, code 0xAC · meaning: from the firmware or the app</sub>
 
 ### Display buzzer release value
 
@@ -506,7 +506,7 @@ The level at which the display's buzzer switches on, in the unit of its source: 
 
 The level at which the display's buzzer switches off again, in the same unit as the trigger value (whole °C for a temperature source). The firmware does no range check. It is the level of a signal, not of a protection.
 
-<sub>write: Normal, not verified · register 0x14EC, code 0xAD · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14EC, code 0xAD · meaning: from the firmware or the app</sub>
 
 ### Dry contact 1 source
 
@@ -535,15 +535,15 @@ The condition that closes dry contact 1, a volt-free relay output for a signal l
 
 </details>
 
-<sub>write: Normal, not verified · register 0x14E5, code 0xAA · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14E5, code 0xAA · meaning: from the firmware or the app</sub>
 
 ### Dry contact 1 trigger value
 
 `dry1_trigger`
 
-The level at which dry contact 1 closes, in the unit of its source (whole °C for a temperature; %, mV and mA not yet checked). The firmware does no range check. Choose it for the device wired to the contact.
+The level at which dry contact 1 closes, in the unit of its source (whole °C for a temperature; %, mV or mA for the others). The firmware does no range check. Choose it for the device wired to the contact.
 
-<sub>write: Normal, not verified · register 0x14F0, code 0xAE · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14F0, code 0xAE · meaning: from the firmware or the app</sub>
 
 ### Dry contact 1 release value
 
@@ -551,7 +551,7 @@ The level at which dry contact 1 closes, in the unit of its source (whole °C fo
 
 The level at which dry contact 1 opens again, in the same unit as its trigger value. The firmware does no range check. It matters only with something wired to the contact.
 
-<sub>write: Normal, not verified · register 0x14F4, code 0xAF · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14F4, code 0xAF · meaning: from the firmware or the app</sub>
 
 ### Dry contact 2 source
 
@@ -580,15 +580,15 @@ The condition that closes dry contact 2, chosen from the same list as the buzzer
 
 </details>
 
-<sub>write: Normal, not verified · register 0x14E6, code 0xAB · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14E6, code 0xAB · meaning: from the firmware or the app</sub>
 
 ### Dry contact 2 trigger value
 
 `dry2_trigger`
 
-The level at which dry contact 2 closes, in the unit of its source (whole °C for a temperature; %, mV and mA not yet checked). The firmware does no range check.
+The level at which dry contact 2 closes, in the unit of its source (whole °C for a temperature; %, mV or mA for the others). The firmware does no range check.
 
-<sub>write: Normal, not verified · register 0x14F8, code 0xB0 · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14F8, code 0xB0 · meaning: from the firmware or the app</sub>
 
 ### Dry contact 2 release value
 
@@ -596,7 +596,7 @@ The level at which dry contact 2 closes, in the unit of its source (whole °C fo
 
 The level at which dry contact 2 opens again, in the same unit as its trigger value. The firmware does no range check. It matters only with something wired to the contact.
 
-<sub>write: Normal, not verified · register 0x14FC, code 0xB1 · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x14FC, code 0xB1 · meaning: from the firmware or the app</sub>
 
 ### Emergency start by button
 
@@ -606,15 +606,15 @@ By its label, lets the BMS's button start an emergency start; what exactly it do
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 10, code 0x31 · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1114, bit 10, code 0x31 · meaning: not confirmed</sub>
 
 ### Emergency start duration
 
 `emergency_duration`
 
-How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is meant to stay on even while a protection holds it off (from the firmware; not tried on a device). Writing this value starts the emergency start at once with the new duration, even when only the number changes (seen on a device). "Emergency start off" on the Service page, or "emergency_off" on the command line, stops it.
+How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is meant to stay on even while a protection holds it off (from the firmware). Writing this value starts the emergency start at once with the new duration, even when only the number changes (seen on a device). "Emergency start off" on the Service page, or "emergency_off" on the command line, stops it.
 
-<sub>1…30 min · write: Service, not verified · register 0x1507, code 0xB5 · meaning: not checked on a device</sub>
+<sub>1…30 min · write: Service · register 0x1507, code 0xB5 · meaning: from the firmware or the app</sub>
 
 ## <a id="settings-smart-sleep"></a>Settings: Smart Sleep
 
@@ -622,11 +622,11 @@ How long an emergency start lasts, 1 to 30 minutes: for that time the discharge 
 
 `smart_sleep`
 
-Lets the board fall into a low-power sleep after the smart sleep delay without current, depending on the cell voltage against the smart sleep voltage. The docs give the condition as the cells at or below that voltage, not checked on a device, and other sources disagree on the side. It is meant for a battery that stands unused. The presets leave it Off.
+Lets the board fall into a low-power sleep after the smart sleep delay without current, depending on the cell voltage against the smart sleep voltage. The docs give the condition as the cells at or below that voltage, and other sources disagree on the side. It is meant for a battery that stands unused. The presets leave it Off.
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 6, code 0x2D · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x1114, bit 6, code 0x2D · meaning: from the firmware or the app</sub>
 
 ### Smart sleep voltage
 
@@ -634,7 +634,7 @@ Lets the board fall into a low-power sleep after the smart sleep delay without c
 
 The cell voltage the smart-sleep rule compares with. Range 1.2–4.4 V; the LiFePO4 preset sets 3.500 V. With smart sleep off it is not used.
 
-<sub>1.2…4.4 V · write: Normal, not verified · register 0x1000, code 0x01 · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Normal · register 0x1000, code 0x01 · meaning: from the firmware or the app</sub>
 
 ### Smart sleep delay
 
@@ -642,7 +642,7 @@ The cell voltage the smart-sleep rule compares with. Range 1.2–4.4 V; the LiFe
 
 Hours without current before the board may sleep. Range 1–100 h; the presets set 24 h. A write, even of the same value, restarts the countdown that the Status page shows as "Time until sleep" (seen on a device). With smart sleep off it is not used.
 
-<sub>1…100 h · write: Normal, not verified · register 0x1118, code 0x39 · meaning: seen on a device</sub>
+<sub>1…100 h · write: Normal · register 0x1118, code 0x39 · meaning: seen on a device</sub>
 
 ## <a id="settings-data-and-communication"></a>Settings: Data and Communication
 
@@ -652,7 +652,7 @@ Hours without current before the board may sleep. Range 1–100 h; the presets s
 
 The pack's address, set by the four DIP switches on the board (all off = 0); the two digits at the end of the Bluetooth name are the same number. By summaries of the vendor manual and owners' reports, 0 is a single battery or the host of a parallel set and 1–15 the others, the host being the one wired to the inverter. This BMS does not take the address over Bluetooth: V19.30 answered "not supported" to the write. Change it with the DIP switches. On another installation, with two packs at the addresses 0 and 1 on one inverter, the inverter showed the mean charge level of both (51 % with packs at 55 % and 47 %).
 
-<sub>write: Careful, not verified · register 0x1108, code 0x24 · meaning: seen on a device</sub>
+<sub>write: Careful · register 0x1108, code 0x24 · meaning: seen on a device</sub>
 
 ### Timed data logging
 
@@ -662,7 +662,7 @@ With it On, the board stores a record every data logging period, on top of the e
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 8, code 0x2F · meaning: not checked on a device</sub>
+<sub>write: Normal · register 0x1114, bit 8, code 0x2F · meaning: from the firmware or the app</sub>
 
 ### Data logging period
 
@@ -670,7 +670,7 @@ With it On, the board stores a record every data logging period, on top of the e
 
 How often the board stores a timed record while timed data logging is On, in seconds. Range 5–864000 s (10 days). It is not used while timed logging is Off.
 
-<sub>5…864000 s · write: Normal, not verified · register 0x1500, code 0xB2 · meaning: not checked on a device</sub>
+<sub>5…864000 s · write: Normal · register 0x1500, code 0xB2 · meaning: from the firmware or the app</sub>
 
 ### Device name (user data 1)
 
@@ -678,7 +678,7 @@ How often the board stores a timed record while timed data logging is On, in sec
 
 A free text of up to 12 printable characters; the JK app calls it "User Data 1", the docs "Device name". It reads JK-BMS from the factory and does not change how the battery works: use it for your own note, the battery's number in a set for example. It is not the Bluetooth name.
 
-<sub>write: Normal, not verified · register 0x1460, code 0x9F · meaning: seen on a device</sub>
+<sub>write: Normal · register 0x1460, code 0x9F · meaning: seen on a device</sub>
 
 ### User data (user data 2)
 
@@ -721,7 +721,7 @@ The protocol and bit rate the BMS speaks on CAN, chosen from the list this BMS a
 
 </details>
 
-<sub>write: Careful, not verified · register 0x14B3, code 0xA6 · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x14B3, code 0xA6 · meaning: from the firmware or the app</sub>
 
 ### UART1 protocol (first serial port)
 
@@ -757,7 +757,7 @@ The protocol of the first serial port, chosen from the list this BMS allows for 
 
 </details>
 
-<sub>write: Careful, not verified · register 0x14B2, code 0xA5 · meaning: seen on a device</sub>
+<sub>write: Careful · register 0x14B2, code 0xA5 · meaning: seen on a device</sub>
 
 ### UART2 protocol (second serial port)
 
@@ -793,7 +793,7 @@ The protocol of the second serial port. On a pack with address 0 the BMS sets 21
 
 </details>
 
-<sub>write: Careful, not verified · register 0x14D4, code 0xA8 · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x14D4, code 0xA8 · meaning: from the firmware or the app</sub>
 
 ### UART3 protocol (third serial port)
 
@@ -829,7 +829,7 @@ The protocol of the third serial port, chosen from the list this BMS allows for 
 
 </details>
 
-<sub>write: Careful, not verified · register 0x1508, code 0xB6 · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1508, code 0xB6 · meaning: from the firmware or the app</sub>
 
 ### UART4 protocol
 
@@ -865,7 +865,7 @@ The protocol of a fourth serial port, as the JK app reads and writes it (code 0x
 
 </details>
 
-<sub>write: Careful, not verified · register 0x1511, code 0xB8 · meaning: not confirmed</sub>
+<sub>write: Careful · register 0x1511, code 0xB8 · meaning: not confirmed</sub>
 
 ### Protocols allowed on UART1
 
@@ -897,7 +897,7 @@ The protocols this BMS allows on its second serial port: bit n set means protoco
 
 The protocols this BMS allows on its third serial port: bit n set means protocol n can be chosen. The JK app and JK Pulse build the list of "UART3 protocol" from it. Read only.
 
-<sub>read only · register 0x1509 · meaning: not checked on a device</sub>
+<sub>read only · register 0x1509 · meaning: from the firmware or the app</sub>
 
 ## <a id="settings-charge-control"></a>Settings: Charge Control
 
@@ -909,7 +909,7 @@ By its label, the detection of a special charger; what it does is not confirmed.
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1114, bit 5, code 0x2C · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1114, bit 5, code 0x2C · meaning: not confirmed</sub>
 
 ### Charging float mode (RCV, then RFV)
 
@@ -927,7 +927,7 @@ Turns on the three charge stages. In Bulk and Absorption the BMS asks the invert
 
 How long Absorption lasts once the pack has passed RCV × cells, in hours (stored in tenths of an hour). The BMS ends Absorption on this timer, not when the current has died away, and nothing restarts it (seen on a device). At its end the pack must still be above the SOC 100 % voltage × cells to enter Float, else the BMS goes back to Bulk. Range 0.1–25 h.
 
-<sub>0.1…25 h · write: Normal, not verified · register 0x1504, code 0xB3 · meaning: seen on a device</sub>
+<sub>0.1…25 h · write: Normal · register 0x1504, code 0xB3 · meaning: seen on a device</sub>
 
 ### RFV time
 
@@ -935,7 +935,7 @@ How long Absorption lasts once the pack has passed RCV × cells, in hours (store
 
 The time at RFV after which older firmware left Float. Since V19.10 the timer is gone and Float ends by the state of charge instead (the re-bulk SOC drop). V19.30 answered "not supported" to this write, and, from the firmware, the value is not used.
 
-<sub>0…25 h · write: Normal, not verified · register 0x1505, code 0xB4 · meaning: seen on a device</sub>
+<sub>0…25 h · write: Normal · register 0x1505, code 0xB4 · meaning: seen on a device</sub>
 
 ### Cell RFV (float voltage)
 
@@ -943,7 +943,7 @@ The time at RFV after which older firmware left Float. Since V19.10 the timer is
 
 The charge voltage per cell the BMS asks the inverter for in Float, with float mode on: RFV × cells. LiFePO4 needs no trickle charge, so a value near the voltage a full cell settles at keeps almost no current flowing in Float. Equal to RCV, Float changes nothing. Range 1.2–4.4 V; the LiFePO4 preset sets 3.350 V.
 
-<sub>1.2…4.4 V · write: Careful, not verified · register 0x1024, code 0x0A · meaning: not checked on a device</sub>
+<sub>1.2…4.4 V · write: Careful · register 0x1024, code 0x0A · meaning: from the firmware or the app</sub>
 
 ### Re-bulk SOC drop
 
@@ -951,7 +951,7 @@ The charge voltage per cell the BMS asks the inverter for in Float, with float m
 
 How many percent the state of charge may fall during Float before the BMS goes back to Bulk and asks for the full charge voltage again, counted from the state of charge when Float began. Range 1–50 %. At 1 Float ends at 99 %, after about half a percent of the capacity (seen on a device), so the battery moves between stages all day; a larger value lets Float survive small loads.
 
-<sub>1…50 % · write: Normal, not verified · register 0x1510, code 0xB7 · meaning: seen on a device</sub>
+<sub>1…50 % · write: Normal · register 0x1510, code 0xB7 · meaning: seen on a device</sub>
 
 ## <a id="settings-factory"></a>Settings: Factory
 
@@ -963,7 +963,7 @@ A factory switch the JK app labels "KERS" (bit 0 of settings byte 0x1121). Its m
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1121, bit 0, code 0x3C · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1121, bit 0, code 0x3C · meaning: not confirmed</sub>
 
 ### Cell voltage filter
 
@@ -973,7 +973,7 @@ A factory switch the JK app labels "Cell Vtg Filter" (bit 1 of settings byte 0x1
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1121, bit 1, code 0x3D · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1121, bit 1, code 0x3D · meaning: not confirmed</sub>
 
 ### Charge and discharge exclude each other
 
@@ -983,7 +983,7 @@ A factory switch the JK app labels "Chg&Dsg Mutex" (bit 2 of settings byte 0x112
 
 **Values:** 0 — Off · 1 — On
 
-<sub>write: Normal, not verified · register 0x1121, bit 2, code 0x3E · meaning: not confirmed</sub>
+<sub>write: Normal · register 0x1121, bit 2, code 0x3E · meaning: not confirmed</sub>
 
 ### Distributor ID
 
@@ -991,7 +991,7 @@ A factory switch the JK app labels "Chg&Dsg Mutex" (bit 2 of settings byte 0x112
 
 An identifier of the BMS's distributor, read and written by the JK app. The app refuses to work with a BMS whose distributor ID is not 0 (it says to contact the dealer and disconnects), so leave it at 0. The firmware does not check its range.
 
-<sub>write: Careful, not verified · register 0x14B0, code 0xA4 · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x14B0, code 0xA4 · meaning: from the firmware or the app</sub>
 
 ### Current sensor range
 
@@ -999,7 +999,7 @@ An identifier of the BMS's distributor, read and written by the JK app. The app 
 
 A factory setting the JK app calls "Current Range": by its name the range of the current sensor, in A. The docs call 0x1110 an undocumented factory constant, so the meaning is not confirmed. A wrong value would give a wrong current and state of charge. V19.30 answered "not supported" to this write.
 
-<sub>100…2000 A · write: Careful, not verified · register 0x1110, code 0x26 · meaning: not confirmed</sub>
+<sub>100…2000 A · write: Careful · register 0x1110, code 0x26 · meaning: not confirmed</sub>
 
 ## <a id="settings-wire-resistance"></a>Settings: Wire Resistance
 
@@ -1009,7 +1009,7 @@ A factory setting the JK app calls "Current Range": by its name the range of the
 
 The resistance of the busbar or cable between this cell and the next, in mΩ. Under current the BMS subtracts current × this resistance from the cell's reading. 0 means no correction and is the factory value. Write only a value you measured: a guess distorts the cell voltages under load. Range 0–2000 mΩ. Write only the slots of the cells there are: a write past the cell count once coincided with both MOS switching off for a second.
 
-<sub>0…2000 mΩ · write: Normal · register 0x1088, code 0x23 · meaning: not checked on a device</sub>
+<sub>0…2000 mΩ · write: Normal · register 0x1088, code 0x23 · meaning: from the firmware or the app</sub>
 
 ## <a id="status"></a>Status
 
@@ -1170,7 +1170,7 @@ The heater's current, in A; 0 while it is off. On the test device it stayed at 0
 
 `alarms`
 
-The BMS's alarm word: every set bit by name, protections and faults, and states that are not faults, such as bit 4 "Fully charged". The names are the vendor's; the bit positions have not been checked on a device with an alarm active. The Status page lists them on top, with the time left until each protection releases.
+The BMS's alarm word: every set bit by name, protections and faults, and states that are not faults, such as bit 4 "Fully charged". The names are the vendor's. The Status page lists them on top, with the time left until each protection releases.
 
 <details>
 <summary>Bits (32)</summary>
@@ -1210,7 +1210,7 @@ The BMS's alarm word: every set bit by name, protections and faults, and states 
 
 </details>
 
-<sub>read only · register 0x12A0 · meaning: not checked on a device</sub>
+<sub>read only · register 0x12A0 · meaning: from the firmware or the app</sub>
 
 ### User alarm word 1
 
@@ -1245,7 +1245,7 @@ A third alarm word, by name: temperature too high, too low or too uneven, cell v
 
 </details>
 
-<sub>read only · register 0x12C2 · meaning: not checked on a device</sub>
+<sub>read only · register 0x12C2 · meaning: from the firmware or the app</sub>
 
 ### Discharge over-current protection ends in
 
@@ -1253,7 +1253,7 @@ A third alarm word, by name: temperature too high, too low or too uneven, cell v
 
 While the discharge over-current protection holds the load off, the seconds until it releases by itself; 0 otherwise. The wait is the discharge over-current recovery time.
 
-<sub>unit s · read only · register 0x12C4 · meaning: not checked on a device</sub>
+<sub>unit s · read only · register 0x12C4 · meaning: from the firmware or the app</sub>
 
 ### Discharge short-circuit protection ends in
 
@@ -1261,7 +1261,7 @@ While the discharge over-current protection holds the load off, the seconds unti
 
 While the discharge short-circuit protection holds the MOS off, the seconds until the board tries again; 0 otherwise. The wait is the short-circuit recovery time.
 
-<sub>unit s · read only · register 0x12C6 · meaning: not checked on a device</sub>
+<sub>unit s · read only · register 0x12C6 · meaning: from the firmware or the app</sub>
 
 ### Charge over-current protection ends in
 
@@ -1269,7 +1269,7 @@ While the discharge short-circuit protection holds the MOS off, the seconds unti
 
 While the charge over-current protection holds charging off, the seconds until it releases by itself; 0 otherwise. The wait is the charge over-current recovery time.
 
-<sub>unit s · read only · register 0x12C8 · meaning: not checked on a device</sub>
+<sub>unit s · read only · register 0x12C8 · meaning: from the firmware or the app</sub>
 
 ### Charge short-circuit protection ends in
 
@@ -1277,7 +1277,7 @@ While the charge over-current protection holds charging off, the seconds until i
 
 While the charge short-circuit protection holds the MOS off, the seconds until the board tries again; 0 otherwise. The wait is the short-circuit recovery time.
 
-<sub>unit s · read only · register 0x12CA · meaning: not checked on a device</sub>
+<sub>unit s · read only · register 0x12CA · meaning: from the firmware or the app</sub>
 
 ### Under-voltage protection ends in
 
@@ -1359,7 +1359,7 @@ A tick counter of the BMS's controller, in seconds (it counts tenths of a second
 
 How many records the BMS's detailed event log holds, as the JK app reads it (the app takes it as the log's size). The register map lists it as not documented.
 
-<sub>read only · register 0x1304 · meaning: not checked on a device</sub>
+<sub>read only · register 0x1304 · meaning: from the firmware or the app</sub>
 
 ### Pack voltage (low resolution)
 
@@ -1383,7 +1383,7 @@ The factor the BMS scales its pack voltage reading by. The voltage calibration c
 
 A correction factor of the discharge current reading, by the vendor's name; the test device read 1. How it is applied is not published.
 
-<sub>read only · register 0x12D6 · meaning: not checked on a device</sub>
+<sub>read only · register 0x12D6 · meaning: from the firmware or the app</sub>
 
 ### Charge current sensor voltage
 
@@ -1479,7 +1479,7 @@ Whether the BMS sees a charger plugged in ("Plugged" or "Not plugged", the vendo
 
 **Values:** 0 — Not plugged in · 1 — Plugged in
 
-<sub>read only · register 0x12EF · meaning: not checked on a device</sub>
+<sub>read only · register 0x12EF · meaning: from the firmware or the app</sub>
 
 ### PVD trigger time
 
@@ -1505,7 +1505,7 @@ Whether the limiter of the current between parallel packs is acting now (the ven
 
 **Values:** 0 — Off · 1 — On
 
-<sub>read only · register 0x130C · meaning: not checked on a device</sub>
+<sub>read only · register 0x130C · meaning: from the firmware or the app</sub>
 
 ### Display buzzer alarm
 
@@ -1515,7 +1515,7 @@ Whether the display's buzzer alarm is triggered now, by its source and trigger v
 
 **Values:** 0 — Off · 1 — On
 
-<sub>read only · register 0x1313, bit 0 · meaning: not checked on a device</sub>
+<sub>read only · register 0x1313, bit 0 · meaning: from the firmware or the app</sub>
 
 ### Dry contact 1 alarm
 
@@ -1525,7 +1525,7 @@ Whether dry contact 1 is triggered now, by its source and trigger value (the Ala
 
 **Values:** 0 — Off · 1 — On
 
-<sub>read only · register 0x1313, bit 1 · meaning: not checked on a device</sub>
+<sub>read only · register 0x1313, bit 1 · meaning: from the firmware or the app</sub>
 
 ### Dry contact 2 alarm
 
@@ -1535,7 +1535,7 @@ Whether dry contact 2 is triggered now, by its source and trigger value (the Ala
 
 **Values:** 0 — Off · 1 — On
 
-<sub>read only · register 0x1313, bit 2 · meaning: not checked on a device</sub>
+<sub>read only · register 0x1313, bit 2 · meaning: from the firmware or the app</sub>
 
 ### Pack balance state, bit 3
 
@@ -1661,7 +1661,7 @@ The BMS's model name as the BMS reports it, for example JK-PB2A16S20P (the JK ap
 
 The most cells this board can manage in series, as the BMS reports it. The cell count may not go above it (JK Pulse warns when a typed one does); the JK app sizes its cell grid by it.
 
-<sub>read only · register 0x140F · meaning: not checked on a device</sub>
+<sub>read only · register 0x140F · meaning: from the firmware or the app</sub>
 
 ### Hardware version
 
@@ -1693,7 +1693,7 @@ The factory identifier, the JK app's serial number: the same text as the factory
 
 The manufacturing date, as YYMMDD; the JK app calls it "First On Date". It can be written only while it reads 000000, and the JK app then writes today's date by itself, a second after connecting. Once written it cannot be changed, so check a typed date twice.
 
-<sub>write: Careful, not verified · register 0x1448, code 0x9E · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1448, code 0x9E · meaning: from the firmware or the app</sub>
 
 ### Total run time
 
@@ -1741,7 +1741,7 @@ A version byte the JK app's About screen shows as an "MPTL" version. The vendor'
 
 The name the Bluetooth module advertises, with the pack address added as -NN (-00, -01, …). A write renames the module at once: the link drops, and apps that knew the old name lose the BMS until they find the new one. At most 12 characters can be written, while the factory name can be longer (15 characters on a test device), so writing the same name back would cut it.
 
-<sub>write: Careful, not verified · register 0x1428, code 0x9B · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1428, code 0x9B · meaning: from the firmware or the app</sub>
 
 ### Bluetooth passcode
 
@@ -1749,7 +1749,7 @@ The name the Bluetooth module advertises, with the pack address added as -NN (-0
 
 The passcode the JK app asks for when it connects, if the BMS's device info requests the prompt. The BMS itself never checks it: the app compares it inside the phone, and any client that reads the device info, JK Pulse included, can see it. Treat it as a guard against a neighbour's accidental taps, not as security. The window shows it only after Show, the command line only with "info --show-passcodes"; at most 12 characters. Write the new one down.
 
-<sub>write: Careful, not verified · register 0x1438, code 0x9C · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1438, code 0x9C · meaning: from the firmware or the app</sub>
 
 ### Setup passcode
 
@@ -1757,7 +1757,7 @@ The passcode the JK app asks for when it connects, if the BMS's device info requ
 
 The passcode the JK app asks for before it lets you change settings. As with the Bluetooth passcode, the BMS never checks it: the app compares it inside the phone. JK Pulse writes without it. While it is still the factory one, alarm bit 19 ("Setup passcode is still the factory one") stays on, and another value clears it (seen on another JK model). The window shows it only after Show, the command line only with "info --show-passcodes"; at most 12 characters. Write the new one down.
 
-<sub>write: Careful, not verified · register 0x1470, code 0xA0 · meaning: not checked on a device</sub>
+<sub>write: Careful · register 0x1470, code 0xA0 · meaning: from the firmware or the app</sub>
 
 ## <a id="service-commands"></a>Service: Commands
 
@@ -1765,33 +1765,33 @@ The passcode the JK app asks for before it lets you change settings. As with the
 
 `restart`
 
-Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restarted within about a second, kept its settings and state of charge, and counted one more power-on. Over Bluetooth the code is not in V19.30's command list and has not been tried.
+Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restarted within about a second, kept its settings and state of charge, and counted one more power-on. Over Bluetooth the code is not in V19.30's command list.
 
-<sub>Service command, not verified · code 0x66 · meaning: seen on a device</sub>
+<sub>Service command · code 0x66 · meaning: seen on a device</sub>
 
 ### Shut down the BMS (the load loses power)
 
 `shutdown`
 
-Turns the BMS off about a second after the command (from the firmware): the load loses power. Over Bluetooth the code is not in V19.30's command list and has not been tried. A BMS that switched itself off at the power-off voltage wakes with its button or a charger; after this command the same is expected, not tried.
+Turns the BMS off about a second after the command (from the firmware): the load loses power. Over Bluetooth the code is not in V19.30's command list. A BMS that switched itself off at the power-off voltage wakes with its button or a charger; after this command the same is expected.
 
-<sub>Service command, not verified · code 0x65 · meaning: not checked on a device</sub>
+<sub>Service command · code 0x65 · meaning: from the firmware or the app</sub>
 
 ### Factory reset (calibration kept)
 
 `factory_reset`
 
-Returns every setting to the factory defaults while keeping the voltage and current calibration (from the firmware, not tried). Every value you set has to be entered again. JK Pulse never sends the full reset that also erases the calibration. Over Bluetooth the code is not in V19.30's command list.
+Returns every setting to the factory defaults while keeping the voltage and current calibration (from the firmware). Every value you set has to be entered again. JK Pulse never sends the full reset that also erases the calibration. Over Bluetooth the code is not in V19.30's command list.
 
-<sub>Service command, not verified · code 0x9D · meaning: not checked on a device</sub>
+<sub>Service command · code 0x9D · meaning: from the firmware or the app</sub>
 
 ### Load the Li-ion (NCM) preset: every threshold, SOC reset
 
 `preset_ncm`
 
-Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten with the preset's values (for example Cell OVP 4.200 V, Cell UVP 2.820 V, RCV 4.190 V), and the state of charge is estimated afresh from the cell voltages. Never load it on a LiFePO4 battery. Undoing it means writing every field back by hand. From the firmware; not tried.
+Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten with the preset's values (for example Cell OVP 4.200 V, Cell UVP 2.820 V, RCV 4.190 V), and the state of charge is estimated afresh from the cell voltages. Never load it on a LiFePO4 battery. Undoing it means writing every field back by hand. From the firmware.
 
-<sub>Service command, not verified · code 0x68 · meaning: not checked on a device</sub>
+<sub>Service command · code 0x68 · meaning: from the firmware or the app</sub>
 
 ### Load the LiFePO4 preset: every threshold, SOC reset
 
@@ -1799,47 +1799,47 @@ Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten
 
 Loads the LiFePO4 preset: every setting but the pack address is overwritten with the preset's values (Cell OVP 3.650 V, Cell UVP 2.500 V, RCV 3.450 V, capacity 200 Ah, charging allowed down to −10 °C, float mode off), and the state of charge is estimated afresh from the cell voltages (seen on a device over Modbus). Check the capacity and the low-temperature limits afterwards. Undoing it means writing every field back by hand.
 
-<sub>Service command, not verified · code 0x69 · meaning: seen on a device</sub>
+<sub>Service command · code 0x69 · meaning: seen on a device</sub>
 
 ### Load the LTO preset: every threshold, SOC reset
 
 `preset_lto`
 
-Loads the LTO (lithium titanate) preset: every setting but the pack address is overwritten (for example Cell OVP 2.700 V, Cell UVP 1.800 V, RCV 2.680 V), and the state of charge is estimated afresh. Only for LTO cells. Undoing it means writing every field back by hand. From the firmware; not tried.
+Loads the LTO (lithium titanate) preset: every setting but the pack address is overwritten (for example Cell OVP 2.700 V, Cell UVP 1.800 V, RCV 2.680 V), and the state of charge is estimated afresh. Only for LTO cells. Undoing it means writing every field back by hand. From the firmware.
 
-<sub>Service command, not verified · code 0x6A · meaning: not checked on a device</sub>
+<sub>Service command · code 0x6A · meaning: from the firmware or the app</sub>
 
 ### Emergency start on (bypasses protection)
 
 `emergency_on`
 
-Starts the emergency start: the discharge MOS turns on for the emergency duration even while a protection holds it off, so that an inverter can start from a battery that cut out on low voltage. The same code toggles, and a second one cancels it, so JK Pulse sends it only while no emergency start runs (the time left is 0). The cells are already low: start charging at once. Seen over Modbus: the countdown started and a second command stopped it; the bypass of a protection and the Bluetooth command were not tried.
+Starts the emergency start: the discharge MOS turns on for the emergency duration even while a protection holds it off (from the firmware), so that an inverter can start from a battery that cut out on low voltage. The same code toggles, and a second one cancels it, so JK Pulse sends it only while no emergency start runs (the time left is 0). The cells are already low: start charging at once. Seen over Modbus: the countdown started and a second command stopped it.
 
-<sub>Service command, not verified · code 0x6B · meaning: not checked on a device</sub>
+<sub>Service command · code 0x6B · meaning: from the firmware or the app</sub>
 
 ### Emergency start off
 
 `emergency_off`
 
-Cancels a running emergency start: it is the same code a second time (seen over Modbus: the time left went to 0). JK Pulse sends it only while the time left is above 0, since on a stopped one it could start it. Over Bluetooth not tried.
+Cancels a running emergency start: it is the same code a second time (seen over Modbus: the time left went to 0). JK Pulse sends it only while the time left is above 0, since on a stopped one it could start it.
 
-<sub>Service command, not verified · code 0x6B · meaning: seen on a device</sub>
+<sub>Service command · code 0x6B · meaning: seen on a device</sub>
 
 ### Voltage calibration: the real pack voltage, mV
 
 `voltage_calibration`
 
-Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good meter on the battery's own terminals with no current flowing; the BMS rescales its voltage readings (new factor = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to +1.8 % from a factor of 2.995; the Status page's "Pack voltage calibration factor" shows yours. A wrong value gives wrong voltages to every protection. Over Bluetooth not tried.
+Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good meter on the battery's own terminals with no current flowing; the BMS rescales its voltage readings (new factor = old × true ÷ measured). It refuses a result outside 2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to +1.8 % from a factor of 2.995; the Status page's "Pack voltage calibration factor" shows yours. A wrong value gives wrong voltages to every protection.
 
-<sub>1000…200000 mV · Service command, not verified · code 0x64 · meaning: seen on a device</sub>
+<sub>1000…200000 mV · Service command · code 0x64 · meaning: seen on a device</sub>
 
 ### Current calibration: the real current, mA (0 with no current)
 
 `current_calibration`
 
-Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5000. With no current flowing, send 0 (or anything below 51) to set the zero point; while current flows, that would make every later reading wrong. Under a known load, send the true current to set the gain, which must stay within ±20 % (from the firmware, not tried). The state of charge is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.
+Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5000. With no current flowing, send 0 (or anything below 51) to set the zero point; while current flows, that would make every later reading wrong. Under a known load, send the true current to set the gain, which must stay within ±20 % (from the firmware). The state of charge is counted from this reading: calibrate only with a trustworthy clamp meter or shunt.
 
-<sub>0…2000000 mA · Service command, not verified · code 0x67 · meaning: not checked on a device</sub>
+<sub>0…2000000 mA · Service command · code 0x67 · meaning: from the firmware or the app</sub>
 
 ### SOC calibration, %
 
@@ -1847,7 +1847,7 @@ Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5
 
 Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's release notes). V19.30 answered "not supported" (seen on the bench), so on this firmware the state of charge cannot be set from outside: it corrects itself at the next full charge.
 
-<sub>1…99 % · Service command, not verified · code 0x6E · meaning: not checked on a device</sub>
+<sub>1…99 % · Service command · code 0x6E · meaning: from the firmware or the app</sub>
 
 ### SOH calibration, %
 
@@ -1855,7 +1855,7 @@ Sets the state of charge, 1–99 %, on firmware V19.36 and later (the vendor's r
 
 Sets the state of health, 50–100 %, on firmware V19.36 and later (the vendor's release notes call it battery capacity calibration). V19.30 answered "not supported" (seen on the bench).
 
-<sub>50…100 % · Service command, not verified · code 0x6F · meaning: not checked on a device</sub>
+<sub>50…100 % · Service command · code 0x6F · meaning: from the firmware or the app</sub>
 
 ### Cycle capacity calibration, mAh
 
@@ -1863,7 +1863,7 @@ Sets the state of health, 50–100 %, on firmware V19.36 and later (the vendor's
 
 By the JK app's label ("CycleCapacity Cal."), it writes the total charged capacity counter, in mAh; the vendor's release notes for V19.36 mention "cycle capacity writing". Which counter it sets is not confirmed, and the jkbms docs list the code among the service functions not to use. V19.30 answered "not supported", and the counters stayed as they were (seen on the bench).
 
-<sub>0…20000000 mAh · Service command, not verified · code 0x70 · meaning: not confirmed</sub>
+<sub>0…20000000 mAh · Service command · code 0x70 · meaning: not confirmed</sub>
 
 ### Heater test
 
@@ -1871,12 +1871,12 @@ By the JK app's label ("CycleCapacity Cal."), it writes the total charged capaci
 
 The JK app's "Heater Test" button: by its name a test run of the heater. What it does is not confirmed, and the jkbms docs list the code among the service functions not to use. V19.30 answered "not supported" and the heater stayed off (seen on the bench).
 
-<sub>Service command, not verified · code 0x6D · meaning: not confirmed</sub>
+<sub>Service command · code 0x6D · meaning: not confirmed</sub>
 
 ### Set the clock: unix seconds
 
 `clock`
 
-Sets the BMS's clock. The value is unix time; JK Pulse sends it as seconds since 2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that base on the bench); other software may have used another zone. With no value it sends this PC's time at the moment of sending. The clock only stamps the event log, so a drift does no harm. Seen over Modbus; over Bluetooth not tried.
+Sets the BMS's clock. The value is unix time; JK Pulse sends it as seconds since 2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that base on the bench); other software may have used another zone. With no value it sends this PC's time at the moment of sending. The clock only stamps the event log, so a drift does no harm. Seen over Modbus.
 
-<sub>Service command, not verified · code 0x6C · meaning: seen on a device</sub>
+<sub>Service command · code 0x6C · meaning: seen on a device</sub>

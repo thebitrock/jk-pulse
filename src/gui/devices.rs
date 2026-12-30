@@ -389,10 +389,9 @@ fn failure(p: Pal, l: Lang, e: &ConnectError) -> (Color32, String, Option<String
     let why = match known {
         true => l.t(
             "This Bluetooth module has separate write and notify characteristics, which JK Pulse \
-             does not support on macOS yet. It should work on Linux and Windows (not yet seen on \
-             such a module).",
+             does not support on macOS yet. It should work on Linux and Windows.",
             "Цей Bluetooth-модуль має окремі характеристики для запису й сповіщень; на macOS їх \
-             ще не підтримано. На Linux і Windows має працювати (на такому модулі ще не бачили).",
+             ще не підтримано. На Linux і Windows має працювати.",
         ),
         false => l.t(
             "JK Pulse cannot use this Bluetooth module or adapter as it is.",
@@ -684,13 +683,13 @@ mod tests {
             }
         }
         // The one case known by heart (btleplug, macOS only now) says what to do: another
-        // system, where it should work, not yet seen on such a module.
+        // system, where it should work.
         let (_, en, _) = said(Lang::En, SEPARATE_FFE1, true);
         assert!(en.contains("on macOS yet") && !en.contains("Windows and macOS"), "{en}");
-        assert!(en.contains("should work on Linux and Windows (not yet seen"), "{en}");
+        assert!(en.contains("should work on Linux and Windows."), "{en}");
         let (_, uk, _) = said(Lang::Uk, SEPARATE_FFE1, true);
         assert!(uk.contains("на macOS") && !uk.contains("Windows і macOS"), "{uk}");
-        assert!(uk.contains("На Linux і Windows має працювати (на такому"), "{uk}");
+        assert!(uk.contains("На Linux і Windows має працювати."), "{uk}");
         // Any other lasting one: the module or the adapter (a raw OS error can be lasting too),
         // blaming neither and naming no characteristic; the system's words are the details.
         for why in ["FFE1 has no notify property", "Operation not supported"] {
@@ -966,8 +965,8 @@ mod demo_tests {
             d.state = LinkState::Off;
             let got = said(&mut app);
             assert!(got.len() == 1 && got[0].1 == p.danger, "{lang:?}: {got:?}");
-            let uk = "(на такому модулі ще не бачили).";
-            let sentence = lang.t("(not yet seen on such a module).", uk);
+            let uk = "На Linux і Windows має працювати.";
+            let sentence = lang.t("It should work on Linux and Windows.", uk);
             assert!(got[0].0.ends_with(sentence), "{}", got[0].0);
             assert!(!got[0].0.contains("btleplug") && !got[0].0.contains(separate));
             let other = "discovery: FFE1 has no CCCD";

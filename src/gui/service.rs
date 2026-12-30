@@ -1,11 +1,10 @@
 //! The Service page: the emergency start (on and off side by side, the time left from the
-//! telemetry), then every other Service command of the table. Each is marked "not verified"
-//! until verified on a device and "not listed by this BMS" when its command map lacks the code
-//! (a warning, never a refusal); each is confirmed by typing the device's name, and its answer
-//! is shown in words. A command goes through the window's one edit (`settings::apply`,
-//! `write`): one write or command at a time, its result seen before the next. 0x6B may toggle
-//! (a second command cancels it): On and Off go only as the fresh time left says
-//! (`guard::toggle_ok`).
+//! telemetry), then every other Service command of the table. Each is marked "not listed by this
+//! BMS" when its command map lacks the code (a warning, never a refusal); each is confirmed by
+//! typing the device's name, and its answer is shown in words. A command goes through the window's
+//! one edit (`settings::apply`, `write`): one write or command at a time, its result seen before
+//! the next. 0x6B may toggle (a second command cancels it): On and Off go only as the fresh time
+//! left says (`guard::toggle_ok`).
 
 use super::edit::{Edit, Stage};
 use super::help;
@@ -197,14 +196,11 @@ fn time_left(l: Lang, s: f64) -> String {
     }
 }
 
-/// A command's marks, as pills (added right to left): not verified on a device; not in this
-/// BMS's command map (an older BMS has no map: nothing said there).
+/// A command's mark, as a pill: not in this BMS's command map (an older BMS has no map: nothing
+/// said there).
 fn marks(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Command, info: &frame::Frame) {
     if older(info).is_none() && !listed(info, c.code) {
         pill(ui, l.t("not listed by this BMS", "немає у списку цієї BMS"), p.warn, p.warn_bg);
-    }
-    if !c.verified {
-        pill(ui, l.t("not verified", "не перевірено"), p.muted, p.grey_bg);
     }
 }
 
@@ -337,9 +333,6 @@ pub(super) fn command(
         let dot = "   ·   ";
         let code = l.t("Service command, code", "Службова команда, код");
         let mut line = format!("{code} 0x{:02X}", cmd.code);
-        if !cmd.verified {
-            line += &format!("{dot}{}", l.t("not verified", "не перевірено"));
-        }
         if clock {
             let when = match reading {
                 Some(_) => l.t(

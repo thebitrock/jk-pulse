@@ -471,7 +471,7 @@ mod tests {
         }
     }
 
-    /// A label phrased as a negative, its register's meaning not verified: kept, Yes / No.
+    /// A label phrased as a negative, its register's meaning not confirmed: kept, Yes / No.
     #[test]
     fn negative_labels_read_yes_no() {
         for key in ["disable_temp_sensors", "disable_mos_temp", "disable_current_limiter"] {

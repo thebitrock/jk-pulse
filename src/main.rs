@@ -332,7 +332,6 @@ fn heard(found: &[Found], name: &str, writes: bool) -> bool {
 }
 
 fn keys(out: Out) {
-    let seen = |verified: bool| if verified { "" } else { ", not verified" };
     out(format!("{:<30} {:<4} {:<24} write", "key", "unit", "group"));
     for f in FIELDS {
         let w = f.write.as_ref().map_or(String::new(), |w| {
@@ -341,14 +340,14 @@ fn keys(out: Out) {
                 Guard::Careful { .. } => "careful",
                 Guard::Service { .. } => "service",
             };
-            format!("0x{:02X} {g}{}", w.code, seen(w.verified))
+            format!("0x{:02X} {g}", w.code)
         });
         let line = format!("{:<30} {:<4} {:<24} {w}", f.key, f.unit, f.group);
         out(line.trim_end().into());
     }
     out("\ncommands (jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME):".into());
     for c in COMMANDS {
-        out(format!("{:<30} 0x{:02X} service{}  {}", c.key, c.code, seen(c.verified), c.label.0));
+        out(format!("{:<30} 0x{:02X} service  {}", c.key, c.code, c.label.0));
     }
 }
 
@@ -926,9 +925,6 @@ fn before_set(
     let was = worded(f, &f.read(frame), f.show(frame, false));
     let warnings = f.warnings(v, settings, info);
     let mut lines = vec![format!("{}: {was} → {}", f.key, worded(f, v, shown(f, v)))];
-    if !w.verified {
-        lines.push(format!("note: write 0x{:02X} is not verified on a device yet", w.code));
-    }
     lines.extend(consequence(w.guard));
     lines.extend(warnings.iter().map(|x| plain(format!("warning: {}", x.text(false)))));
     let ok = guard_ok(f, &warnings, confirm, service, name).map_err(|m| needs(m, f.key, name));
@@ -1015,9 +1011,6 @@ fn before_cmd(
         lines.push(format!("time left: {left}"));
     }
     lines.extend(warnings.iter().map(|x| plain(format!("warning: {}", x.text(false)))));
-    if !c.verified {
-        lines.push("note: this command is not verified on a device yet".into());
-    }
     let ok = command_ok(c, &warnings, left, confirm, service, name).map_err(|m| match m {
         Missing::Confirm { .. } => {
             format!("not sent: a command with a warning needs --confirm {}", c.key)

@@ -166,7 +166,7 @@ edges (none while maximized) kept clear of the scroll bar. Windows and macOS kee
   `uk` or `ru` → Ukrainian, else English; «Укр» / «Eng» in the top bar switches it, also for the next
   starts (`prefs.rs`).
 - The Ukrainian must read as a Ukrainian writes it, in the window's own terms (Підключити, Записати,
-  «Я розумію», «не перевірено», балансувальний дріт). The user approved the settings group names
+  «Я розумію», балансувальний дріт). The user approved the settings group names
   (Коротке замикання; Тривоги, аварійний пуск; Заводські; Опір дротів) and the Overview's texts.
 - One word for the state of a Bluetooth link: «підключено», «підключений», «Підключаюся…», «не підключено»,
   «відключено»; not «з'єднано» or «під'єднаний» (those are for wires and a charger). The link itself is
@@ -203,7 +203,7 @@ with "at the search" on hover. Under a device's row, the last failed connect in 
 підключитися: …»): a passing failure muted with the transport's own English text; a lasting one (the hub
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
 (`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it
-should work on Linux and Windows, not yet seen on such a module; any other says JK Pulse cannot use the
+should work on Linux and Windows; any other says JK Pulse cannot use the
 module or adapter as it is, blaming neither (a raw OS error can be lasting too)), under it
 the transport's text in a muted line, unless the sentence says the same. Never the library's name. Shots `connect-…`.
 Bluetooth's usual errors (failed connect, lost link, failed search) read in Ukrainian with the system's words

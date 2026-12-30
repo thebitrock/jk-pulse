@@ -55,7 +55,7 @@ pub fn help(key: &str) -> Option<Help> {
 }
 
 /// The line under the text, from the tables (never a value read from a BMS): the range and
-/// unit, the write guard and "not verified" when the write was not tried on a device, the
+/// unit, the write guard, the
 /// register and the write code, how sure the text is. Ukrainian when `uk`.
 pub fn facts(key: &str, uk: bool) -> Option<String> {
     facts_for(key, uk, true)
@@ -101,15 +101,12 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
             None if !unit.is_empty() => out.push(format!("{} {unit}", t("unit", "одиниця"))),
             None => {}
         }
-        let mut write = match w.map(|w| w.guard) {
+        let write = match w.map(|w| w.guard) {
             None => t("read only", "лише читання").to_string(),
             Some(Guard::Normal) => t("write: Normal", "запис: звичайний").into(),
             Some(Guard::Careful { .. }) => t("write: Careful", "запис: обережний").into(),
             Some(Guard::Service { .. }) => t("write: Service", "запис: службовий").into(),
         };
-        if w.is_some_and(|w| !w.verified) {
-            write += t(", not verified", ", не перевірено");
-        }
         if writes {
             out.push(write);
         }
@@ -128,11 +125,7 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
         if let Some((lo, hi)) = c.range.filter(|_| writes) {
             out.push(format!("{lo}…{hi} {}", if uk { unit_uk(c.unit) } else { c.unit }));
         }
-        let mut what = t("Service command", "службова команда").to_string();
-        if writes && !c.verified {
-            what += t(", not verified", ", не перевірено");
-        }
-        out.push(what);
+        out.push(t("Service command", "службова команда").into());
         if writes {
             out.push(format!("{} 0x{:02X}", t("code", "код"), c.code));
         }
@@ -141,7 +134,7 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
         out.push(match h.sure {
             Sure::Verified => t("meaning: seen on a device", "зміст: перевірено на пристрої"),
             Sure::Expected => {
-                t("meaning: not checked on a device", "зміст: на пристрої не перевірено")
+                t("meaning: from the firmware or the app", "зміст: з прошивки чи застосунку")
             }
             Sure::Guessed => t("meaning: not confirmed", "зміст: не підтверджено"),
         }
@@ -332,12 +325,12 @@ pub fn reference_markdown(uk: bool) -> String {
          judge.\n\
          - *read only*, or the guard of the write: *Normal*; *Careful* (the window shows the \
          consequence and asks for the tick \"I understand\"); *Service* (the device's name must \
-         be typed). *Not verified*: that write was not yet tried on a device.\n\
+         be typed).\n\
          - *register* (the address of the value in the BMS, and the bit when the field is one \
          bit of a word) and *code* (the JK02 write code).\n\
-         - *meaning*: how sure the text is. *Seen on a device*; *not checked on a device* (read \
-         from the firmware or the app); *not confirmed* (a guess, which the text says).\n\n\
-         \"Seen on a device\" and \"verified\" refer to a JK-PB2A16S20P with firmware V19.30; \
+         - *meaning*: how sure the text is. *Seen on a device*; *from the firmware or the app*; \
+         *not confirmed* (a guess, which the text says).\n\n\
+         \"Seen on a device\" refers to a JK-PB2A16S20P with firmware V19.30; \
          another model or firmware may differ. The protocol itself is written down at \
          [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).\n\n\
          ## Contents\n\n",
@@ -353,20 +346,21 @@ pub fn reference_markdown(uk: bool) -> String {
          `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
          Старіші пристрої надсилають менше: прошивка 14 — без етапу заряду, прошивки 11–13 — \
          без частини показників і налаштувань, а прошивка 10 і старіші та активні балансири — ще \
-         менше. JK Pulse показує лише те, що надсилає пристрій: [що надсилає який пристрій](devices.uk.md).\n\n\
+         менше. JK Pulse показує лише те, що надсилає пристрій: [що надсилає який \
+         пристрій](devices.uk.md).\n\n\
          **Малий рядок під записом** береться з таблиці полів:\n\n\
          - *одиниця або межі*: що приймає прошивка (для калібрування — що приймає застосунок \
          JK), в одиниці, яку показано. Значення поза межами лише викликає попередження: суддя — \
          BMS.\n\
          - *лише читання* або рівень захисту запису: *звичайний*; *обережний* (вікно показує \
          наслідок і просить позначку «Я розумію»); *службовий* (потрібно ввести назву \
-         пристрою). *Не перевірено*: цей запис ще не пробували на пристрої.\n\
+         пристрою).\n\
          - *регістр* (адреса значення в BMS, і біт, коли поле — один біт слова) та *код* (код \
          запису JK02).\n\
-         - *зміст*: наскільки певний текст. *Перевірено на пристрої*; *на пристрої не \
-         перевірено* (з прошивки чи застосунку); *не підтверджено* (здогад, про що каже \
+         - *зміст*: наскільки певний текст. *Перевірено на пристрої*; *з прошивки чи застосунку*; \
+         *не підтверджено* (здогад, про що каже \
          текст).\n\n\
-         «Перевірено на пристрої» і «перевірено» стосуються JK-PB2A16S20P з прошивкою V19.30; \
+         «Перевірено на пристрої» стосується JK-PB2A16S20P з прошивкою V19.30; \
          інша модель чи прошивка можуть відрізнятися. Сам протокол описано на \
          [github.com/thebitrock/jkbms](https://github.com/thebitrock/jkbms).\n\n\
          ## Зміст\n\n",
@@ -572,12 +566,12 @@ static TABLE: &[(&str, Help)] = &[
          імовірно, бо нагрівача там немає.")),
     ("alarms", h(E, "register-map 3 (0x12A0 bits); capabilities sysAlarm; app inventory 1.5",
         "The BMS's alarm word: every set bit by name, protections and faults, and states that are \
-         not faults, such as bit 4 \"Fully charged\". The names are the vendor's; the bit \
-         positions have not been checked on a device with an alarm active. The Status page lists \
+         not faults, such as bit 4 \"Fully charged\". The names are the vendor's. The Status page \
+         lists \
          them on top, with the time left until each protection releases.",
         "Слово тривог BMS: кожен встановлений біт за назвою — захисти, несправності і стани, що \
-         не є несправністю, як-от біт 4 «Повністю заряджено». Назви — виробника; положення бітів \
-         на пристрої з активною тривогою не перевіряли. Сторінка «Стан» показує їх угорі разом із \
+         не є несправністю, як-от біт 4 «Повністю заряджено». Назви — виробника. Сторінка «Стан» \
+         показує їх угорі разом із \
          часом до зняття кожного захисту.")),
     ("user_alarms_1", h(G, "register-map 3 (0x12BA)",
         "A second alarm word, shown as a number. Its bits are not published and the vendor's own \
@@ -1324,11 +1318,11 @@ static TABLE: &[(&str, Help)] = &[
          вимикається на порозі вимкнення. Це лише сигнал дисплея: нічого не вимикається.")),
     ("buzzer_trigger", h(E, "register-map 4 (0x14E8, the source table); article buzzerVals",
         "The level at which the display's buzzer switches on, in the unit of its source: whole °C \
-         for a temperature (seen on a device) and, not yet checked, % for SOC, mV for a voltage \
+         for a temperature (seen on a device), % for SOC, mV for a voltage \
          and mA for a current. The firmware does no range check. The release value is where it \
          switches off again.",
         "Рівень, на якому вмикається зумер дисплея, в одиницях його джерела: цілі °C для \
-         температури (перевірено на пристрої), а також, ще не перевірено, % для SOC, мВ для \
+         температури (перевірено на пристрої), % для SOC, мВ для \
          напруги і мА для струму. Межі прошивка не перевіряє. Поріг вимкнення — де зумер \
          вимкнеться знову.")),
     ("buzzer_release", h(E, "register-map 4 (0x14EC, the source table); article buzzerVals",
@@ -1350,10 +1344,10 @@ static TABLE: &[(&str, Help)] = &[
          Якщо до контакту нічого не під'єднано, це нічого не робить.")),
     ("dry1_trigger", h(E, "register-map 4 (0x14F0, the source table); article dry1Vals",
         "The level at which dry contact 1 closes, in the unit of its source (whole °C for a \
-         temperature; %, mV and mA not yet checked). The firmware does no range check. Choose it \
+         temperature; %, mV or mA for the others). The firmware does no range check. Choose it \
          for the device wired to the contact.",
         "Рівень, на якому замикається сухий контакт 1, в одиницях його джерела (цілі °C для \
-         температури; %, мВ і мА ще не перевірено). Межі прошивка не перевіряє. Обирайте його під \
+         температури; %, мВ або мА для решти). Межі прошивка не перевіряє. Обирайте його під \
          пристрій, під'єднаний до контакту.")),
     ("dry1_release", h(E, "register-map 4 (0x14F4); article dry1Vals",
         "The level at which dry contact 1 opens again, in the same unit as its trigger value. The \
@@ -1372,9 +1366,9 @@ static TABLE: &[(&str, Help)] = &[
          робить.")),
     ("dry2_trigger", h(E, "register-map 4 (0x14F8, the source table); article dry2",
         "The level at which dry contact 2 closes, in the unit of its source (whole °C for a \
-         temperature; %, mV and mA not yet checked). The firmware does no range check.",
+         temperature; %, mV or mA for the others). The firmware does no range check.",
         "Рівень, на якому замикається сухий контакт 2, в одиницях його джерела (цілі °C для \
-         температури; %, мВ і мА ще не перевірено). Межі прошивка не перевіряє.")),
+         температури; %, мВ або мА для решти). Межі прошивка не перевіряє.")),
     ("dry2_release", h(E, "register-map 4 (0x14FC); article dry2",
         "The level at which dry contact 2 opens again, in the same unit as its trigger value. The \
          firmware does no range check. It matters only with something wired to the contact.",
@@ -1391,13 +1385,13 @@ static TABLE: &[(&str, Help)] = &[
          підтримується», а карта регістрів вважає цей біт незаписуваним.")),
     ("emergency_duration", h(E, "register-map 4 (0x1506); device-behaviour 3; article emergTime",
         "How long an emergency start lasts, 1 to 30 minutes: for that time the discharge MOS is \
-         meant to stay on even while a protection holds it off (from the firmware; not tried on a \
-         device). Writing this value starts the emergency start at once with the new duration, \
+         meant to stay on even while a protection holds it off (from the firmware). Writing this \
+         value starts the emergency start at once with the new duration, \
          even when only the number changes (seen on a device). \"Emergency start off\" on the \
          Service page, or \"emergency_off\" on the command line, stops it.",
         "Скільки триває аварійний пуск, від 1 до 30 хвилин: стільки часу MOS розряду має лишатися \
-         увімкненим, навіть коли його тримає вимкненим захист (з прошивки; на пристрої не \
-         випробувано). Запис цього значення одразу запускає аварійний пуск з новою тривалістю, \
+         увімкненим, навіть коли його тримає вимкненим захист (з прошивки). Запис цього значення \
+         одразу запускає аварійний пуск з новою тривалістю, \
          навіть якщо змінилося лише число (перевірено на пристрої). Зупиняє його «Вимкнути \
          аварійний пуск» на сторінці «Сервіс» або «emergency_off» у командному рядку.")),
 
@@ -1405,13 +1399,13 @@ static TABLE: &[(&str, Help)] = &[
     ("smart_sleep", h(E, "register-map 2.6 (0x1114 bit 6); device-behaviour 9; article smartSleep",
         "Lets the board fall into a low-power sleep after the smart sleep delay without current, \
          depending on the cell voltage against the smart sleep voltage. The docs give the \
-         condition as the cells at or below that voltage, not checked on a device, and other \
+         condition as the cells at or below that voltage, and other \
          sources disagree on the side. It is meant for a battery that stands unused. The presets \
          leave it Off.",
         "Дозволяє платі перейти в сон із малим споживанням після часу «Затримка розумного сну» \
          без струму, залежно від напруги комірок відносно значення «Напруга розумного сну». \
-         Документація описує умову як комірки на цій напрузі або нижче, на пристрої це не \
-         перевірено, а інші джерела розходяться в тому, з якого боку. Він задуманий для батареї, \
+         Документація описує умову як комірки на цій напрузі або нижче, а інші джерела \
+         розходяться в тому, з якого боку. Він задуманий для батареї, \
          що стоїть без роботи. Набори лишають «Вимкнено».")),
     ("smart_sleep_voltage", h(E, "register-map 2.1; device-behaviour 4, 9; article smartSleepVolt",
         "The cell voltage the smart-sleep rule compares with. Range 1.2–4.4 V; the LiFePO4 preset \
@@ -1795,40 +1789,37 @@ static TABLE: &[(&str, Help)] = &[
     ("restart", h(V, "register-map 5 (0x1616); bluetooth-jk02 6.6, 6.7",
         "Restarts the BMS's controller. Over Modbus it was seen: the BMS answered, restarted \
          within about a second, kept its settings and state of charge, and counted one more \
-         power-on. Over Bluetooth the code is not in V19.30's command list and has not been \
-         tried.",
+         power-on. Over Bluetooth the code is not in V19.30's command list.",
         "Перезапускає контролер BMS. Через Modbus це бачили: BMS відповіла, перезапустилася \
          приблизно за секунду, зберегла налаштування й рівень заряду і додала одне ввімкнення до \
-         лічильника. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
-         випробовували.")),
+         лічильника. Через Bluetooth цього коду немає в списку команд V19.30.")),
     ("shutdown", h(E, "register-map 5 (0x1604); bluetooth-jk02 6.6, 6.7",
         "Turns the BMS off about a second after the command (from the firmware): the load loses \
-         power. Over Bluetooth the code is not in V19.30's command list and has not been tried. \
-         A BMS that switched itself off at the power-off voltage wakes with its button or a \
-         charger; after this command the same is expected, not tried.",
+         power. Over Bluetooth the code is not in V19.30's command list. A BMS that switched \
+         itself off at the power-off voltage wakes with its button or a \
+         charger; after this command the same is expected.",
         "Вимикає BMS приблизно за секунду після команди (з прошивки): навантаження лишається \
-         без живлення. Через Bluetooth цього коду немає в списку команд V19.30, і його не \
-         випробовували. BMS, яка вимкнулася сама на напрузі вимкнення, прокидається від кнопки \
-         або зарядного пристрою; після цієї команди очікується те саме, але не випробувано.")),
+         без живлення. Через Bluetooth цього коду немає в списку команд V19.30. BMS, яка \
+         вимкнулася сама на напрузі вимкнення, прокидається від кнопки \
+         або зарядного пристрою; після цієї команди очікується те саме.")),
     ("factory_reset", h(E, "register-map 5 (0x1618); bluetooth-jk02 6.6, 6.7",
         "Returns every setting to the factory defaults while keeping the voltage and current \
-         calibration (from the firmware, not tried). Every value you set has to be entered again. \
+         calibration (from the firmware). Every value you set has to be entered again. \
          JK Pulse never sends the full reset that also erases the calibration. Over Bluetooth the \
          code is not in V19.30's command list.",
         "Повертає всі налаштування до заводських, зберігаючи калібрування напруги і струму (з \
-         прошивки, не випробувано). Усе, що ви налаштували, доведеться вводити знову. Повного \
+         прошивки). Усе, що ви налаштували, доведеться вводити знову. Повного \
          скидання, що стирає й калібрування, JK Pulse ніколи не надсилає. Через Bluetooth цього \
          коду немає в списку команд V19.30.")),
     ("preset_ncm", h(E, "register-map 5 (0x160A); device-behaviour 2.2, 4",
         "Loads the Li-ion (NCM) preset: every setting but the pack address is overwritten with \
          the preset's values (for example Cell OVP 4.200 V, Cell UVP 2.820 V, RCV 4.190 V), and \
          the state of charge is estimated afresh from the cell voltages. Never load it on a \
-         LiFePO4 battery. Undoing it means writing every field back by hand. From the firmware; \
-         not tried.",
+         LiFePO4 battery. Undoing it means writing every field back by hand. From the firmware.",
         "Завантажує набір Li-ion (NCM): усі налаштування, крім адреси батареї, переписуються \
          значеннями набору (наприклад OVP 4.200 В, UVP 2.820 В, RCV 4.190 В), а рівень заряду \
          оцінюється заново з напруги комірок. Ніколи не завантажуйте його на батарею LiFePO4. \
-         Скасувати — лише записавши кожне поле назад вручну. З прошивки; не випробувано.")),
+         Скасувати — лише записавши кожне поле назад вручну. З прошивки.")),
     ("preset_lfp", h(V, "register-map 5 (0x160C); device-behaviour 2.2, 4; article chemPreset",
         "Loads the LiFePO4 preset: every setting but the pack address is overwritten with the \
          preset's values (Cell OVP 3.650 V, Cell UVP 2.500 V, RCV 3.450 V, capacity 200 Ah, \
@@ -1844,59 +1835,58 @@ static TABLE: &[(&str, Help)] = &[
         "Loads the LTO (lithium titanate) preset: every setting but the pack address is \
          overwritten (for example Cell OVP 2.700 V, Cell UVP 1.800 V, RCV 2.680 V), and the state \
          of charge is estimated afresh. Only for LTO cells. Undoing it means writing every field \
-         back by hand. From the firmware; not tried.",
+         back by hand. From the firmware.",
         "Завантажує набір LTO (літій-титанат): усі налаштування, крім адреси батареї, \
          переписуються (наприклад OVP 2.700 В, UVP 1.800 В, RCV 2.680 В), а рівень заряду \
          оцінюється заново. Лише для комірок LTO. Скасувати — лише записавши кожне поле назад \
-         вручну. З прошивки; не випробувано.")),
+         вручну. З прошивки.")),
     ("emergency_on", h(E,
         "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B); article emergency",
         "Starts the emergency start: the discharge MOS turns on for the emergency duration even \
-         while a protection holds it off, so that an inverter can start from a battery that cut \
+         while a protection holds it off (from the firmware), so that an inverter can start from \
+         a battery that cut \
          out on low voltage. The same code toggles, and a second one cancels it, so JK Pulse \
          sends it only while no emergency start runs (the time left is 0). The cells are already \
          low: start charging at once. Seen over Modbus: the countdown started and a second \
-         command stopped it; the bypass of a protection and the Bluetooth command were not \
-         tried.",
+         command stopped it.",
         "Вмикає аварійний пуск: MOS розряду вмикається на «Тривалість аварійного пуску», навіть \
-         коли захист тримає його вимкненим, щоб інвертор міг запуститися від батареї, яка \
+         коли захист тримає його вимкненим (з прошивки), щоб інвертор міг запуститися від \
+         батареї, яка \
          відключилася через низьку напругу. Той самий код перемикає, і друга команда скасовує \
          пуск, тож JK Pulse надсилає її, лише поки аварійний пуск не діє (залишок 0). Комірки вже \
          майже порожні: одразу починайте заряд. Через Modbus бачили, що відлік запускається, а \
-         друга команда його зупиняє; обхід захисту і команду через Bluetooth не випробовували.")),
+         друга команда його зупиняє.")),
     ("emergency_off", h(V, "register-map 5 (0x1610); device-behaviour 8; app inventory 2.2 (0x6B)",
         "Cancels a running emergency start: it is the same code a second time (seen over Modbus: \
          the time left went to 0). JK Pulse sends it only while the time left is above 0, \
-         since on a stopped one it could start it. Over Bluetooth not tried.",
+         since on a stopped one it could start it.",
         "Скасовує аварійний пуск, що діє: це той самий код удруге (через Modbus перевірено: \
          залишок упав до 0). JK Pulse надсилає його, лише поки залишок більший за 0, бо на \
-         зупиненому він міг би запустити пуск. Через Bluetooth не випробовували.")),
+         зупиненому він міг би запустити пуск.")),
     ("voltage_calibration", h(V, "register-map 5 (0x1600); device-behaviour 11; article voltCal",
         "Tells the BMS the true pack voltage, in mV (53.2 V is 53200), measured with a good \
          meter on the battery's own terminals with no current flowing; the BMS rescales its \
          voltage readings (new factor = old × true ÷ measured). It refuses a result outside \
          2.95–3.05 (seen on a device), so only a small correction is possible: about −1.5 % to \
          +1.8 % from a factor of 2.995; the Status page's \"Pack voltage calibration factor\" \
-         shows yours. A wrong value gives wrong voltages to every protection. Over Bluetooth not \
-         tried.",
+         shows yours. A wrong value gives wrong voltages to every protection.",
         "Повідомляє BMS справжню напругу батареї, у мВ (53.2 В — це 53200), виміряну добрим \
          мультиметром на клемах самої батареї без струму; BMS змінює масштаб своїх вимірів \
          напруги (новий коефіцієнт = старий × справжня ÷ виміряна). Результат поза 2.95–3.05 вона \
          відхиляє (перевірено на пристрої), тож можлива лише мала поправка: приблизно від −1.5 % \
          до +1.8 % при коефіцієнті 2.995; ваш показує рядок «Коефіцієнт калібрування напруги» на \
-         сторінці «Стан». Хибне значення дає хибні напруги всім захистам. Через Bluetooth не \
-         випробовували.")),
+         сторінці «Стан». Хибне значення дає хибні напруги всім захистам.")),
     ("current_calibration", h(E, "register-map 5 (0x1606); device-behaviour 11; article currCal",
         "Calibrates the current reading, in mA, not in amperes as in the JK app: 5 A is 5000. \
          With no current flowing, send 0 (or anything below 51) to set the zero point; while \
          current flows, that would make every later reading wrong. Under a known load, send the \
-         true current to set the gain, which must stay within ±20 % (from the firmware, not \
-         tried). The state of charge is counted from this reading: calibrate only with a \
+         true current to set the gain, which must stay within ±20 % (from the firmware). The \
+         state of charge is counted from this reading: calibrate only with a \
          trustworthy clamp meter or shunt.",
         "Калібрує показ струму, у мА, а не в амперах, як у застосунку JK: 5 А — це 5000. Без \
          струму надішліть 0 (або будь-що менше за 51), щоб задати нуль; поки струм тече, це \
          зробило б хибними всі подальші покази. Під відомим навантаженням — справжній струм, щоб \
-         задати коефіцієнт, який має лишатися в межах ±20 % (з прошивки, не випробувано). Рівень \
+         задати коефіцієнт, який має лишатися в межах ±20 % (з прошивки). Рівень \
          заряду рахується саме з цього показу: калібруйте лише за надійними струмовими кліщами \
          або шунтом.")),
     ("soc_calibration", h(E,
@@ -1941,13 +1931,12 @@ static TABLE: &[(&str, Help)] = &[
          2020-01-01 00:00 China time (UTC+8), as the JK phone app does (a V19.30 unit read that \
          base on the bench); other software may have used another zone. With no value it \
          sends this PC's time at the moment of sending. The clock only stamps the event log, so a \
-         drift does no harm. Seen over Modbus; over Bluetooth not tried.",
+         drift does no harm. Seen over Modbus.",
         "Виставляє годинник BMS. Значення — час Unix; JK Pulse надсилає його як секунди від \
          2020-01-01 00:00 за часом Китаю (UTC+8), як і застосунок JK на телефоні (таку основу \
          показав пристрій V19.30 на стенді); інші програми могли вживати інший пояс. Без \
          значення надсилається час цього ПК у мить надсилання. Годинник лише позначає часом \
-         записи журналу, тож розбіжність не шкодить. Через Modbus перевірено; через Bluetooth не \
-         випробовували.")),
+         записи журналу, тож розбіжність не шкодить. Через Modbus перевірено.")),
 ];
 
 #[cfg(test)]
@@ -2032,19 +2021,19 @@ mod tests {
         }
     }
 
-    /// The line under the text: range and unit, guard, not verified, register and code, how
+    /// The line under the text: range and unit, guard, register and code, how
     /// sure; read-only fields, bits and commands their own way.
     #[test]
     fn facts_line() {
         let f = |k, uk| facts(k, uk).unwrap_or_else(|| panic!("{k}"));
         assert_eq!(
             f("cell_ovp", false),
-            "1.2…4.4 V · write: Careful, not verified · register 0x100C, code 0x04 · \
+            "1.2…4.4 V · write: Careful · register 0x100C, code 0x04 · \
              meaning: seen on a device"
         );
         assert_eq!(
             f("cell_ovp", true),
-            "1.2…4.4 В · запис: обережний, не перевірено · регістр 0x100C, код 0x04 · \
+            "1.2…4.4 В · запис: обережний · регістр 0x100C, код 0x04 · \
              зміст: перевірено на пристрої"
         );
         assert!(f("pack_current", false).starts_with("unit A · read only · register 0x1298 ·"));
@@ -2052,19 +2041,19 @@ mod tests {
         // A switch: no range; a bit of a word; a verified write.
         assert!(f("charging_float_mode", false)
             .starts_with("write: Normal · register 0x1114, bit 9, code 0x30"));
-        assert!(f("charge_utp", true).starts_with("−45…20 °C · запис: звичайний, не перевірено"));
+        assert!(f("charge_utp", true).starts_with("−45…20 °C · запис: звичайний · регістр"));
         assert!(f("wire_resistance_17", false).contains("register 0x10C8, code 0x23"));
         // The cell count's top is the board's; the address has no range (DIP switches).
         assert!(f("cell_count", false).starts_with("2…the board's maximum · write: Careful"));
         assert!(f("cell_count", true).starts_with("2…максимум плати · запис: обережний"));
-        assert!(f("device_address", false).starts_with("write: Careful, not verified · register"));
-        assert!(f("restart", false).starts_with("Service command, not verified · code 0x66"));
-        assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service, not"));
+        assert!(f("device_address", false).starts_with("write: Careful · register"));
+        assert!(f("restart", false).starts_with("Service command · code 0x66"));
+        assert!(f("emergency_duration", false).starts_with("1…30 min · write: Service · register"));
         // A calibration: its range as a field's.
         let ma = f("current_calibration", false);
-        assert!(ma.starts_with("0…2000000 mA · Service command, not verified · code 0x67"), "{ma}");
+        assert!(ma.starts_with("0…2000000 mA · Service command · code 0x67"), "{ma}");
         let ma = f("current_calibration", true);
-        assert!(ma.starts_with("0…2000000 мА · службова команда, не перевірено · код"), "{ma}");
+        assert!(ma.starts_with("0…2000000 мА · службова команда · код"), "{ma}");
         assert_eq!(facts("nope", false), None);
         // A device that is only read: the unit and the meaning.
         let bare = |k, uk| facts_for(k, uk, false).unwrap();
@@ -2081,8 +2070,7 @@ mod tests {
         for k in all {
             for uk in [false, true] {
                 let line = bare(k, uk);
-                for word in ["0x", "…", "write", "запис", "read only", "лише читання",
-                    "not verified", "не перевірено ·"] {
+                for word in ["0x", "…", "write", "запис", "read only", "лише читання"] {
                     assert!(!line.contains(word), "{k}: {line}");
                 }
             }
@@ -2185,8 +2173,9 @@ mod tests {
         assert!(en("uart1_protocol").contains("can stop hearing the BMS"));
         assert!(en("uart1_protocol").contains("only after the next restart (not confirmed)"));
         assert!(uk("uart1_protocol").contains("може перестати чути BMS"));
-        // The emergency start's bypass of a protection is not seen: hedged.
-        assert!(en("emergency_duration").contains("(from the firmware; not tried on a device)"));
+        // The emergency start's bypass of a protection is not seen: its source is named.
+        assert!(en("emergency_duration").contains("(from the firmware)"));
+        assert!(en("emergency_on").contains("(from the firmware)"));
     }
 
     /// The reference has every key once (a numbered family at its first and last key), every

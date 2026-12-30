@@ -436,7 +436,7 @@ mod demo_tests {
                 all = drawn(&ctx, &mut app);
             }
             assert!(all.contains("meaning: seen on a device"), "the popup is open: {all}");
-            for word in ["code 0x04", "register 0x100C", "1.2…4.4 V", "not verified"] {
+            for word in ["code 0x04", "register 0x100C", "1.2…4.4 V"] {
                 assert_eq!(all.contains(word), writes, "{word}: {all}");
             }
         }

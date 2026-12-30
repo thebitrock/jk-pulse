@@ -16,6 +16,7 @@ egui_plot = "0.39.0"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
 tray-icon = { version = "0.29.0", default-features = false, features = ["ksni"] }
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [target.'cfg(windows)'.dependencies]
 # A double-clicked jkpulse.exe lets go of the console Windows opened for it (main.rs).

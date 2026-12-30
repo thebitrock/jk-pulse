@@ -43,7 +43,7 @@ paths:
   rule. The CLI turns the sign back into `-` (`plain`), as `get` prints it.
 - `parse` refuses a value that is not a whole number of steps (never rounded or clamped); a read-back is
   compared in whole steps (`Field::same`).
-- `verified: true` marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,
+- `verified: true` (a record for us, shown nowhere) marks a write whose encoding was exercised on the bench: 0x06, 0x13, 0x23, 0x2B, 0x30,
   0x37, 0xA2 (seven; a test pins the list). No command is verified: 0x6D, 0x6E, 0x6F and 0x70 answered "not supported" on
   V19.30 (an answer that exercises no encoding verifies nothing).
 - The clock: `CLOCK_EPOCH` = 1577808000 (2020-01-01 00:00 at UTC+8). On the bench unit the BMS clock

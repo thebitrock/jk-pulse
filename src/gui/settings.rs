@@ -647,9 +647,6 @@ fn input(
         let firmware = l.t("firmware range", "межа прошивки");
         line += &format!("{dot}{firmware} {}", l.shown(&range, ""));
     }
-    if !w.verified {
-        line += &format!("{dot}{}", l.t("not verified", "не перевірено"));
-    }
     note(ui, p, line, 13.5);
     if c.value.is_err() {
         let what = l.t("Not a value this field takes", "Таке значення не записати");

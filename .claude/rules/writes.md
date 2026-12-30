@@ -87,7 +87,7 @@ that pin them.
   the send gate goes by it, also after Close and whatever else was asked since. «Залишилось» is «—» then.
   While that edit is open it shows only a fresh reading, and the command's outcome says to wait for one
   before it says to check «Залишилось».
-- Every command shows "not verified" until verified on a device, and "not listed by this BMS" when the
+- A command shows "not listed by this BMS" when the
   command map lacks it (a warning, never a refusal). 0x6D and 0x70 stay offered (the user's decision,
   2026-12-21), behind the name and the tick; V19.30 answered "not supported" to both.
 - Calibration rows show the present reading beside the input (pack voltage mV, current mA, SOC, SOH,

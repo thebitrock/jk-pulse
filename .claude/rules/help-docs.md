@@ -13,12 +13,14 @@ paths:
   walks `FIELDS` and `COMMANDS` and fails on a missing or empty entry in either language.
 - Each text, a few plain sentences: what the value is, what changing it does to the battery, the range and
   unit, the default if known, what to watch out for. Under it the facts line (`facts_line`, also the docs'):
-  range and unit, the write guard, "not verified", the register address and the write code, and how sure
+  range and unit, the write guard, the register address and the write code, and how sure
   the meaning is.
 - `Sure`: Verified / Expected / Guessed. From the user's SolarStack article's `evidence` (seen → Verified,
   firmware → Expected, label → Guessed) and the jkbms docs' marks (✔ / ○ / ?); bench results of the
   sessions count as Verified for what they showed. A text never states more than its source: a guessed
   meaning is said to be not confirmed.
+- No visible text says "not verified", "not checked" or "not tried" (the user's wish, 2026-12-30): it names
+  its source instead ("from the firmware"), and never claims a test that was not made.
 - Sources, in order: the user's article on every JK setting (its source, read only:
   `~/Projects/SolarStack/src/content/blog/jk-bms-settings-data.ts`, `jk-bms-settings.tsx`, the per-field
   texts in `~/Projects/SolarStack/messages/{ua,en}/`, `jk-bms-charging-data.ts` / `.tsx`); then the jkbms

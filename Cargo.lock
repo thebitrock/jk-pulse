@@ -1551,11 +1551,12 @@ dependencies = [
 
 [[package]]
 name = "jkpulse"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "btleplug",
  "dbus",
  "eframe",
+ "egui",
  "egui_plot",
  "futures",
  "jiff",

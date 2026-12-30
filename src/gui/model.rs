@@ -200,13 +200,18 @@ pub fn older(info: &Frame) -> Option<String> {
     }
 }
 
-pub fn overview(t: &Frame, s: &Frame) -> Overview {
-    let amps = sent(t, "pack_current");
-    let flow = amps.map(|a| match a {
+/// Which way the pack runs, by its current: `None` when the BMS sends none.
+pub fn flow(t: &Frame) -> Option<Flow> {
+    sent(t, "pack_current").map(|a| match a {
         a if a.abs() <= 0.1 => Flow::Idle,
         a if a > 0.0 => Flow::Charging,
         _ => Flow::Discharging,
-    });
+    })
+}
+
+pub fn overview(t: &Frame, s: &Frame) -> Overview {
+    let flow = flow(t);
+    let amps = sent(t, "pack_current");
     let remaining_ah = sent(t, "remaining_capacity");
     let nominal_ah = sent(s, "nominal_capacity");
     // A worn battery is full below its setting. The JK app counts with the setting.

@@ -19,7 +19,7 @@ const SETTLED: Duration = Duration::from_secs(1);
 /// More of a file than this is not read: it is not one of ours.
 const LONGEST: u64 = 1 << 20;
 
-const HEAD: &str = "# What JK Pulse remembers: the language, the window, the batteries used.\n";
+const HEAD: &str = "# What JK Pulse remembers: the language, the window, the tray, the batteries used.\n";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Prefs {
@@ -28,6 +28,8 @@ pub struct Prefs {
     /// The window's size while it is not maximized, without the zoom.
     pub size: Option<[u32; 2]>,
     pub maximized: bool,
+    /// The tray icon is on.
+    pub tray: bool,
     /// With no RSSI: that is a search's.
     pub batteries: Vec<Found>,
 }
@@ -66,6 +68,7 @@ impl Prefs {
                     p.size = size.or(p.size);
                 }
                 "maximized" => p.maximized = rest == "yes",
+                "tray" => p.tray = rest == "yes",
                 "battery" => {
                     let new = battery(rest).filter(|b| p.batteries.iter().all(|x| x.id != b.id));
                     p.batteries.extend(new);
@@ -86,6 +89,9 @@ impl Prefs {
         }
         if self.maximized {
             t += "maximized yes\n";
+        }
+        if self.tray {
+            t += "tray yes\n";
         }
         for b in &self.batteries {
             let kind = if b.random { "random" } else { "public" };
@@ -230,7 +236,8 @@ pub(super) mod tests {
             found(" JK  Батарея 2 ", "AA:BB:CC:00:00:02", true),
             found("", "demo-3", false),
         ];
-        Prefs { lang: Some(Lang::Uk), size: Some([1100, 700]), maximized: true, batteries }
+        let (lang, size) = (Some(Lang::Uk), Some([1100, 700]));
+        Prefs { lang, size, maximized: true, tray: true, batteries }
     }
 
     /// What is written is read again, by way of the disk; what is not set stays so.

@@ -227,6 +227,14 @@ overwritten. `watch` makes it with the first row, so one that found no battery l
   `=A2/86400+DATE(1970,1,1)`, formatted as date and time. A sheet holds about a million rows, some
   four days of recording.
 
+### 🔋 Icon in the tray
+
+Switch it on at the foot of the **Devices** page. Point at the icon to see whether each connected
+battery is charging or discharging and its charge in percent; a red dot on it means a fault. Its menu
+opens the window and quits. On Windows a minimized window hides in the tray, and JK Pulse goes on
+there; on Linux and macOS it is minimized as usual. Some Linux desktops (GNOME) show tray icons only with
+an extension.
+
 ### 💾 What the window remembers
 
 The window opens in the language and the size it was left with, and lists the batteries used before
@@ -238,7 +246,7 @@ small text file on your computer:
 - **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
 
 In it: the language, once you have chosen one; the window's size and (not on macOS) whether it was
-maximized; and for each battery that was connected its Bluetooth name, its address (on macOS an id)
+maximized; whether the tray icon is on; and for each battery that was connected its Bluetooth name, its address (on macOS an id)
 and the address's type. No passcodes, no readings, no settings of the battery. The serial number is
 in it only if the battery's Bluetooth name holds it. On Linux and macOS only you can read the file.
 **Forget** beside a disconnected battery takes it out; delete the file while JK Pulse is closed to
@@ -485,6 +493,14 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
   `=A2/86400+DATE(1970;1;1)`, з форматом дати й часу. Аркуш уміщує близько мільйона рядків, це
   приблизно чотири доби запису.
 
+### 🔋 Значок у треї
+
+Вмикається внизу сторінки **Пристрої**. Наведіть курсор на значок, щоб побачити, заряджається чи
+розряджається кожна підключена батарея і скільки в ній відсотків; червона крапка на значку означає
+несправність. Меню значка відкриває вікно і завершує програму. У Windows згорнуте вікно ховається в
+трей, а JK Pulse працює далі; у Linux і macOS воно згортається як завжди. Деякі стільниці Linux
+(GNOME) показують значки в треї лише з розширенням.
+
 ### 💾 Що пам'ятає вікно
 
 Вікно відкривається тією мовою й того розміру, з якими його закрили, а на сторінці **Пристрої** вже є
@@ -495,7 +511,7 @@ jkpulse cmd NAME KEY [VALUE] [--confirm KEY] --service NAME
 - **Windows:** `%APPDATA%\jkpulse\remembered.txt`
 - **macOS:** `~/Library/Application Support/jkpulse/remembered.txt`
 
-У ньому: мова, якщо ви її вибирали; розмір вікна й (не на macOS) чи було воно розгорнуте; для кожної
+У ньому: мова, якщо ви її вибирали; розмір вікна й (не на macOS) чи було воно розгорнуте; чи ввімкнено значок у треї; для кожної
 батареї, яку ви підключали, — її назва в Bluetooth, адреса (на macOS — ідентифікатор) і тип адреси.
 Жодних паролів, показників чи налаштувань батареї. Серійний номер потрапляє туди, лише якщо він є в
 назві батареї в Bluetooth. На Linux і macOS прочитати файл можете лише ви. **Забути** поруч із

@@ -54,6 +54,16 @@ paths:
   asks for attention once and is not new after a reconnect; old readings (`Device::fresh`) raise nothing,
   and their fault is new once a fresh one has it. The window's title has "⚠" while a mark is there.
 
+## The tray (`tray.rs`)
+
+- `tray-icon` with its `ksni` backend: no GTK on Linux. Off at first; switched on at the foot of Devices.
+- `HIDES` is Windows only: Wayland cannot hide a window, a desktop without a tray would leave no way back,
+  and eframe does not tell on macOS that the window was minimized. Elsewhere Minimize only minimizes.
+- One `Tray` a run, shown or not: the crates keep the first event handlers they are given. An ask from the
+  icon goes through a channel and wakes the window (`request_repaint`).
+- `hint`: a number only from fresh readings; at most 127 UTF-16 units (Windows cuts there), faults first.
+- A test never runs `logic` with `tray_on`: it would put an icon into the computer's own tray.
+
 ## For a screen reader
 
 - What can be pressed or typed into has a name of its own on its page: `called(ui, name, |ui| …)` names the

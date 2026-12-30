@@ -21,6 +21,7 @@ mod status;
 #[cfg(all(test, debug_assertions))]
 mod testing;
 mod theme;
+mod tray;
 
 use bar::{Faults, link_words, rssi, signal};
 use edit::{Edit, Stage};
@@ -127,6 +128,12 @@ struct App {
     marked: bool,
     /// Attention was asked for, and the window had no focus since.
     asked: bool,
+    /// The icon in the tray is wanted (the Devices page; remembered).
+    tray_on: bool,
+    /// The icon, once it was wanted; `Err`: the system refused it, asked again when switched on.
+    tray: Option<Result<tray::Tray, ()>>,
+    /// The window is hidden, the icon alone is there (`tray::HIDES`).
+    hidden: bool,
     /// Why the last recording of this device could not start.
     record_error: Option<(usize, io::Error)>,
     /// `JKPULSE_SHOTS`' folder.
@@ -207,7 +214,7 @@ impl App {
         let saved = keeper.as_ref().map(|k| k.saved.clone()).unwrap_or_default();
         saved.batteries.into_iter().for_each(|b| hub.remember(b));
         let lang = saved.lang.unwrap_or_else(Lang::from_env);
-        App { keeper, ..App::with(lang, Page::Devices, hub, None) }
+        App { keeper, tray_on: saved.tray, ..App::with(lang, Page::Devices, hub, None) }
     }
 
     fn with(lang: Lang, page: Page, hub: Hub, cur: Option<usize>) -> App {
@@ -230,6 +237,9 @@ impl App {
             faults: Vec::new(),
             marked: false,
             asked: false,
+            tray_on: false,
+            tray: None,
+            hidden: false,
             record_error: None,
             #[cfg(debug_assertions)]
             shots: None,
@@ -275,6 +285,7 @@ impl App {
                 want.size = Some(size);
             }
         }
+        want.tray = self.tray_on;
         let known = self.hub.devices.iter().filter(|d| d.known);
         want.batteries = known.map(|d| Found { rssi: None, ..d.found.clone() }).collect();
         keeper.keep(want, Instant::now())
@@ -369,6 +380,12 @@ impl App {
             Some(Act::Show(i)) => {
                 if self.switch(i) {
                     self.page = Page::Overview;
+                }
+            }
+            Some(Act::Tray(on)) => {
+                self.tray_on = on;
+                if matches!(self.tray, Some(Err(()))) {
+                    self.tray = None;
                 }
             }
             None => {}
@@ -482,6 +499,40 @@ impl App {
         }
     }
 
+    /// The icon in the tray: put there or taken away, told what the batteries do, and its clicks
+    /// done. In `logic`: a hidden window's too.
+    fn trayed(&mut self, ctx: &egui::Context) {
+        use egui::ViewportCommand::{Close, Focus, Minimized, Visible};
+        if self.shooting() || (!self.tray_on && self.tray.is_none()) {
+            return;
+        }
+        let l = self.lang;
+        let tray = self.tray.get_or_insert_with(|| tray::Tray::new(ctx, l).ok_or(()));
+        let Ok(tray) = tray else { return };
+        tray.show(self.tray_on);
+        if self.tray_on {
+            let fault = self.hub.devices.iter().any(|d| !model::faults(d).is_empty());
+            tray.tell(l, tray::hint(l, &self.hub), fault);
+        }
+        let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+        if tray::hides(tray::HIDES, self.tray_on, minimized, self.hidden) {
+            self.hidden = true;
+            ctx.send_viewport_cmd(Visible(false));
+        }
+        while let Some(ask) = tray.ask() {
+            match ask {
+                tray::Ask::Open => {
+                    self.hidden = false;
+                    for c in [Visible(true), Minimized(false), Focus] {
+                        ctx.send_viewport_cmd(c);
+                    }
+                }
+                // As the window's own Close: `hold_close` may hold it.
+                tray::Ask::Quit => ctx.send_viewport_cmd(Close),
+            }
+        }
+    }
+
     /// The keys that scroll the page, while no text is typed: how many screens Page Down and Page
     /// Up ask for; Home and End go to `scroll`.
     fn scroll_keys(&mut self, ctx: &egui::Context) -> f32 {
@@ -533,7 +584,8 @@ impl App {
         }
         if self.page == Page::Devices {
             let wait = switch_wait(&self.edit, l);
-            let act = devices::show(ui, p, l, &self.hub, &self.search, self.cur, wait);
+            let (hub, search, tray) = (&self.hub, &self.search, self.tray_on);
+            let act = devices::show(ui, p, l, hub, search, self.cur, wait, tray);
             return self.on_devices(ui.ctx(), act.filter(|_| !self.shooting()));
         }
         let Some((i, d)) = self.cur.and_then(|i| Some((i, self.hub.devices.get(i)?))) else {
@@ -726,6 +778,7 @@ impl eframe::App for App {
         self.feed();
         self.see();
         self.raise(ctx);
+        self.trayed(ctx);
         self.hold_close(ctx);
         let waits = self.search.running() || self.save.is_some() || self.closing.is_some();
         if waits || self.hub.devices.iter().any(|d| d.state != LinkState::Off) {
@@ -1182,6 +1235,27 @@ mod tests {
         let mut app = two(LinkState::Off);
         app.on_devices(&ctx, Some(Act::Reconnect(0)));
         assert_eq!(app.cur, Some(0), "itself");
+    }
+
+    /// The checkbox of the tray, by a click, and what is remembered of it. `logic` is not run: it
+    /// would put an icon into this computer's tray.
+    #[test]
+    fn the_tray_is_switched_on_the_devices_page() {
+        let dir = prefs::tests::Temp::new("tray");
+        let open = || Some(Keeper::open(dir.file()).unwrap());
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let mut app = App::start(open(), demo_hub());
+        assert!(!app.tray_on, "off at first");
+        for on in [true, false] {
+            let all = drawn_at(&ctx, &mut app, 1600.0, vec![]);
+            let name = |t: &str| t.contains("tray") || t.contains("в трей") || t == "Значок у треї";
+            let at = all.iter().find(|(t, _)| name(t)).expect("the checkbox").1.center();
+            click_in(&ctx, &mut app, vec2(1280.0, 1600.0), at);
+            assert_eq!(app.tray_on, on);
+            app.on_exit(None);
+            assert_eq!(App::start(open(), demo_hub()).tray_on, on, "after a restart");
+        }
     }
 
     /// What goes into the file: the language only once it was chosen by hand, the size the window

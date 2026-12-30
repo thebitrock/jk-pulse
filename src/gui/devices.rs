@@ -5,6 +5,7 @@
 use super::i18n::Lang;
 use super::settings::{boxed, called, small};
 use super::theme::{GAP, Pal, bold, card, note, pill, primary, separator};
+use super::tray::HIDES;
 use super::{Faults, link_words, rssi, signal};
 use eframe::egui::{self, Align, Color32, Layout, RichText};
 use jkpulse::bt::{Found, SEPARATE_FFE1};
@@ -117,6 +118,8 @@ pub enum Act {
     Forget(usize),
     /// Make it the device the pages show.
     Show(usize),
+    /// The icon in the tray, on or off.
+    Tray(bool),
 }
 
 /// What the page says about a search's result: nothing when it found a BMS; for none found and
@@ -244,6 +247,7 @@ pub fn show(
     search: &Search,
     cur: Option<usize>,
     wait: Option<&str>,
+    tray: bool,
 ) -> Option<Act> {
     let mut act = None;
     if hub.devices.iter().any(|d| !d.forgotten) {
@@ -251,6 +255,29 @@ pub fn show(
         ui.add_space(GAP);
     }
     card(ui, p, |ui| nearby(ui, p, l, hub, search, &mut act));
+    ui.add_space(GAP);
+    let (name, what) = match HIDES {
+        true => (
+            l.t("Minimize to the tray", "Згортати в трей"),
+            l.t(
+                "The window hides and JK Pulse goes on; its icon tells the charge",
+                "Вікно ховається, а JK Pulse працює далі; заряд показує значок",
+            ),
+        ),
+        false => (
+            l.t("Icon in the tray", "Значок у треї"),
+            l.t(
+                "Point at it to see the charge. Some desktops show no tray icons",
+                "Наведіть на нього курсор, щоб побачити заряд. Деякі стільниці не показують \
+                 значків у треї",
+            ),
+        ),
+    };
+    let mut on = tray;
+    if ui.checkbox(&mut on, name).changed() {
+        act = Some(Act::Tray(on));
+    }
+    note(ui, p, what, 12.0);
     ui.add_space(GAP);
     about(ui, p, l);
     act

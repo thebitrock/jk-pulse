@@ -15,6 +15,7 @@ eframe = { version = "0.38.1", default-features = false, features = ["default_fo
 egui_plot = "0.39.0"
 rfd = "0.18.0"
 sys-locale = "0.3.2"
+jiff = { version = "1.1", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 
 [target.'cfg(windows)'.dependencies]
 # A double-clicked jkpulse.exe lets go of the console Windows opened for it (main.rs).

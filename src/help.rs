@@ -670,15 +670,15 @@ static TABLE: &[(&str, Help)] = &[
         "register-map 3 (0x1300); app inventory 2.2 (0x6C); bench 2026-12-21 (UTC+8 base)",
         "The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: \
          China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software \
-         can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as \
-         the base; the Device page and the command \"clock\" can set it to this PC's time. It \
-         stamps the event log.",
+         can leave another zone. The Status and Device pages show it in this PC's time zone, \
+         taking UTC+8 as the base; the Device page and the command \"clock\" can set it to this \
+         PC's time. It stamps the event log.",
         "Годинник BMS, у секундах від 2020-01-01 00:00 за часом того, хто виставляв його \
          останнім: за часом Китаю (UTC+8), як його ставить застосунок JK на телефоні (так \
          показав пристрій V19.30); інші програми можуть лишити інший пояс. Сторінки «Стан» і \
-         «Пристрій» показують його в UTC, беручи за основу UTC+8; виставити його за часом цього \
-         ПК можна на сторінці «Пристрій» або командою «clock». Він позначає часом записи журналу \
-         подій.")),
+         «Пристрій» показують його в часовому поясі цього ПК, беручи за основу UTC+8; \
+         виставити його за часом цього ПК можна на сторінці «Пристрій» або командою \
+         «clock». Він позначає часом записи журналу подій.")),
     ("system_ticks", h(V, "register-map 3 (0x12F0)",
         "A tick counter of the BMS's controller, in seconds (it counts tenths of a second). A \
          service value.",

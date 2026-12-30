@@ -22,7 +22,7 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame) {
             let last = i + 1 == rows.len();
             // The clock reads as a time here, so its label is the Device page's.
             let label = match f.key {
-                "rtc" => ("BMS clock, UTC", "Годинник BMS, UTC"),
+                "rtc" => ("BMS clock", "Годинник BMS"),
                 _ => f.label,
             };
             help::row(ui, p, l, l.t(label.0, label.1), f.key, last, |ui| {

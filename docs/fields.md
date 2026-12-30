@@ -1341,7 +1341,7 @@ The smart-sleep countdown, in seconds (the Status page shows days, hours and min
 
 `rtc`
 
-The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Status and Device pages show it in UTC, taking UTC+8 as the base; the Device page and the command "clock" can set it to this PC's time. It stamps the event log.
+The BMS's clock, in seconds since 2020-01-01 00:00 in the zone of whoever set it last: China time (UTC+8) as the JK phone app sets it (seen on a V19.30 unit); other software can leave another zone. The Status and Device pages show it in this PC's time zone, taking UTC+8 as the base; the Device page and the command "clock" can set it to this PC's time. It stamps the event log.
 
 <sub>unit s · read only · register 0x1300 · meaning: seen on a device</sub>
 

@@ -1,8 +1,8 @@
 //! What the Overview, Cells and Status pages show, as plain data computed from the frames. No
 //! egui in here: the V19.30 vectors test it.
 
+use super::device::local;
 use super::i18n::{Lang, signed};
-use super::device::utc;
 use jkpulse::fields::{Block, CLOCK_EPOCH, FIELDS, Field, Value, field};
 use jkpulse::frame::Frame;
 use jkpulse::hub::{Device, LinkState};
@@ -366,7 +366,7 @@ pub fn status_rows(t: &Frame, l: Lang) -> Vec<(&'static Field, String)> {
         ("run_time" | "sleep_time_left", Value::Num(n)) => {
             l.dur(Duration::from_secs_f64(n.max(0.0)))
         }
-        ("rtc", Value::Num(n)) => utc(n as i64 + CLOCK_EPOCH as i64),
+        ("rtc", Value::Num(n)) => local(n as i64 + CLOCK_EPOCH as i64),
         _ => value_of(l, f, t),
     };
     rows.filter(|f| t.reports(f)).map(|f| (f, shown(f))).collect()
@@ -783,7 +783,8 @@ mod tests {
         assert_eq!(row(T, Lang::Uk, "pack_voltage"), "53.229 В");
         let t = with(T, "run_time", &1_133_293u32.to_le_bytes());
         assert_eq!(row(&t, Lang::Uk, "run_time"), "13 д 2 год");
-        assert_eq!(row(T, Lang::En, "rtc"), "2026-12-20 09:57:13");
+        // In this PC's time zone (the vector's clock: raw 219952633).
+        assert_eq!(row(T, Lang::En, "rtc"), local(219_952_633 + CLOCK_EPOCH as i64));
         assert_eq!(row(T, Lang::En, "startup_flag"), "1");
         let t = with(T, "alarms", &(1u32 << 4 | 1 << 13).to_le_bytes());
         assert_eq!(row(&t, Lang::En, "alarms"), "Fully charged, Discharge over-current");

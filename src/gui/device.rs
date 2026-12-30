@@ -16,6 +16,8 @@ use super::settings::{
 };
 use super::theme::{GAP, Pal, bold, card, columns, note, row, value};
 use eframe::egui::{self, RichText};
+use jiff::Timestamp;
+use jiff::tz::TimeZone;
 use jkpulse::fields::{CLOCK_EPOCH, FIELDS, Field, Value, command, field};
 use jkpulse::frame::Frame;
 use jkpulse::hub::{Hub, LinkState};
@@ -92,6 +94,25 @@ pub fn utc(t: i64) -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60)
+}
+
+/// Unix time `t` in `zone` as "YYYY-MM-DD hh:mm:ss UTC±h[:mm]": the offset in force at `t`,
+/// the time shifted by it. Just "UTC" for no offset or no zone (the system did not tell).
+pub fn local_in(t: i64, zone: Option<&TimeZone>) -> String {
+    let at = |z: &TimeZone| Some(z.to_offset(Timestamp::from_second(t).ok()?).seconds());
+    let offset = zone.and_then(at).unwrap_or(0);
+    let (sign, a) = (if offset < 0 { '\u{2212}' } else { '+' }, offset.unsigned_abs());
+    let name = match (a / 3600, a % 3600 / 60) {
+        (0, 0) => "UTC".into(),
+        (h, 0) => format!("UTC{sign}{h}"),
+        (h, m) => format!("UTC{sign}{h}:{m:02}"),
+    };
+    format!("{} {name}", utc(t + i64::from(offset)))
+}
+
+/// `local_in` in this PC's time zone.
+pub fn local(t: i64) -> String {
+    local_in(t, TimeZone::try_system().ok().as_ref())
 }
 
 /// The drift in words: who is ahead, by how much.
@@ -323,29 +344,29 @@ fn editable(ui: &mut egui::Ui, cx: &mut Cx, f: &'static Field, last: bool) {
     }
 }
 
-/// The BMS's clock and this PC's (UTC), the drift between them (from the last telemetry, as it
-/// came: it does not grow while the link is down; `rtc` `None`: the BMS does not send its clock,
-/// so this PC's alone) and Sync: the `clock` command, now (no value to type here).
+/// The BMS's clock and this PC's, both in this PC's time zone, the drift between them (from
+/// the last telemetry, as it came: it does not grow while the link is down; `rtc` `None`: the BMS
+/// does not send its clock, so this PC's alone) and Sync: the `clock` command, now (no value to
+/// type here).
 fn clock(ui: &mut egui::Ui, cx: &mut Cx, s: &Frame, rtc: Option<Option<(u32, Duration)>>) {
     let (p, l, i) = (cx.p, cx.l, cx.i);
     ui.label(RichText::new(l.t("Clock", "Годинник")).size(16.0).family(bold()).color(p.text));
     let now = crate::unix_now();
     let pc = |ui: &mut egui::Ui, last| {
-        row(ui, p, l.t("This PC, UTC", "Цей ПК, UTC"), last, |ui| {
-            value(ui, p, utc(now as i64));
+        row(ui, p, l.t("This PC", "Цей ПК"), last, |ui| {
+            value(ui, p, local(now as i64));
         });
     };
     if let Some(rtc) = rtc {
-        // What the UTC rows rest on (the app's clock value: unix time − 1577808000).
         let base = l.t(
-            "The BMS counts from 2020-01-01 in UTC+8",
-            "BMS рахує час від 2020-01-01 за UTC+8",
+            "The BMS keeps its time in UTC+8; here it is shown in this PC's time zone",
+            "BMS зберігає час за UTC+8; тут його показано в часовому поясі цього ПК",
         );
         note(ui, p, base, 12.5);
         ui.add_space(4.0);
         let drift = rtc.map(|(raw, age)| drift(raw, (now - age.as_secs_f64()).round() as i64));
-        let bms = drift.map_or_else(|| "—".into(), |d| utc(now as i64 + d));
-        help::row(ui, p, l, l.t("BMS, UTC", "BMS, UTC"), "rtc", false, |ui| {
+        let bms = drift.map_or_else(|| "—".into(), |d| local(now as i64 + d));
+        help::row(ui, p, l, l.t("BMS", "BMS"), "rtc", false, |ui| {
             value(ui, p, bms);
         });
         pc(ui, false);
@@ -470,6 +491,34 @@ mod tests {
         assert_eq!(utc(951_782_400), "2000-02-29 00:00:00");
     }
 
+    /// Kyiv's zone by its POSIX rule, so the test does not depend on this machine's zone.
+    const KYIV: &str = "EET-2EEST,M3.5.0/3,M10.5.0/4";
+
+    #[test]
+    fn local_in_a_fixed_zone() {
+        let kyiv = TimeZone::posix(KYIV).expect("a POSIX zone");
+        // 2026-12-30 15:14:19 UTC, standard time.
+        assert_eq!(local_in(1_798_643_659, Some(&kyiv)), "2026-12-30 17:14:19 UTC+2");
+        // 2026-07-15 12:00:00 UTC, daylight time.
+        assert_eq!(local_in(1_784_116_800, Some(&kyiv)), "2026-07-15 15:00:00 UTC+3");
+        let ist = TimeZone::posix("IST-5:30").expect("a POSIX zone");
+        assert_eq!(local_in(1_798_643_659, Some(&ist)), "2026-12-30 20:44:19 UTC+5:30");
+        let west = TimeZone::posix("NMT3:30").expect("a POSIX zone");
+        assert_eq!(local_in(1_798_643_659, Some(&west)), "2026-12-30 11:44:19 UTC\u{2212}3:30");
+        let zero = TimeZone::posix("UTC0").expect("a POSIX zone");
+        assert_eq!(local_in(1_798_643_659, Some(&zero)), "2026-12-30 15:14:19 UTC");
+        assert_eq!(local_in(1_798_643_659, None), "2026-12-30 15:14:19 UTC");
+    }
+
+    /// A clock of u32::MAX seconds: no panic, in a fixed zone and in this PC's.
+    #[test]
+    fn local_of_the_largest_clock() {
+        let kyiv = TimeZone::posix(KYIV).expect("a POSIX zone");
+        let t = u32::MAX as i64 + CLOCK_EPOCH as i64;
+        assert!(!local_in(t, Some(&kyiv)).is_empty());
+        assert!(!local(t).is_empty());
+    }
+
     #[test]
     fn drift_in_words() {
         assert_eq!(drift_text(Lang::En, 0), "none");
@@ -500,7 +549,7 @@ mod demo_tests {
             let mut app = App::with(Lang::En, Page::Device, hub, Some(0));
             let all = drawn(&ctx, &mut app);
             assert_eq!(all.lines().any(|t| t == "Clock"), clock, "{name}: {all}");
-            assert_eq!(all.contains("This PC, UTC"), clock, "{name}: {all}");
+            assert_eq!(all.lines().any(|t| t == "This PC"), clock, "{name}: {all}");
             assert_eq!(all.contains(ISSUES), address, "{name}: {all}");
         }
     }

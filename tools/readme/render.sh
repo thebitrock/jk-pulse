@@ -28,9 +28,9 @@ shot() {
 for l in en uk; do
     mkdir -p "$out/$l"
     # Only the `show-` shots: charging, no fault (`showcase_telemetry` in src/gui/shots.rs).
-    # The hero: the Overview (charging, balancing; its cards only) in front of the Cells, dark.
+    # The hero: the Overview (charging, balancing; its cards only) in front of the Charts, dark.
     shot "show-overview-light-$l" 880x400 "$tmp/front.png"
-    shot "show-cells-dark-$l" 800x500 "$tmp/back.png"
+    shot "show-charts-dark-$l" 800x500 "$tmp/back.png"
     sed -e "s|class=\"LANG\"|class=\"$l\"|" -e "s|\"FRONT\"|\"file://$tmp/front.png\"|" \
         -e "s|\"BACK\"|\"file://$tmp/back.png\"|" tools/readme/hero.html > "$tmp/hero.html"
     google-chrome --headless=new --no-first-run --user-data-dir="$tmp/chrome" \
@@ -39,7 +39,7 @@ for l in en uk; do
         --screenshot="$tmp/hero.png" "file://$tmp/hero.html" 2>/dev/null
     magick "$tmp/hero.png" -strip -define png:compression-level=9 "$out/hero-$l.png"
 
-    # Light and dark: two pages that fill the window (the Cells page leaves a third empty).
+    # Light and dark: two pages that fill the window.
     shot "show-edit-settings-light-$l" 1280x800 "$out/$l/light.png"
     shot "show-device-dark-$l" 1280x800 "$out/$l/dark.png"
 
@@ -47,7 +47,7 @@ for l in en uk; do
     # the last entry's duration, so the last file is listed twice.
     : > "$tmp/list.txt"
     n=0
-    for s in overview cells status edit-settings device svc-right-service charts two-devices; do
+    for s in overview status edit-settings device svc-right-service charts two-devices; do
         n=$((n + 1))
         shot "show-$s-light-$l" 1280x800 "$tmp/$n.png"
         printf "file '%s'\nduration 2.5\n" "$tmp/$n.png" >> "$tmp/list.txt"

@@ -173,7 +173,7 @@ pub static CHARGE_STAGES: &[Name] =
 /// §1.5: the balancing marker goes on the highest cell at 1, on the lowest at 2); 3 from
 /// `capabilities.md`, frame 02 `equStatus` (the client's "ON" for 1, 2 and 3 alike). The
 /// register map (§3, 0x12A6) words 1 and 2 otherwise ("charging cells", "discharging cells").
-/// Not confirmed on a device. The Cells page and the Overview read it from here
+/// Not confirmed on a device. The Overview reads it from here
 /// (`gui::model::Balance`).
 pub static BALANCE_STATES: &[Name] = &[
     (0, "Off", "Вимкнено"),

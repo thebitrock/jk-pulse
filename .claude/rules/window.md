@@ -15,10 +15,10 @@ paths:
   the older devices). A test goes into the file of the page or part it tests; only one over several pages
   goes into `mod.rs`.
   Pages:
-  Пристрої / Devices (`devices.rs`), Огляд / Overview (`overview.rs`), Комірки / Cells (`cells.rs`),
+  Пристрої / Devices (`devices.rs`), Огляд / Overview (`overview.rs`; its card of cells `cells.rs`),
   Стан / Status (`status.rs`), Налаштування / Settings (`settings.rs`), Пристрій / Device (`device.rs`),
   Сервіс / Service (`service.rs`), Графіки / Charts (`charts.rs`). The write path is `writes.md`.
-- `model.rs`: what Overview, Cells and Status show, as plain data with no egui, tested on the V19.30
+- `model.rs`: what Overview and Status show, as plain data with no egui, tested on the V19.30
   vectors. Keep page logic there and the page files thin.
 - The window never waits on Bluetooth: the search runs on its own thread, connections on the hub's; the
   window repaints at least every 250 ms while a device is connected. It starts on Devices when nothing is
@@ -91,7 +91,7 @@ paths:
   at rest, under the mouse and with the focus: a new kind of button gets a test with it.
 - A stop of the focus is what can be pressed or typed into, each with a name. `Sense::click()` and `drag()`
   take the focus too: a surface that is only dragged takes `Sense::DRAG` (the title bar, the resize bands).
-  Things that do the same are one stop (the Overview's small cell chart, its value and «›»).
+  Things that do the same are one stop.
 - The window buttons are drawn after the page, in the room `top_bar` keeps for them: the focus goes in the
   order of drawing, and Close was once the second stop.
 - `App::ui`: Page Down, Page Up, Home and End scroll the page unless a text field has the focus; the page follows
@@ -105,14 +105,15 @@ An older BMS and an older firmware send only a part of the field table; the rest
 
 - The pages take a `Frame`, not its bytes: only a frame knows what the device sends (`Frame::reports`), and
   one made of bytes reports everything. Ask before showing a value, with `model.rs`'s `sent`; plain `num` is
-  for what every protocol sends (the Cells page, pinned by a test).
+  for what every protocol sends (the cells, pinned by a test).
 - Settings, Status, Device, Service: no row for such a field, no tab or card without rows; the note of a
   group's rules (`fields::rules`) names the links there are. The Overview of a BMS keeps its rows and has
   «—»: `None` in `model::Overview` is "not sent", and `Some(None)` of a temperature is a sensor that is not
   connected ("NA"). No alarm word is not "no alarms", and an OVP that is not sent gives no "likely LFP".
 - A device that sends no charge level (JK04) has another Overview, with no «—»: the large number is the
   difference between the cells, beside it whether it balances and which way, under it the pack voltage, the
-  average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`). Charts
+  average cell and the balance current; right the highest and the lowest cell (`spread`, `extremes`); its card
+  of cells has no line of the spread, the average and the extremes. Charts
   need no rule of their own: the hub's history has NaN for what is not sent, and a plot without a value is
   not drawn.
 - The highest and the lowest cell are found among the voltages shown (`values::extremes`, `watch` too), not
@@ -123,7 +124,7 @@ An older BMS and an older firmware send only a part of the field table; the rest
   the BMS measured; not sent or 0, with the setting (`Overview::full_ah`). The JK app counts with the
   setting. The line with the rated capacity is always the setting.
 - The balancer at rest reads «Balancer off» when `balancer_enable` is 0, else "idle"
-  (`model::Cells::balancer_off`): both Overviews and Cells take it from there. What the device does
+  (`model::Cells::balancer_off`): both Overviews take it from there. What the device does
   wins over its switch, and without the settings, or the field in them, it is "idle".
 - The model's line (Overview, Device) names an older protocol: «JK02_24S», «JK04» (`model::older`); nothing for
   the usual one.
@@ -146,6 +147,8 @@ An older BMS and an older firmware send only a part of the field table; the rest
   (white; dark in the dark theme). egui's selection fill stays its own: the accent was unreadable behind
   selected text. The chart axes' `label_spacing` is one number, not egui_plot's range: it
   fades the numbers inside the range (`no_text_of_the_charts_is_faded`).
+- The cells are on the Overview, under the charge, not on a page of their own (a user's wish, 2027-01-02):
+  rows of 28 px, in two columns from `cells::TWO_COLUMNS` on, one below it (the 900 px window).
 - Corner radii, nested (the user, 2026-12-21): cards 12, tabs and buttons 8, pills / chips / small buttons
   6; the own frame's window buttons stay round.
 - A tab never changes size or text position when selected, hovered, pressed or focused: every tab reserves
@@ -211,8 +214,12 @@ The search lasts up to 12 s; Connect or Reconnect stops it. An empty search expl
 takes one connection at a time (close the JK phone app), then distance and `bluetoothd` (`scan_message`).
 Several devices can be connected; Show makes one current, and so does Connect when the one shown is off
 (`App::connected`; a write that waits holds the page). Two devices with the same name get a
-distinguishing tail (their `device_name`, else the end of the id). The RSSI shown is the search's, greyed
-with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
+distinguishing tail (their `device_name`, else the end of the id). A device whose scan heard no name is
+shown by its model from the Info frame, in the bar, on this page and in the tray (`devices::names`); a
+scan row of a battery known from before takes its stored name, else its model (`nearby_name`). A scan
+itself carries no model: a battery never connected is "Unnamed battery" (`UNNAMED`) until it is, and under
+the rows stands how to learn its model and where to give it a name (`CONNECT_IT`, `NAME_IT`; the JK app renames with the same 0x9B). The RSSI shown is the
+search's, greyed with "at the search" on hover. Under a device's row, the last failed connect in words («Не вдалося
 підключитися: …»): a passing failure muted with the transport's own English text; a lasting one (the hub
 gave up: the device is Disconnected, Connect tries again) red, a sentence of ours in both languages
 (`failure`; the two-FFE1 case, matched on `bt::SEPARATE_FFE1` as `LOST` is, macOS only now, says it

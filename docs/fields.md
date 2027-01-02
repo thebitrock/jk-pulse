@@ -4,7 +4,7 @@
 
 > Generated from `src/help.rs` by `JKPULSE_WRITE_DOCS=1 cargo test docs_are_current`; do not edit by hand.
 
-The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the text the window shows behind the "i" button by its label (`jkpulse keys KEY` prints it too). The entries follow the window's pages: the Settings page by group, then Status, Cells, Device, and the commands of the Service page. A numbered family such as `cell_01` … `cell_32` has one entry; the register in its small line is its first key's.
+The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the text the window shows behind the "i" button by its label (`jkpulse keys KEY` prints it too). The entries follow the window's pages: the Settings page by group, then Status, the cells of the Overview, Device, and the commands of the Service page. A numbered family such as `cell_01` … `cell_32` has one entry; the register in its small line is its first key's.
 
 An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 some readings and settings, firmware 10 and older and the active balancers more still. JK Pulse shows only what the device sends: [which devices send what](devices.md).
 
@@ -21,7 +21,7 @@ An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 1
 
 - **Settings**: [Basic](#settings-basic) · [Active Balancer](#settings-active-balancer) · [Voltage](#settings-voltage) · [Current](#settings-current) · [Temperature](#settings-temperature) · [Short Circuit](#settings-short-circuit) · [Heating](#settings-heating) · [Alarm and Emergency](#settings-alarm-and-emergency) · [Smart Sleep](#settings-smart-sleep) · [Data and Communication](#settings-data-and-communication) · [Charge Control](#settings-charge-control) · [Factory](#settings-factory) · [Wire Resistance](#settings-wire-resistance)
 - [Status](#status)
-- [Cells](#cells)
+- [Overview: Cells](#overview-cells)
 - [Device](#device)
 - [Service: Commands](#service-commands)
 
@@ -1561,7 +1561,7 @@ By the JK app's label, the current of balancing between packs in parallel, in A 
 
 <sub>unit A · read only · register 0x1314 · meaning: not confirmed</sub>
 
-## <a id="cells"></a>Cells
+## <a id="overview-cells"></a>Overview: Cells
 
 ### Cell voltage
 
@@ -1575,7 +1575,7 @@ The voltage of one cell, as the BMS measures it on that cell's balance lead. Slo
 
 `cell_mask`
 
-Which cell slots hold a cell, as cell numbers counted from 1: bit n set means cell n + 1 is present. The Cells page shows only the cells listed here. Read only.
+Which cell slots hold a cell, as cell numbers counted from 1: bit n set means cell n + 1 is present. The Overview shows only the cells listed here. Read only.
 
 <sub>read only · register 0x1240 · meaning: seen on a device</sub>
 
@@ -1583,7 +1583,7 @@ Which cell slots hold a cell, as cell numbers counted from 1: bit n set means ce
 
 `cell_average`
 
-The average of the cell voltages, as the BMS computes it, in V. The Cells page draws each cell's bar as its difference from this average.
+The average of the cell voltages, as the BMS computes it, in V. The Overview draws each cell's bar as its difference from this average.
 
 <sub>unit V · read only · register 0x1244 · meaning: seen on a device</sub>
 
@@ -1623,7 +1623,7 @@ The resistance of one cell's balance lead (the thin sense wire from the BMS to t
 
 `lead_resistance_alarms`
 
-Which balance leads the BMS reports as over its resistance limit, by cell number counted from 1: bit n is the lead of cell n + 1. A set bit also sets alarm bit 0, "Balance-wire resistance abnormal". The Cells page highlights those resistances; check the crimp and the connector of a flagged lead.
+Which balance leads the BMS reports as over its resistance limit, by cell number counted from 1: bit n is the lead of cell n + 1. A set bit also sets alarm bit 0, "Balance-wire resistance abnormal". The Overview highlights those resistances; check the crimp and the connector of a flagged lead.
 
 <sub>read only · register 0x128C · meaning: seen on a device</sub>
 

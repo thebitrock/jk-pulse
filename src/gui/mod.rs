@@ -45,7 +45,6 @@ use theme::{Pal, TabSize, bold, note};
 pub enum Page {
     Devices,
     Overview,
-    Cells,
     Status,
     Settings,
     Device,
@@ -54,10 +53,9 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 8] = [
+    const ALL: [Page; 7] = [
         Page::Devices,
         Page::Overview,
-        Page::Cells,
         Page::Status,
         Page::Settings,
         Page::Device,
@@ -69,7 +67,6 @@ impl Page {
         match self {
             Page::Devices => l.t("Devices", "Пристрої"),
             Page::Overview => l.t("Overview", "Огляд"),
-            Page::Cells => l.t("Cells", "Комірки"),
             Page::Status => l.t("Status", "Стан"),
             Page::Settings => l.t("Settings", "Налаштування"),
             Page::Device => l.t("Device", "Пристрій"),
@@ -618,12 +615,7 @@ impl App {
         let d = &self.hub.devices[i];
         let (t, s) = (d.telemetry.as_ref(), d.settings.as_ref());
         match (self.page, t, s) {
-            (Page::Overview, Some(t), Some(s)) => {
-                if overview::show(ui, p, l, t, s, d.info.as_ref()) {
-                    self.page = Page::Cells;
-                }
-            }
-            (Page::Cells, Some(t), _) => cells::show(ui, p, l, t, s),
+            (Page::Overview, Some(t), Some(s)) => overview::show(ui, p, l, t, s, d.info.as_ref()),
             (Page::Status, Some(t), _) => status::show(ui, p, l, t),
             _ => waiting(ui, p, l, d),
         }
@@ -944,7 +936,7 @@ mod tests {
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(900.0, 600.0));
         let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
         let mut app = App::with(Lang::En, Page::Overview, demo_hub(), Some(0));
-        let readouts = [Page::Overview, Page::Cells, Page::Status];
+        let readouts = [Page::Overview, Page::Status];
         let frames = [Some(*TELEMETRY), Some(busy_telemetry()), Some(drain_telemetry())];
         for (i, t) in frames.into_iter().chain([Some(odd), Some(none), None]).enumerate() {
             app.hub.devices[0].telemetry = t.map(Into::into);
@@ -1915,7 +1907,9 @@ mod tests {
         for lang in [Lang::Uk, Lang::En] {
             let mut app = App::with(lang, Page::Devices, demo_hub2(), Some(0));
             app.hub.record(0, Some(&dir.join(format!("{lang:?}.csv")))).unwrap();
-            for scan in [Scan::Idle, Scan::Running, Scan::Found, Scan::Nothing, Scan::Failed] {
+            for scan in
+                [Scan::Idle, Scan::Running, Scan::Found, Scan::Nameless, Scan::Nothing, Scan::Failed]
+            {
                 app.search = scan.search();
                 for s in states.iter().chain([&LinkState::Off]) {
                     app.hub.devices[1].state = s.clone();
@@ -2029,8 +2023,7 @@ mod tests {
                 let absent: Vec<_> = fields(&app, false).iter().map(label).collect();
                 let mut seen = Vec::new();
                 // The Overview's rows are its own: `overview_has_a_dash_for_what_is_not_sent`.
-                for page in [Page::Cells, Page::Status, Page::Settings, Page::Device, Page::Service]
-                {
+                for page in [Page::Status, Page::Settings, Page::Device, Page::Service] {
                     app.page = page;
                     let groups: Vec<_> = match page {
                         Page::Settings => settings::groups().collect(),
@@ -2051,7 +2044,7 @@ mod tests {
                         None => panic!("{name}: no settings"),
                     };
                     let jkpulse::fields::Value::Num(cells) = cells else { panic!() };
-                    // Not rows by their label: the Cells page's own, the wires past the last
+                    // Not rows by their label: the Overview's cells, the wires past the last
                     // cell and the lists of protocols a port allows.
                     let n = f.key.strip_prefix("wire_resistance_").and_then(|n| n.parse().ok());
                     let own = f.block == Block::Telemetry && f.group == "Cells"
@@ -2064,8 +2057,8 @@ mod tests {
         }
     }
 
-    /// A balancer switched off reads off, not idle, on both Overviews and on Cells; one that works
-    /// all the same reads as working. Without the settings Cells cannot tell, and says idle.
+    /// A balancer switched off reads off, not idle, on both Overviews; one that works all the
+    /// same reads as working.
     #[test]
     fn a_balancer_switched_off_is_not_idle() {
         let ctx = egui::Context::default();
@@ -2075,40 +2068,20 @@ mod tests {
             assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
             assert!(!all.lines().any(|t| t == not), "{not:?}: {all}");
         };
-        type Case = (fn() -> Hub, Page, [&'static str; 2], [&'static str; 2]);
-        let cases: [Case; 6] = [
-            (balancer_off_hub, Page::Overview, ["Balancer off", "Балансир вимкнено"],
+        type Case = (fn() -> Hub, [&'static str; 2], [&'static str; 2]);
+        let cases: [Case; 4] = [
+            (balancer_off_hub, ["Balancer off", "Балансир вимкнено"],
                 ["Balancer idle", "Балансир у спокої"]),
-            (balancer_off_hub, Page::Cells, ["off", "вимкнено"], ["idle", "у спокої"]),
-            (|| balancer_doing(0, false), Page::Overview, ["Balancer off", "Балансир вимкнено"],
+            (|| balancer_doing(0, false), ["Balancer off", "Балансир вимкнено"],
                 ["Balancer idle", "Балансир у спокої"]),
-            (demo_hub, Page::Overview, ["Balancer idle", "Балансир у спокої"],
+            (demo_hub, ["Balancer idle", "Балансир у спокої"],
                 ["Balancer off", "Балансир вимкнено"]),
-            (demo_hub, Page::Cells, ["idle", "у спокої"], ["off", "вимкнено"]),
-            (|| balancer_doing(1, false), Page::Overview, ["Balancing", "Балансує"],
+            (|| balancer_doing(1, false), ["Balancing", "Балансує"],
                 ["Balancer off", "Балансир вимкнено"]),
         ];
-        for (hub, page, want, not) in cases {
+        for (hub, want, not) in cases {
             for (i, lang) in [Lang::En, Lang::Uk].into_iter().enumerate() {
-                has(&mut App::with(lang, page, hub(), Some(0)), want[i], not[i]);
-            }
-        }
-        let mut hub = balancer_off_hub();
-        hub.devices[0].settings = None;
-        has(&mut App::with(Lang::En, Page::Cells, hub, Some(0)), "idle", "off");
-    }
-
-    /// The balance current has one sign and unit on the balancer's Overview and on Cells; the
-    /// large number of that Overview has its name.
-    #[test]
-    fn balance_current_reads_alike_on_every_page() {
-        let ctx = egui::Context::default();
-        theme::setup_fonts(&ctx);
-        for (page, name) in [(Page::Overview, "Cell difference"), (Page::Cells, "Balancer")] {
-            let mut app = App::with(Lang::En, page, balancer_hub(), Some(0));
-            let all = drawn(&ctx, &mut app);
-            for want in ["\u{2212}2.60 A", name] {
-                assert!(all.lines().any(|t| t == want), "{page:?}, no {want:?}: {all}");
+                has(&mut App::with(lang, Page::Overview, hub(), Some(0)), want[i], not[i]);
             }
         }
     }
@@ -2382,7 +2355,7 @@ mod tests {
     /// The field reference names the window's pages as the window does (`help::PAGES`).
     #[test]
     fn reference_names_the_windows_pages() {
-        let pages = [Page::Settings, Page::Status, Page::Cells, Page::Device, Page::Service];
+        let pages = [Page::Settings, Page::Status, Page::Overview, Page::Device, Page::Service];
         let titles = |l| pages.map(|p| p.title(l));
         assert_eq!(jkpulse::help::PAGES.map(|n| n.0), titles(Lang::En));
         assert_eq!(jkpulse::help::PAGES.map(|n| n.1), titles(Lang::Uk));

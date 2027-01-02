@@ -36,7 +36,7 @@ paths:
 A small «i» after every field's and command's label; a click opens the help by the label, a click outside or
 Esc closes it, another «i» takes over, and it closes when its page is left. Hover and the accessible name:
 «Докладніше: <label>» / "More: <label>". It must not change a row's height or the tab measure. A passcode's
-help never shows a value. Composite Overview / Cells rows show their main field's help only.
+help never shows a value. Composite Overview rows show their main field's help only.
 
 ## `docs/`
 

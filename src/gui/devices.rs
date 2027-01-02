@@ -215,26 +215,65 @@ pub(super) fn apart(items: &[(&str, &str, Option<&str>)]) -> Vec<String> {
     items.iter().map(tail).collect()
 }
 
-/// The hub's devices as the bar and this page name them (`apart`), "(no name)" for none.
+/// The text of `key` in `info`, if there and not empty.
+fn info_text(info: Option<&[u8; 300]>, key: &str) -> Option<String> {
+    let f = field(key)?;
+    match f.read(info?) {
+        Value::Text(t) if !t.is_empty() => Some(t),
+        _ => None,
+    }
+}
+
+/// The hub's devices as the bar and this page name them (`apart`). A device whose scan heard
+/// no name is shown by its model, from its Info frame, instead of `UNNAMED`: a scan carries
+/// no model, so this is the first name the device itself gives. With no Info frame yet, or
+/// no model in it, `UNNAMED` stands.
 pub(super) fn names(l: Lang, hub: &Hub) -> Vec<String> {
-    let own = |info: Option<&[u8; 300]>| match field("device_name")?.read(info?) {
-        Value::Text(t) => Some(t),
-        Value::Num(_) => None,
-    };
-    let owns: Vec<Option<String>> = hub.devices.iter().map(|d| own(d.info.as_deref())).collect();
+    let owns: Vec<Option<String>> =
+        hub.devices.iter().map(|d| info_text(d.info.as_deref(), "device_name")).collect();
     // A forgotten one is not shown: it is nobody's twin.
-    let items: Vec<_> = (hub.devices.iter().zip(&owns))
-        .map(|(d, o)| {
-            let name = if d.forgotten { "" } else { named(l, &d.found) };
-            (name, d.found.id.as_str(), o.as_deref())
-        })
+    let labels: Vec<String> = hub
+        .devices
+        .iter()
+        .map(|d| if d.forgotten { String::new() } else { shown_name(l, d) })
+        .collect();
+    let items: Vec<_> = hub
+        .devices
+        .iter()
+        .zip(&labels)
+        .zip(&owns)
+        .map(|((d, n), o)| (n.as_str(), d.found.id.as_str(), o.as_deref()))
         .collect();
     apart(&items)
 }
 
-/// A device's advertised name, "(no name)" for none.
-fn named<'a>(l: Lang, f: &'a Found) -> &'a str {
-    if f.name.is_empty() { l.t("(no name)", "(без назви)") } else { &f.name }
+/// What a battery is called while neither its name nor its model is known.
+const UNNAMED: (&str, &str) = ("Unnamed battery", "Батарея без назви");
+
+/// A hub device's name as shown: its advertised name, else its model from the Info frame,
+/// else `UNNAMED`.
+fn shown_name(l: Lang, d: &Device) -> String {
+    if !d.found.name.is_empty() {
+        return d.found.name.clone();
+    }
+    info_text(d.info.as_deref(), "model").unwrap_or_else(|| l.t(UNNAMED.0, UNNAMED.1).into())
+}
+
+/// A scan's `f` as shown in "Batteries nearby": its advertised name, else the name or the
+/// model a battery of this id already has from an earlier connection, else `UNNAMED`.
+fn nearby_name(l: Lang, hub: &Hub, f: &Found) -> String {
+    if !f.name.is_empty() {
+        return f.name.clone();
+    }
+    if let Some(d) = hub.devices.iter().find(|d| d.found.id == f.id) {
+        if !d.found.name.is_empty() {
+            return d.found.name.clone();
+        }
+        if let Some(model) = info_text(d.info.as_deref(), "model") {
+            return model;
+        }
+    }
+    l.t(UNNAMED.0, UNNAMED.1).into()
 }
 
 /// The page: the devices connected (if any), then the search and what it found. `wait`: why
@@ -569,7 +608,9 @@ fn nearby(
         }
     }
     let found = search.found();
-    let items: Vec<_> = found.iter().map(|f| (named(l, f), f.id.as_str(), None)).collect();
+    let labels: Vec<String> = found.iter().map(|f| nearby_name(l, hub, f)).collect();
+    let items: Vec<_> =
+        found.iter().zip(&labels).map(|(f, n)| (n.as_str(), f.id.as_str(), None)).collect();
     let names = apart(&items);
     for (n, f) in found.iter().enumerate() {
         device_row(ui, p, l, (f, &names[n], None, false), |ui| {
@@ -591,7 +632,33 @@ fn nearby(
             separator(ui, p);
         }
     }
+    // Below the rows: nothing moves under the pointer.
+    let named = |f: &Found| !f.name.is_empty();
+    let known = |f: &Found| hub.devices.iter().any(|d| d.found.id == f.id && named(&d.found));
+    if found.iter().any(|f| !named(f) && !known(f)) {
+        ui.add_space(6.0);
+        // Connected, it is shown by its model already.
+        if labels.iter().any(|n| n == l.t(UNNAMED.0, UNNAMED.1)) {
+            note(ui, p, l.t(CONNECT_IT.0, CONNECT_IT.1), 13.0);
+        }
+        note(ui, p, l.t(NAME_IT.0, NAME_IT.1), 13.0);
+    }
 }
+
+/// Under the search's rows while one is of a battery without a name: how to learn which it is,
+/// and where to give it a name.
+const CONNECT_IT: (&str, &str) = (
+    "Not sure which battery it is? Press Connect: its name or model will appear instead of \
+     \"Unnamed battery\".",
+    "Не впевнені, що це за батарея? Натисніть «Підключити», і замість «Батарея без назви» \
+     з'явиться її назва або модель.",
+);
+const NAME_IT: (&str, &str) = (
+    "To give it a name of your own, connect and change \"Bluetooth name\" on the Device page. The \
+     JK app can do it too.",
+    "Щоб дати їй власну назву, підключіться та змініть «Назва Bluetooth» на сторінці \
+     «Пристрій». Це можна зробити і в застосунку JK.",
+);
 
 #[cfg(test)]
 mod tests {
@@ -757,6 +824,58 @@ mod demo_tests {
     use super::*;
     use crate::gui::prefs::tests::Temp;
     use crate::gui::testing::*;
+
+    /// A device whose scan heard no name is shown by its model (from the Info frame) in the
+    /// bar, on this page and in the tray, not by `UNNAMED`; with no Info frame yet, or no
+    /// model in it, `UNNAMED` stands. A scan row of a battery known from before takes its
+    /// stored name, else its model.
+    #[test]
+    fn an_unnamed_device_is_shown_by_its_model() {
+        let mut hub = demo_hub();
+        hub.devices[0].found.name = String::new();
+        assert_eq!(names(Lang::En, &hub), ["JK-PB2A16S20P"]);
+        assert_eq!(names(Lang::Uk, &hub), ["JK-PB2A16S20P"], "the model is the device's own");
+        assert_eq!(
+            crate::gui::tray::hint(Lang::Uk, &hub).split(':').next(),
+            Some("JK-PB2A16S20P")
+        );
+        let scan = Found { name: String::new(), id: "demo".into(), rssi: Some(-83), random: false };
+        assert_eq!(nearby_name(Lang::Uk, &hub, &scan), "JK-PB2A16S20P");
+        hub.devices[0].found.name = "JK-STORED".into();
+        assert_eq!(nearby_name(Lang::Uk, &hub, &scan), "JK-STORED");
+        hub.devices[0].info = None;
+        hub.devices[0].found.name = String::new();
+        assert_eq!(names(Lang::En, &hub), [UNNAMED.0]);
+        assert_eq!(names(Lang::Uk, &hub), [UNNAMED.1]);
+        assert_eq!(nearby_name(Lang::En, &hub, &scan), UNNAMED.0);
+    }
+
+    /// Where to give a battery a name stands under what the search found while one has none: not
+    /// when each has its own, nor for one whose name is known from before.
+    #[test]
+    fn a_found_battery_without_a_name_says_where_to_give_it_one() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts(&ctx);
+        let texts = [(Lang::En, NAME_IT.0, CONNECT_IT.0), (Lang::Uk, NAME_IT.1, CONNECT_IT.1)];
+        for (lang, want, first) in texts {
+            let mut app = App::with(lang, Page::Devices, demo_hub(), Some(0));
+            let mut says = |scan: Scan| {
+                app.search = scan.search();
+                let all = drawn(&ctx, &mut app);
+                assert_eq!(all.contains(want), all.contains(first), "both or none: {all}");
+                all.contains(want)
+            };
+            assert!(says(Scan::Nameless), "one without a name");
+            assert!(!says(Scan::Found), "each has a name");
+            let mut known = demo_found();
+            known.name.clear();
+            app.search = Search::Done(Ok(vec![known]));
+            assert!(!drawn(&ctx, &mut app).contains(want), "its name is known from before");
+            app.hub.devices[0].found.name.clear();
+            let all = drawn(&ctx, &mut app);
+            assert!(all.contains(want) && !all.contains(first), "shown by its model: {all}");
+        }
+    }
 
     /// Connect stops a running search and makes the device current only when none is, or the one
     /// that is is off (`connect_shows_the_battery_beside_one_that_is_off`); Disconnect turns it

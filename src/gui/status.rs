@@ -1,5 +1,5 @@
 //! The Status page: every set bit of the alarm words in words, with the release countdowns, on
-//! top; then every telemetry field the BMS sends and the Cells page does not show (the app's
+//! top; then every telemetry field the BMS sends and the Overview's cells do not show (the app's
 //! status tab).
 
 use super::help;

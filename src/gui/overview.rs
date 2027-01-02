@@ -1,8 +1,9 @@
-//! The Overview page as the approved mock-up: the SOC card and the temperatures left; cells,
-//! capacity, switches, charge stage, cycles and alarms right, the model line below them. A device
-//! that sends no charge level (a JK04 balancer) has a page of its own: how far its cells are apart
-//! and what it does about it.
+//! The Overview page: the SOC card and the cells (`cells`) left; capacity, switches, charge stage,
+//! cycles and alarms right, the temperatures and the model line below them. A device that sends no
+//! charge level (a JK04 balancer) has a page of its own: how far its cells are apart and what it
+//! does about it.
 
+use super::cells;
 use super::help;
 use super::i18n::{Lang, signed};
 use super::model::{self, Balance, Cell, Cells, Flow, Overview};
@@ -10,43 +11,35 @@ use super::theme::{
     self, GAP, Pal, big_value, bold, card, note, pill, separator, two_cols, value,
 };
 use eframe::egui::{
-    self, Align, Color32, CursorIcon, FontFamily, FontId, Label, Layout, Margin, Rect, RichText,
+    self, Align, Color32, FontFamily, FontId, Layout, Margin, Rect, RichText,
     Sense, Stroke, StrokeKind, pos2, vec2,
 };
 use jkpulse::frame::Frame;
 
-/// The page for the telemetry `t`, the settings `s` and the device info (once read); true when
-/// the cells row was clicked: the window then shows the Cells page.
-pub fn show(
-    ui: &mut egui::Ui,
-    p: Pal,
-    l: Lang,
-    t: &Frame,
-    s: &Frame,
-    info: Option<&Frame>,
-) -> bool {
+/// The page for the telemetry `t`, the settings `s` and the device info (once read).
+pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: &Frame, info: Option<&Frame>) {
     let (o, c) = (model::overview(t, s), model::cells(t, Some(s)));
-    let mut to_cells = false;
-    let left = |ui: &mut egui::Ui| match o.soc {
-        Some(percent) => {
-            card(ui, p, |ui| soc(ui, p, l, &o, percent));
-            ui.add_space(GAP);
-            card(ui, p, |ui| temps(ui, p, l, &o));
-        }
-        None => card(ui, p, |ui| spread(ui, p, l, &o, &c)),
-    };
-    let right = |ui: &mut egui::Ui| {
-        card(ui, p, |ui| {
-            to_cells = match o.soc {
-                Some(_) => state(ui, p, l, &o, &c),
-                None => extremes(ui, p, l, &c),
-            }
+    let left = |ui: &mut egui::Ui| {
+        card(ui, p, |ui| match o.soc {
+            Some(percent) => soc(ui, p, l, &o, percent),
+            None => spread(ui, p, l, &o, &c),
         });
         ui.add_space(GAP);
+        card(ui, p, |ui| cells::show(ui, p, l, &c, o.soc.is_some()));
+    };
+    let right = |ui: &mut egui::Ui| {
+        if o.soc.is_some() {
+            card(ui, p, |ui| state(ui, p, l, &o, &c));
+            ui.add_space(GAP);
+            card(ui, p, |ui| temps(ui, p, l, &o));
+            ui.add_space(GAP);
+        } else if !c.cells.is_empty() {
+            card(ui, p, |ui| extremes(ui, p, l, &c));
+            ui.add_space(GAP);
+        }
         card(ui, p, |ui| about(ui, p, l, &o, info));
     };
     two_cols(ui, 0.58, left, right);
-    to_cells
 }
 
 /// A reading in words, or the dash of one this BMS does not send: never a 0.
@@ -120,23 +113,20 @@ fn spread(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     });
 }
 
-/// A balancer's second card: the cells as bars, the highest and the lowest one (no rows
-/// without cells); true when the cells row was clicked.
-fn extremes(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) -> bool {
+/// A balancer's second card: the highest and the lowest cell.
+fn extremes(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     let of = |f: fn(&Cell) -> bool| c.cells.iter().find(|x| f(x));
     let rows = [
         (l.t("Highest cell", "Найвища комірка"), "cell_max_index", of(|x| x.is_max)),
         (l.t("Lowest cell", "Найнижча комірка"), "cell_min_index", of(|x| x.is_min)),
     ];
     let rows: Vec<_> = rows.into_iter().filter_map(|(n, key, x)| Some((n, key, x?))).collect();
-    let go = cells_row(ui, p, l, c, rows.is_empty(), false);
     for (i, (name, key, x)) in rows.iter().enumerate() {
         help::row(ui, p, l, name, key, i + 1 == rows.len(), |ui| {
             let n = format!("{}{} · {:.3} {}", l.t("#", "№"), x.n, x.volts, l.unit("V"));
             value(ui, p, n);
         });
     }
-    go
 }
 
 /// SOC, the flow and the time to full or empty under it, the battery, V / A / W.
@@ -202,34 +192,8 @@ fn temps(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview) {
     });
 }
 
-/// The cells row: the bars, the difference, «›», one button to the Cells page; true when clicked.
-/// `more`: its «i», which a balancer's page has above, by the difference itself.
-fn cells_row(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, last: bool, more: bool) -> bool {
-    let mut go = false;
-    let help = |ui: &mut egui::Ui| match more {
-        true => help::button(ui, p, l, "cell_delta"),
-        false => {}
-    };
-    theme::row_after(ui, p, l.t("Cells", "Комірки"), last, help, |ui| {
-        let parts = ui.scope(|ui| {
-            ui.add(Label::new(RichText::new("›").size(18.0).color(p.muted)).selectable(false));
-            value(ui, p, format!("{:.0} {}", c.spread_mv, l.unit("mV")));
-            mini_cells(ui, p, c);
-        });
-        // Over its parts, a little wider than they are: the line round it touches none.
-        let rect = parts.response.rect.expand2(vec2(6.0, 1.0));
-        let r = ui.interact(rect, ui.unique_id().with("to cells"), Sense::click());
-        let name = l.t("Open the Cells page", "Відкрити сторінку «Комірки»");
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
-        theme::outline(ui, p, &r, theme::R_SMALL);
-        go = r.on_hover_cursor(CursorIcon::PointingHand).clicked();
-    });
-    go
-}
-
-/// The right card's rows; true when the cells row was clicked.
-fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
-    let go = cells_row(ui, p, l, c, false, true);
+/// The right card's rows.
+fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     help::row(ui, p, l, l.t("Capacity", "Ємність"), "remaining_capacity", false, |ui| {
         let (of, ah) = (l.t("of", "з"), l.unit("Ah"));
         let n = |v| or_dash(v, |n: f64| format!("{n:.1}"));
@@ -276,7 +240,6 @@ fn state(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) -> bool {
             ui.label(RichText::new(text).size(13.5).color(p.warn));
         });
     }
-    go
 }
 
 /// The switches row's «i»: the charge MOS, the first of its pills.
@@ -365,23 +328,6 @@ fn switches(ui: &mut egui::Ui, p: Pal, l: Lang, o: &Overview, c: &Cells) {
     separator(ui, p);
 }
 
-/// The cells as small bars: up for above the average (orange), down for below (blue).
-fn mini_cells(ui: &mut egui::Ui, p: Pal, c: &Cells) {
-    let w = c.cells.len() as f32 * 4.0;
-    let (r, _) = ui.allocate_exact_size(vec2(w, 16.0), Sense::hover());
-    for (i, x) in c.cells.iter().enumerate() {
-        let h = 6.0 + (x.dev_mv as f32 * 4.0).clamp(-5.0, 9.0);
-        let col = match x.dev_mv {
-            d if d > 0.0 => p.hi,
-            d if d < 0.0 => p.lo,
-            _ => p.border,
-        };
-        let left = r.left() + i as f32 * 4.0;
-        let bar = Rect::from_min_max(pos2(left, r.bottom() - h), pos2(left + 2.5, r.bottom()));
-        ui.painter().rect_filled(bar, 0, col);
-    }
-}
-
 /// "Cells 16", «16 комірок»: the word follows the number in Ukrainian.
 fn cell_count(l: Lang, n: u32) -> String {
     let word = match (n % 10, n % 100) {
@@ -436,17 +382,6 @@ mod tests {
         assert_eq!(cell_count(Lang::En, 1), "Cells 1");
     }
 
-    /// The cells row's chart, difference and «›» are one button, which shows the mouse and the
-    /// keyboard's focus; the row's other stop is its «i».
-    #[test]
-    fn the_small_cell_chart_is_one_button() {
-        let c = model::cells(&(*TELEMETRY).into(), None);
-        let n = each_shows_mouse_and_focus("the cells row", |ui, p| {
-            cells_row(ui, p, Lang::En, &c, true, true);
-        });
-        assert_eq!(n, 2);
-    }
-
     /// The Overview has «—» for a reading that is not sent, and says nothing of it elsewhere:
     /// no "none" for alarms, no "likely" LFP, no 0 of a capacity.
     #[test]
@@ -498,6 +433,7 @@ mod tests {
         ] {
             assert!(all.lines().any(|t| t == want), "no {want:?}: {all}");
         }
+        assert!(all.lines().any(|t| t == "Cell difference"), "the large number's name: {all}");
         let battery = ["%", "Current", "Power", "Temperatures", "Switches", "Capacity", "Alarms"];
         assert!(!all.lines().any(|t| battery.contains(&t)), "{all}");
         app.lang = Lang::Uk;

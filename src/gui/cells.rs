@@ -1,34 +1,39 @@
-//! The Cells page as the approved mock-up: four tiles, then each cell's deviation from the
-//! average as a bar about a centre line, its lead's resistance, and the explanation below.
+//! The Overview's card of cells: the spread, the average, the lowest and highest cells; then each
+//! cell's deviation from the average as a bar about a centre line, its lead's resistance, and the
+//! explanation below.
 
 use super::help;
 use super::i18n::{Lang, signed};
-use super::model::{self, Balance, Cell, Cells};
-use super::theme::{self, Pal, bold, card, note};
-use eframe::egui::{
-    self, FontFamily, Label, Margin, Rect, RichText, Sense, Shape, Stroke, pos2, vec2,
-};
-use jkpulse::frame::Frame;
+use super::model::{Balance, Cell, Cells};
+use super::theme::{Pal, big_value, bold, note};
+use eframe::egui::{self, FontFamily, Label, Rect, RichText, Sense, Shape, Stroke, pos2, vec2};
 
-/// The page for the telemetry `t` and the settings `s` (once read).
-pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
-    let c = model::cells(t, s);
+/// The card's width from which the cells stand in two columns: narrower, the bars would be stubs.
+const TWO_COLUMNS: f32 = 540.0;
+
+/// The card's content. `summary`: the line of the spread, the average and the extremes, which a
+/// balancer's page has in its other cards.
+pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, summary: bool) {
+    let title = RichText::new(l.t("Cells", "Комірки")).size(16.0).family(bold());
+    ui.label(title.color(p.text));
+    ui.add_space(6.0);
     if c.cells.is_empty() {
         note(ui, p, l.t("The BMS reports no cells.", "BMS не повідомляє про жодну комірку."), 14.5);
         return;
     }
-    tiles(ui, p, l, &c);
-    ui.add_space(12.0);
-    card(ui, p, |ui| {
-        // Two columns, the first half of the cells left (8 and 8 for 16).
-        let rows = c.cells.len().div_ceil(2);
-        ui.columns(2, |cols| {
-            for (col, half) in cols.iter_mut().zip(c.cells.chunks(rows)) {
-                for x in half {
-                    cell(col, p, l, &c, x);
-                }
+    if summary {
+        values(ui, p, l, c);
+        ui.add_space(8.0);
+    }
+    let cols = if ui.available_width() < TWO_COLUMNS { 1 } else { 2 };
+    // The first half of the cells left (8 and 8 for 16).
+    let rows = c.cells.len().div_ceil(cols);
+    ui.columns(cols, |cols| {
+        for (col, part) in cols.iter_mut().zip(c.cells.chunks(rows)) {
+            for x in part {
+                cell(col, p, l, c, x);
             }
-        });
+        }
     });
     ui.add_space(6.0);
     let mut text = format!(
@@ -61,7 +66,7 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
     note(ui, p, text, 12.5);
     // The help of what the rows show: they have no labels of their own.
     ui.horizontal_wrapped(|ui| {
-        for key in ["cell_01", "lead_resistance_01", "lead_resistance_alarms"] {
+        for key in ["cell_01", "lead_resistance_01", "lead_resistance_alarms", "balance_state"] {
             let f = jkpulse::fields::field(key).expect("in the table");
             note(ui, p, l.t(f.label.0, f.label.1), 12.5);
             help::button(ui, p, l, key);
@@ -70,41 +75,23 @@ pub fn show(ui: &mut egui::Ui, p: Pal, l: Lang, t: &Frame, s: Option<&Frame>) {
     });
 }
 
-/// Spread, average, the lowest and highest cells, the balancer.
-fn tiles(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
+/// The spread, the average, the lowest and highest cells, each with the «i» of its field.
+fn values(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells) {
     // "№n" ("#n" in English) of the cell `f` picks.
     let no = |f: fn(&Cell) -> bool| match c.cells.iter().find(|x| f(x)) {
         Some(x) => format!("{}{}", l.t("#", "№"), x.n),
         None => "—".into(),
     };
-    let balancer = if c.balancing {
-        c.balance_amps(l)
-    } else if c.balancer_off {
-        l.t("off", "вимкнено").into()
-    } else {
-        l.t("idle", "у спокої").into()
-    };
     let min_max = format!("{} / {}", no(|x| x.is_min), no(|x| x.is_max));
-    // Each with the «i» of the field it shows.
-    let tiles = [
+    let all = [
         (l.t("Spread", "Розкид"), "cell_delta", format!("{:.0} {}", c.spread_mv, l.unit("mV"))),
         (l.t("Average", "Середнє"), "cell_average", format!("{:.3} {}", c.avg, l.unit("V"))),
         (l.t("Min / max", "Мін / макс"), "cell_min_index", min_max),
-        (l.t("Balancer", "Балансир"), "balance_state", balancer),
     ];
-    ui.columns(4, |cols| {
-        for (col, (label, key, v)) in cols.iter_mut().zip(tiles) {
-            let tile = egui::Frame::new().fill(p.card).stroke(Stroke::new(1.0, p.border));
-            let tile = tile.corner_radius(theme::R_CARD);
-            tile.inner_margin(Margin::symmetric(12, 10)).show(col, |ui| {
-                ui.set_width(ui.available_width());
-                // Not justified as the columns are: the name's rect is its text's, the «i» by it.
-                ui.vertical(|ui| {
-                    let r = ui.label(RichText::new(label).size(13.0).color(p.muted));
-                    help::beside(ui, p, l, key, &r);
-                    ui.label(RichText::new(v).size(18.0).family(bold()).color(p.text));
-                });
-            });
+    ui.columns(3, |cols| {
+        let room = help::SIZE + cols[0].spacing().item_spacing.x;
+        for (ui, (name, key, v)) in cols.iter_mut().zip(all) {
+            big_value(ui, p, name, v, room, |ui, r| help::beside(ui, p, l, key, r));
         }
     });
 }
@@ -117,7 +104,7 @@ fn cell(ui: &mut egui::Ui, p: Pal, l: Lang, c: &Cells, x: &Cell) {
         _ => p.text,
     };
     ui.horizontal(|ui| {
-        ui.set_min_height(34.0);
+        ui.set_min_height(28.0);
         let n = RichText::new(x.n.to_string()).size(13.0);
         let n = n.color(if color == p.text { p.muted } else { color });
         // The mark takes the mock-up's 8 px gap between the number and the voltage (the gap

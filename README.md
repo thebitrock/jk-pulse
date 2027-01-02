@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/img/readme/hero-en.png" alt="JK Pulse: the Overview page of the window, a battery charging, in front of the Cells page in the dark theme" width="100%">
+  <img src="docs/img/readme/hero-en.png" alt="JK Pulse: the Overview page of the window, a battery charging, in front of the Charts page in the dark theme" width="100%">
 </p>
 
 <h3 align="center">Your JK BMS on your computer, over Bluetooth<br>Ваша JK BMS на комп'ютері, через Bluetooth</h3>
@@ -64,10 +64,10 @@ firmware 10 and older and JK's active balancers, but only reads them;
 
 ### 🖥️ Every page
 
-<p align="center"><img src="docs/img/readme/pages-en.gif" width="820" alt="The window's pages in turn: Overview, Cells, Status, Settings with a guarded edit, Device, Service with a command waiting for the device's name, Charts and Devices"></p>
+<p align="center"><img src="docs/img/readme/pages-en.gif" width="820" alt="The window's pages in turn: Overview, Status, Settings with a guarded edit, Device, Service with a command waiting for the device's name, Charts and Devices"></p>
 
-**Overview** for a glance: the charge, the current and the time to full, the switches, the alarms.
-**Cells**: each cell's deviation from the average and its balance wire. **Status**: every reading
+**Overview** for a glance: the charge, the current and the time to full, the switches, the alarms,
+each cell's deviation from the average and its balance wire. **Status**: every reading
 and every alarm in words. **Settings** in the BMS's groups, each change checked against the
 firmware's range, the voltage chain and the order of the temperature limits before it goes.
 **Device**: names, passcodes (masked), the BMS's clock against your PC's. **Service**: the BMS's
@@ -298,7 +298,7 @@ crates, fonts and (on Linux) libdbus the program is built from, written by `tool
 ## Українська
 
 <p align="center">
-  <img src="docs/img/readme/hero-uk.png" alt="JK Pulse: сторінка «Огляд» вікна, батарея заряджається, перед сторінкою «Комірки» в темній темі" width="100%">
+  <img src="docs/img/readme/hero-uk.png" alt="JK Pulse: сторінка «Огляд» вікна, батарея заряджається, перед сторінкою «Графіки» в темній темі" width="100%">
 </p>
 
 **JK Pulse** з'єднується з **BMS JK** через Bluetooth LE, той самий зв'язок, що й у застосунку
@@ -324,10 +324,10 @@ JK на телефоні, і показує все, що вона повідом
 
 ### 🖥️ Усі сторінки
 
-<p align="center"><img src="docs/img/readme/pages-uk.gif" width="820" alt="Сторінки вікна по черзі: «Огляд», «Комірки», «Стан», «Налаштування» із захищеною зміною, «Пристрій», «Сервіс» з командою, що чекає на назву пристрою, «Графіки» й «Пристрої»"></p>
+<p align="center"><img src="docs/img/readme/pages-uk.gif" width="820" alt="Сторінки вікна по черзі: «Огляд», «Стан», «Налаштування» із захищеною зміною, «Пристрій», «Сервіс» з командою, що чекає на назву пристрою, «Графіки» й «Пристрої»"></p>
 
-**Огляд** з першого погляду: заряд, струм і час до повного заряду, ключі, тривоги. **Комірки**:
-відхилення кожної від середнього та її балансувальний дріт. **Стан**: кожен показник і кожна
+**Огляд** з першого погляду: заряд, струм і час до повного заряду, ключі, тривоги,
+відхилення кожної комірки від середнього та її балансувальний дріт. **Стан**: кожен показник і кожна
 тривога словами. **Налаштування** в групах BMS; кожну зміну перед записом звіряють із межами
 прошивки, ланцюжком напруг і порядком температурних порогів. **Пристрій**: назви, паролі
 (приховані), годинник BMS проти годинника комп'ютера. **Сервіс**: команди BMS (потрібна її назва).

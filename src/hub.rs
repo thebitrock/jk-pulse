@@ -457,6 +457,17 @@ impl Device {
         {
             self.found.name = n;
         }
+        // A scan that heard no name (the module advertises none, or BlueZ missed it) is repaired
+        // by the Info frame's Bluetooth name, as a search's name repairs an empty one in
+        // `connect`: the window, the tray and the Service confirmation then have the name the
+        // module set. With no Bluetooth name in the frame either, the name stays empty and
+        // `devices::names` shows the model instead of "(no name)".
+        if f[4] == 3 && self.found.name.is_empty() {
+            let name = bt_name(&f);
+            if !name.is_empty() {
+                self.found.name = name;
+            }
+        }
         let t = f[4];
         if self.keep(f) {
             self.frames_seen += 1;
@@ -1794,6 +1805,23 @@ mod tests {
         tx.send(event(with_name(b"JK-NEWER"), Instant::now())).unwrap();
         hub.poll(Instant::now());
         assert_eq!(hub.devices[0].found.name, "JK-NEW-01");
+    }
+
+    /// A scan that heard no name is repaired by the Info frame's Bluetooth name (the module
+    /// advertises none, or BlueZ missed it): the window and the tray then have the name the
+    /// module set. No Bluetooth name in the frame either, and the name stays empty, for the
+    /// window to show the model instead.
+    #[test]
+    fn an_empty_name_is_repaired_by_the_info_frame() {
+        let (mut hub, tx) = fed();
+        hub.devices[0].found.name = String::new();
+        tx.send(event(info_named(b"JK-NEW"), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "JK-NEW");
+        hub.devices[0].found.name = String::new();
+        tx.send(event(info_named(b""), Instant::now())).unwrap();
+        hub.poll(Instant::now());
+        assert_eq!(hub.devices[0].found.name, "", "no name in the frame either");
     }
 
     /// The Info vector with Bluetooth name `name`.

@@ -260,7 +260,7 @@ pub fn overview(t: &Frame, s: &Frame) -> Overview {
 }
 
 /// The cells the mask names. Every protocol sends what is read of the telemetry here (the test
-/// `every_protocol_sends_what_the_cells_page_reads`). The settings, once read, say whether the
+/// `every_protocol_sends_what_the_cells_read`). The settings, once read, say whether the
 /// balancer is switched on.
 pub fn cells(t: &Frame, s: Option<&Frame>) -> Cells {
     let mask = num(t, "cell_mask") as u32;
@@ -364,7 +364,7 @@ pub fn faults(d: &Device) -> Vec<Alarm> {
 
 /// The telemetry fields this BMS sends, in table order with their values as the Status page shows
 /// them (`value_of`, the uptime and the time to sleep in days, hours and minutes, the BMS's clock
-/// as the Device page writes it), without the `Cells` group: the Cells page shows those.
+/// as the Device page writes it), without the `Cells` group: the Overview shows those.
 pub fn status_rows(t: &Frame, l: Lang) -> Vec<(&'static Field, String)> {
     let rows = FIELDS.iter().filter(|f| f.block == Block::Telemetry && f.group != "Cells");
     let shown = |f: &Field| match (f.key, f.read(t)) {
@@ -589,7 +589,7 @@ mod tests {
         assert!(cells(&t).cells.iter().all(|c| !c.lead_fault));
     }
 
-    /// The Cells page and the Overview read 0x12A6 as the library names it, for every named
+    /// The Overview reads 0x12A6 as the library names it, for every named
     /// state (I2 of the Task 11 review).
     #[test]
     fn balance_follows_the_library() {
@@ -825,10 +825,10 @@ mod demo_tests {
         assert_eq!(of(|x| x.is_min), [(first(3.279).unwrap(), 3.279)]);
     }
 
-    /// What the Cells page reads (`model::cells`) is sent by every protocol, for the cells there
+    /// What the card of cells reads (`model::cells`) is sent by every protocol, for the cells there
     /// are: no 0 there that is not a reading. 24 cells are drawn of a device that has 24.
     #[test]
-    fn every_protocol_sends_what_the_cells_page_reads() {
+    fn every_protocol_sends_what_the_cells_read() {
         for (name, hub) in older_hubs() {
             let t = hub.devices[0].telemetry.as_ref().unwrap();
             let all = model::cells(t, None);

@@ -20,8 +20,8 @@ included: keep them out of the README.
 
 | File | From | Size |
 |---|---|---|
-| `hero-{en,uk}.png` | `hero.html`: `show-overview-light` (its top: the cards) in front of `show-cells-dark`, headless Chrome | 1600 × 870 |
-| `pages-{en,uk}.gif` | `show-` Overview, Cells, Status, Settings (`edit-`), Device, Service (`svc-right-`), Charts, Devices (`two-`), light, 2.5 s each, one palette (`palettegen=stats_mode=full`, `paletteuse=dither=none`) | 1280 × 800 |
+| `hero-{en,uk}.png` | `hero.html`: `show-overview-light` (its top: the cards) in front of `show-charts-dark`, headless Chrome | 1600 × 870 |
+| `pages-{en,uk}.gif` | `show-` Overview, Status, Settings (`edit-`), Device, Service (`svc-right-`), Charts, Devices (`two-`), light, 2.5 s each, one palette (`palettegen=stats_mode=full`, `paletteuse=dither=none`) | 1280 × 800 |
 | `{en,uk}/light.png` | `show-edit-settings-light` (a Careful edit with its warning) | 1280 × 800 |
 | `{en,uk}/dark.png` | `show-device-dark` (a page that fills the window, as the light one does) | 1280 × 800 |
 

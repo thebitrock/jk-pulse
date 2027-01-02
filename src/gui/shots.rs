@@ -141,6 +141,8 @@ pub(super) enum Scan {
     Running,
     /// Three BMSes, the demo device first.
     Found,
+    /// The same three, the last without a name.
+    Nameless,
     /// Nothing found.
     Nothing,
     /// No adapter.
@@ -156,7 +158,10 @@ impl Scan {
             rssi: Some(-91),
             random: false,
         };
-        let near = vec![demo_found(), other_found(), third];
+        let mut near = vec![demo_found(), other_found(), third];
+        if self == Scan::Nameless {
+            near[2].name.clear();
+        }
         let now = Instant::now();
         match self {
             Scan::Idle => Search::Idle,
@@ -166,7 +171,7 @@ impl Scan {
                 since: now.checked_sub(Duration::from_secs(4)).unwrap_or(now),
                 heard: near[..1].to_vec(),
             },
-            Scan::Found => Search::Done(Ok(near)),
+            Scan::Found | Scan::Nameless => Search::Done(Ok(near)),
             Scan::Nothing => Search::Done(Ok(vec![])),
             Scan::Failed => Search::Done(Err(io::Error::other("no Bluetooth adapter"))),
         }
@@ -493,7 +498,7 @@ fn shot_list() -> Vec<Shot> {
     }
     let empty = shot("empty-", Page::Overview, Light, Lang::Uk, Vector, Align::Min, false);
     v.push(Shot { device: false, ..empty });
-    let readouts = [Page::Overview, Page::Cells, Page::Status];
+    let readouts = [Page::Overview, Page::Status];
     // The widest chip, in the widest bar (Ukrainian): the tabs must stay on one row.
     let long = shot("long-name-", Page::Overview, Light, Lang::Uk, Busy, Align::Min, false);
     v.push(Shot { long_name: true, ..long });
@@ -662,6 +667,7 @@ fn shot_list() -> Vec<Shot> {
             v.push(dev("empty-", 0, Scan::Idle));
             v.push(dev("searching-", 0, Scan::Running));
             v.push(dev("found-", 1, Scan::Found));
+            v.push(dev("nameless-", 1, Scan::Nameless));
             v.push(dev("two-", 2, Scan::Found));
             v.push(dev("nothing-", 0, Scan::Nothing));
             v.push(dev("failed-", 0, Scan::Failed));
@@ -759,7 +765,7 @@ fn shot_list() -> Vec<Shot> {
         for page in readouts {
             v.push(show(shot("", page, Light, lang, Vector, Align::Min, false)));
         }
-        v.push(show(shot("", Page::Cells, Dark, lang, Vector, Align::Min, false)));
+        v.push(show(shot("", Page::Charts, Dark, lang, Vector, Align::Min, false)));
         v.push(show(settings("edit-", Light, lang, demo_edit("cell_rcv", "3.620"))));
         for theme in [Light, Dark] {
             v.push(show(shot("", Page::Device, theme, lang, Vector, Align::Min, false)));
@@ -792,14 +798,13 @@ fn shot_list() -> Vec<Shot> {
     // An older BMS on the pages that show it, one of an unknown protocol, a balancer.
     let old = [
         Page::Overview,
-        Page::Cells,
         Page::Status,
         Page::Settings,
         Page::Service,
         Page::Device,
     ];
     let none = [Page::Overview, Page::Device];
-    let balancer = [Page::Overview, Page::Cells, Page::Charts];
+    let balancer = [Page::Overview, Page::Charts];
     let older = |v: &mut Vec<Shot>, small| {
         for theme in [Light, Dark] {
             for lang in [Lang::Uk, Lang::En] {
@@ -811,7 +816,6 @@ fn shot_list() -> Vec<Shot> {
                 none.into_iter().for_each(|page| add("unknown-", page, Data::Unknown));
                 balancer.into_iter().for_each(|page| add("jk04-", page, Data::Balancer));
                 add("off-", Page::Overview, Data::Off);
-                add("off-", Page::Cells, Data::Off);
                 add("jk04-off-", Page::Overview, Data::BalancerOff);
             }
         }

@@ -3,6 +3,11 @@
 What is new in each release of JK Pulse, newest first. The part of a released version is put in front of
 the text of its GitHub release.
 
+## 0.3.2
+
+- **The Overview shows the cells too:** each cell's voltage, its deviation from the average and its balance wire stand under the charge, so there is no separate Cells page to switch to.
+- **A battery whose search heard no name is shown by its model:** once connected, the window, the tray and the search take the Bluetooth name from the battery's own Info frame, and fall back to its model when that has none either, instead of "(no name)". Before that it is an "Unnamed battery", and the search says how to learn its model and where to give it a name.
+
 ## 0.3.1
 
 - On Windows the warning sign "⚠" is drawn again; there was an empty box in its place.

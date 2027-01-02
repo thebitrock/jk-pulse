@@ -204,7 +204,7 @@ mod tests {
     }
 
     /// The «i» changes no row's height: a card row's (`button` after the label), nor the
-    /// small labels of the Overview's readings and the Cells tiles (`beside`, no room taken).
+    /// small labels of the Overview's readings and cells (`beside`, no room taken).
     #[test]
     fn the_i_keeps_the_row_height() {
         let ctx = ctx();

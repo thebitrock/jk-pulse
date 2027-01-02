@@ -148,7 +148,7 @@ pub fn facts_for(key: &str, uk: bool, writes: bool) -> Option<String> {
 pub const PAGES: [(&str, &str); 5] = [
     ("Settings", "Налаштування"),
     ("Status", "Стан"),
-    ("Cells", "Комірки"),
+    ("Overview", "Огляд"),
     ("Device", "Пристрій"),
     ("Service", "Сервіс"),
 ];
@@ -250,6 +250,7 @@ pub fn reference_markdown(uk: bool) -> String {
         let (en, ukr) = PAGES[page];
         let sub = match (page, group) {
             (0, Some(g)) => Some((g, group_uk(g))),
+            (2, Some(g)) => Some((g, group_uk(g))),
             (4, _) => Some(("Commands", "Команди")),
             _ => None,
         };
@@ -313,8 +314,8 @@ pub fn reference_markdown(uk: bool) -> String {
          The readings, settings and commands of a JK-PB BMS that JK Pulse knows, each with the \
          text the window shows behind the \"i\" button by its label (`jkpulse keys KEY` prints it \
          too). The entries follow the window's pages: the Settings page by group, then Status, \
-         Cells, Device, and the commands of the Service page. A numbered family such as \
-         `cell_01` … `cell_32` has one entry; the register in its small line is its first \
+         the cells of the Overview, Device, and the commands of the Service page. A numbered \
+         family such as `cell_01` … `cell_32` has one entry; the register in its small line is its first \
          key's.\n\n\
          An older device sends less: firmware 14 lacks the charge stage, firmware 11 to 13 \
          some readings and settings, firmware 10 and older and the active balancers more still. \
@@ -342,7 +343,7 @@ pub fn reference_markdown(uk: bool) -> String {
          вікно показує за значком «i» біля назви (`jkpulse keys KEY` друкує його англійською). \
          Записи \
          йдуть за сторінками вікна: сторінка «Налаштування» за групами, потім «Стан», \
-         «Комірки», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
+         комірки з «Огляду», «Пристрій» і команди сторінки «Сервіс». Нумерована родина на зразок \
          `cell_01` … `cell_32` має один запис; регістр у його малому рядку — першого ключа.\n\n\
          Старіші пристрої надсилають менше: прошивка 14 — без етапу заряду, прошивки 11–13 — \
          без частини показників і налаштувань, а прошивка 10 і старіші та активні балансири — ще \
@@ -389,14 +390,14 @@ static TABLE: &[(&str, Help)] = &[
          тож одна комірка, що відбилася від решти, вирішує за всю батарею.")),
     ("cell_mask", h(V, "register-map 3 (0x1240)",
         "Which cell slots hold a cell, as cell numbers counted from 1: bit n set means cell n + 1 \
-         is present. The Cells page shows only the cells listed here. Read only.",
+         is present. The Overview shows only the cells listed here. Read only.",
         "Які позиції комірок зайняті, номерами комірок від 1: встановлений біт n означає, що \
-         комірка n + 1 є. Сторінка «Комірки» показує лише перелічені тут комірки. Лише для \
+         комірка n + 1 є. Сторінка «Огляд» показує лише перелічені тут комірки. Лише для \
          читання.")),
     ("cell_average", h(V, "register-map 3 (0x1244)",
-        "The average of the cell voltages, as the BMS computes it, in V. The Cells page draws \
+        "The average of the cell voltages, as the BMS computes it, in V. The Overview draws \
          each cell's bar as its difference from this average.",
-        "Середня напруга комірок, як її рахує BMS, у В. Сторінка «Комірки» малює смужку кожної \
+        "Середня напруга комірок, як її рахує BMS, у В. Сторінка «Огляд» малює смужку кожної \
          комірки як її відхилення від цього середнього.")),
     ("cell_delta", h(V, "register-map 2.1, 3 (0x1246); device-behaviour 6; article homeCells",
         "The difference between the highest and the lowest cell, in V. The balancer starts when \
@@ -434,11 +435,11 @@ static TABLE: &[(&str, Help)] = &[
     ("lead_resistance_alarms", h(V, "register-map 3 (0x128C); device-behaviour 6",
         "Which balance leads the BMS reports as over its resistance limit, by cell number counted \
          from 1: bit n is the lead of cell n + 1. A set bit also sets alarm bit 0, \"Balance-wire \
-         resistance abnormal\". The Cells page highlights those resistances; check the crimp and \
+         resistance abnormal\". The Overview highlights those resistances; check the crimp and \
          the connector of a flagged lead.",
         "Які балансувальні дроти, за словами BMS, мають завеликий опір, за номером комірки від 1: \
          біт n — дріт комірки n + 1. Встановлений біт вмикає й біт тривоги 0, «Опір \
-         балансувального дроту поза нормою». Сторінка «Комірки» виділяє такі опори; перевірте \
+         балансувального дроту поза нормою». Сторінка «Огляд» виділяє такі опори; перевірте \
          обтиск і роз'єм позначеного дроту.")),
     ("balance_state", h(G,
         "app inventory 1.5; register-map 3 (0x12A6); capabilities equStatus; Task 11 ruling",
